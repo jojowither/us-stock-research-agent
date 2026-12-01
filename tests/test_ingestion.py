@@ -63,22 +63,25 @@ async def test_comparative_periods_keep_their_own_fiscal_year(ingest, metric):
         assert fact["period_end"].startswith(f"{fiscal_year}-09")
 
 
-def _annual(concept_entries: dict[str, list[tuple[str, str, int]]]) -> dict:
-    """Hand-made companyfacts: one FY2019 10-K, entries as (start, end, value) per concept."""
-    filing = {"accn": "0000789019-19-000001", "fy": 2019, "fp": "FY", "form": "10-K",
-              "filed": "2019-08-01"}  # fmt: skip
-    return {
-        "facts": {
-            "us-gaap": {
-                concept: {
-                    "units": {
-                        "USD": [{"start": s, "end": e, "val": v, **filing} for s, e, v in entries]
-                    }
-                }
-                for concept, entries in concept_entries.items()
-            }
-        }
-    }
+# A hand-made 10-K: (SEC fiscal year, filed date, {concept: [(start, end, value)]}).
+type HandMade10K = tuple[int, str, dict[str, list[tuple[str, str, int]]]]
+
+
+def serve_hand_made_msft(sec_responses: dict[str, bytes], *ten_ks: HandMade10K) -> None:
+    """Answer MSFT's companyfacts with hand-made 10-Ks, for cases no real sample has."""
+    usd: dict[str, list[dict]] = {}
+    for fy, filed, concepts in ten_ks:
+        filing = {"accn": f"0000789019-{filed}", "fy": fy, "fp": "FY", "form": "10-K",
+                  "filed": filed}  # fmt: skip
+        for concept, entries in concepts.items():
+            usd.setdefault(concept, []).extend(
+                {"start": start, "end": end, "val": value, **filing}
+                for start, end, value in entries
+            )
+    companyfacts = {"facts": {"us-gaap": {c: {"units": {"USD": es}} for c, es in usd.items()}}}
+    sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=789019)] = json.dumps(
+        companyfacts
+    ).encode()
 
 
 async def test_a_concept_holding_only_comparatives_does_not_take_the_10ks_fiscal_year(
@@ -88,19 +91,191 @@ async def test_a_concept_holding_only_comparatives_does_not_take_the_10ks_fiscal
 
     The comparative is not the 10-K's own period, so it must not become FY2019.
     """
-    sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=789019)] = json.dumps(
-        _annual(
+    serve_hand_made_msft(
+        sec_responses,
+        (
+            2019,
+            "2019-08-01",
             {
                 "Revenues": [("2017-07-01", "2018-06-30", 110_000)],
                 "SalesRevenueNet": [("2018-07-01", "2019-06-30", 125_000)],
-            }
-        )
-    ).encode()
+            },
+        ),
+    )
     assert ingest("MSFT") == 0
 
     fact = await lookup(ticker="MSFT", metric="revenue", fiscal_year=2019)
 
     assert (fact["period_end"], fact["value"]) == ("2019-06-30", 125_000)
+
+
+async def test_a_company_naming_its_year_after_the_year_it_starts_keeps_that_name(
+    ingest, sec_responses
+):
+    """Like Target: the year ending 2026-01-31 is FY2025, so every year is named so."""
+    serve_hand_made_msft(
+        sec_responses,
+        (2024, "2025-03-12", {"Revenues": [("2024-02-04", "2025-02-01", 100)]}),
+        (2025, "2026-03-11", {"Revenues": [("2025-02-02", "2026-01-31", 110)]}),
+    )
+    assert ingest("MSFT") == 0
+
+    fact = await lookup(ticker="MSFT", metric="revenue", fiscal_year=2024)
+
+    assert fact["period_end"] == "2025-02-01"
+
+
+async def test_a_52_week_year_ending_on_january_1_counts_as_the_year_before(ingest, sec_responses):
+    serve_hand_made_msft(
+        sec_responses,
+        (2021, "2022-02-20", {"Revenues": [("2021-01-03", "2022-01-01", 100)]}),
+        (2022, "2023-02-19", {"Revenues": [("2022-01-02", "2022-12-31", 110)]}),
+    )
+    assert ingest("MSFT") == 0
+
+    fact = await lookup(ticker="MSFT", metric="revenue", fiscal_year=2021)
+
+    assert fact["period_end"] == "2022-01-01"
+
+
+# Walmart names a Fiscal Year after the January it ends in. Its 10-Ks filed 2010 to
+# 2014 carry an SEC fiscal year one too low, so FY2010 to FY2014 test the naming.
+WALMART_10K_VALUES = [
+    ("revenue", 2010, "2010-01-31", 408_214_000_000, "2010-03-30"),
+    ("revenue", 2014, "2014-01-31", 476_294_000_000, "2014-03-21"),
+    ("net_income", 2014, "2014-01-31", 16_022_000_000, "2014-03-21"),
+    ("revenue", 2026, "2026-01-31", 713_163_000_000, "2026-03-13"),
+]
+
+
+@pytest.mark.parametrize(
+    ("metric", "fiscal_year", "period_end", "value", "filed_on"), WALMART_10K_VALUES
+)
+async def test_a_january_year_end_keeps_the_companys_fiscal_year(
+    ingest, metric, fiscal_year, period_end, value, filed_on
+):
+    assert ingest("WMT") == 0
+
+    fact = await lookup(ticker="WMT", metric=metric, fiscal_year=fiscal_year)
+
+    assert (fact["period_end"], fact["value"], fact["filing"]["filed_on"]) == (
+        period_end,
+        value,
+        filed_on,
+    )
+
+
+async def test_every_walmart_fiscal_year_is_the_one_ending_that_january(ingest):
+    assert ingest("WMT") == 0
+
+    for fiscal_year in range(2010, 2027):
+        fact = await lookup(ticker="WMT", metric="revenue", fiscal_year=fiscal_year)
+        assert fact["period_end"] == f"{fiscal_year}-01-31"
+
+
+async def test_revenue_is_the_total_not_only_revenue_from_customer_contracts(ingest):
+    """Berkshire's 10-K tags both; the narrower concept leaves out insurance premiums."""
+    assert ingest("BRK.B") == 0
+
+    fact = await lookup(ticker="BRK.B", metric="revenue", fiscal_year=2018)
+
+    assert fact["value"] == 247_837_000_000
+
+
+async def test_a_ticker_with_a_dot_resolves_although_the_sec_writes_a_dash(ingest):
+    """The SEC's ticker file has BRK-B; people write BRK.B."""
+    assert ingest("BRK.B") == 0
+
+    fact = await lookup(ticker="BRK.B", metric="net_income", fiscal_year=2025)
+
+    assert (fact["ticker"], fact["value"]) == ("BRK.B", 66_968_000_000)
+    assert (await lookup(ticker="brk-b", metric="net_income"))["ticker"] == "BRK.B"
+
+
+@pytest.mark.parametrize(
+    ("metric", "value"), [("revenue", 182_447_000_000), ("net_income", 57_048_000_000)]
+)
+async def test_a_banks_revenue_is_its_total_net_revenue(ingest, metric, value):
+    assert ingest("JPM") == 0
+
+    assert (await lookup(ticker="JPM", metric=metric, fiscal_year=2025))["value"] == value
+
+
+async def test_a_financial_metric_with_no_listed_concept_is_skipped_and_reported(
+    ingest, sec_responses, capsys
+):
+    serve_hand_made_msft(
+        sec_responses,
+        (2025, "2025-07-30", {"NetIncomeLoss": [("2024-07-01", "2025-06-30", 100)]}),
+    )
+
+    assert ingest("MSFT") == 0
+
+    assert capsys.readouterr().out == (
+        "MSFT: stored 1 Financial Facts\n"
+        "MSFT: skipped revenue: no annual 10-K value under Revenues, "
+        "RevenueFromContractWithCustomerExcludingAssessedTax or SalesRevenueNet\n"
+    )
+    with pytest.raises(ToolError):
+        await lookup(ticker="MSFT", metric="revenue")
+
+
+async def test_two_periods_in_one_fiscal_year_keep_the_later_and_say_so(
+    ingest, sec_responses, capsys
+):
+    """A Company moving its year end from June to December reports two 2019 years."""
+    serve_hand_made_msft(
+        sec_responses,
+        (2019, "2019-08-01", {"Revenues": [("2018-07-01", "2019-06-30", 100)]}),
+        (2019, "2020-02-20", {"Revenues": [("2019-01-01", "2019-12-31", 110)]}),
+    )
+
+    assert ingest("MSFT") == 0
+
+    assert (
+        "MSFT: revenue has two periods in fiscal year 2019 (ending 2019-06-30 and "
+        "2019-12-31); kept the one ending 2019-12-31\n"
+    ) in capsys.readouterr().out
+    assert (await lookup(ticker="MSFT", metric="revenue", fiscal_year=2019))["value"] == 110
+
+
+async def test_two_periods_under_different_concepts_are_a_clash_too(ingest, sec_responses, capsys):
+    serve_hand_made_msft(
+        sec_responses,
+        (2019, "2019-08-01", {"Revenues": [("2018-07-01", "2019-06-30", 100)]}),
+        (
+            2019,
+            "2020-02-20",
+            {"SalesRevenueNet": [("2019-01-01", "2019-12-31", 110)]},
+        ),
+    )
+
+    assert ingest("MSFT") == 0
+
+    assert capsys.readouterr().out.count("revenue has two periods in fiscal year 2019") == 1
+    assert (await lookup(ticker="MSFT", metric="revenue", fiscal_year=2019))["value"] == 110
+
+
+def test_an_sec_value_ingestion_cannot_read_fails_that_company_only(
+    empty_database, sec, sec_responses, capsys
+):
+    serve_hand_made_msft(
+        sec_responses,
+        (2025, "2025-07-30", {"NetIncomeLoss": [("2024-07-01", "2025-06-30", 100)]}),
+    )
+    broken = json.loads(sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=789019)])
+    broken["facts"]["us-gaap"]["NetIncomeLoss"]["units"]["USD"][0]["val"] = "n/a"
+    sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=789019)] = json.dumps(broken).encode()
+
+    exit_code = ingestion.main(["MSFT", "AAPL"], transport=sec)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.err == (
+        "stock-ingest: MSFT: the SEC's NetIncomeLoss data has a value Ingestion cannot "
+        "read, so nothing was stored for it\n"
+    )
+    assert "AAPL: stored " in captured.out
 
 
 async def test_omitting_fiscal_year_returns_the_latest(ingest):

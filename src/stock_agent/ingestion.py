@@ -1,26 +1,30 @@
 import argparse
 import sys
 from collections.abc import Iterable
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from stock_agent import db
 from stock_agent.db import Company, ReportedFact
-from stock_agent.facts import Filing, FinancialFact, FinancialMetric
+from stock_agent.facts import Filing, FinancialFact, FinancialMetric, Ticker
 from stock_agent.settings import IngestSettings, explain
 
+TICKER = TypeAdapter(Ticker)
 COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 COMPANY_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
 
 # XBRL concepts per Financial Metric, in order of preference: for each period the
 # first concept with a value wins.
 CONCEPTS: dict[FinancialMetric, list[str]] = {
+    # Revenues first: the narrower contract-revenue concept leaves out insurance
+    # premiums (Berkshire Hathaway) and membership income (Walmart).
     FinancialMetric.REVENUE: [
-        "RevenueFromContractWithCustomerExcludingAssessedTax",
         "Revenues",
+        "RevenueFromContractWithCustomerExcludingAssessedTax",
         "SalesRevenueNet",
     ],
     FinancialMetric.NET_INCOME: ["NetIncomeLoss"],
@@ -54,95 +58,217 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
         companies = _companies_by_ticker(sec)
         failed = False
         for ticker in args.tickers:
-            company = companies.get(ticker.strip().upper())
+            company = _find(companies, ticker)
             if company is None:
                 print(f"stock-ingest: {ticker}: no SEC Company has this ticker", file=sys.stderr)
                 failed = True
                 continue
-            facts = annual_facts(company, _get_json(sec, COMPANY_FACTS_URL.format(cik=company.cik)))
-            db.save_company(conn, company, facts)
-            print(f"{company.ticker}: stored {len(facts)} Financial Facts")
+            try:
+                annual = annual_facts(
+                    company, _get_json(sec, COMPANY_FACTS_URL.format(cik=company.cik))
+                )
+            except UnreadableSecData as error:
+                print(
+                    f"stock-ingest: {company.ticker}: the SEC's {error.concept} data has a value "
+                    "Ingestion cannot read, so nothing was stored for it",
+                    file=sys.stderr,
+                )
+                failed = True
+                continue
+            db.save_company(conn, company, annual.facts)
+            print(f"{company.ticker}: stored {len(annual.facts)} Financial Facts")
+            for note in annual.notes:
+                print(f"{company.ticker}: {note}")
     return 1 if failed else 0
 
 
-def annual_facts(company: Company, companyfacts: dict[str, Any]) -> list[ReportedFact]:
-    """The Company's annual Financial Facts, each from the 10-K that first reported it."""
-    us_gaap = companyfacts.get("facts", {}).get("us-gaap", {})
-    reported: list[ReportedFact] = []
-    for metric, concepts in CONCEPTS.items():
-        per_concept = [
-            [
-                entry
-                for entry in us_gaap.get(concept, {}).get("units", {}).get("USD", [])
-                if entry.get("form") == "10-K" and _is_annual(entry)
-            ]
-            for concept in concepts
-        ]
-        own_period_end = _own_period_ends(entry for entries in per_concept for entry in entries)
-        by_fiscal_year: dict[int, ReportedFact] = {}
-        for entries in per_concept:
-            for entry in _first_reports(entries, own_period_end):
-                # Concepts come in order of preference: the first to cover a year keeps it.
-                by_fiscal_year.setdefault(entry["fy"], _to_reported(company, metric, entry))
-        reported.extend(by_fiscal_year[year] for year in sorted(by_fiscal_year))
-    return reported
+@dataclass(frozen=True)
+class AnnualFacts:
+    """A Company's annual Financial Facts, and what Ingestion noticed while choosing them."""
+
+    facts: list[ReportedFact]
+    notes: list[str]
 
 
-def _own_period_ends(entries: Iterable[dict[str, Any]]) -> dict[str, str]:
-    """Each 10-K's own period end: the latest one it reports under any of the concepts.
+class UnreadableSecData(Exception):
+    """A value under a concept Ingestion reads does not fit SecValue."""
 
-    A 10-K also repeats earlier periods as comparatives, and its `fy` names the
-    10-K's own Fiscal Year, so only its own period carries the right Fiscal Year.
+    def __init__(self, concept: str) -> None:
+        super().__init__(concept)
+        self.concept = concept
+
+
+class SecValue(BaseModel):
+    """One value in the SEC companyfacts response, under one concept and unit."""
+
+    start: date | None = None
+    end: date
+    val: int
+    accn: str  # Accession number of the Filing that reported it.
+    fy: int | None = None  # The SEC's fiscal year for that Filing; not always right.
+    form: str
+    filed: date
+
+    @property
+    def is_annual_10k(self) -> bool:
+        return (
+            self.form == "10-K"
+            and self.start is not None
+            and (self.end - self.start).days in ANNUAL_DAYS
+        )
+
+
+# Validated per concept read, not the whole response: the hundreds of concepts
+# Ingestion ignores never get the chance to fail it.
+SEC_VALUES = TypeAdapter(list[SecValue])
+
+
+def annual_facts(company: Company, companyfacts: dict[str, Any]) -> AnnualFacts:
+    """The Company's annual Financial Facts, each from the 10-K that first reported it.
+
+    Raises UnreadableSecData when a concept it reads holds a malformed value.
     """
-    own: dict[str, str] = {}
-    for entry in entries:
-        own[entry["accn"]] = max(own.get(entry["accn"], ""), entry["end"])
+    us_gaap = companyfacts.get("facts", {}).get("us-gaap", {})
+    per_metric = {
+        metric: [
+            [v for v in _usd_values(us_gaap, concept) if v.is_annual_10k] for concept in concepts
+        ]
+        for metric, concepts in CONCEPTS.items()
+    }
+    values = [v for per_concept in per_metric.values() for vs in per_concept for v in vs]
+    own_period_end = _own_period_ends(values)
+    naming = _naming_offset(values, own_period_end)
+    facts: list[ReportedFact] = []
+    notes: list[str] = []
+    for metric, per_concept in per_metric.items():
+        by_period: dict[date, SecValue] = {}
+        for concept_values in per_concept:
+            for value in _first_reports(concept_values, own_period_end):
+                # Concepts come in order of preference: the first with a period keeps it.
+                by_period.setdefault(value.end, value)
+        if not by_period:
+            notes.append(
+                f"skipped {metric}: no annual 10-K value under {_listed(CONCEPTS[metric])}"
+            )
+        by_fiscal_year, clashes = _by_fiscal_year(metric, by_period.values(), naming)
+        notes.extend(clashes)
+        facts.extend(
+            _to_reported(company, metric, year, by_fiscal_year[year])
+            for year in sorted(by_fiscal_year)
+        )
+    return AnnualFacts(facts=facts, notes=notes)
+
+
+def _usd_values(us_gaap: dict[str, Any], concept: str) -> list[SecValue]:
+    try:
+        return SEC_VALUES.validate_python(us_gaap.get(concept, {}).get("units", {}).get("USD", []))
+    except ValidationError as error:
+        raise UnreadableSecData(concept) from error
+
+
+def _listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def _by_fiscal_year(
+    metric: FinancialMetric, values: Iterable[SecValue], naming: int
+) -> tuple[dict[int, SecValue], list[str]]:
+    """Name each period's Fiscal Year; when two periods share one, keep the later."""
+    by_year: dict[int, SecValue] = {}
+    clashes: list[str] = []
+    for value in sorted(values, key=lambda v: v.end):
+        fiscal_year = _year_named_by_end(value.end) + naming
+        earlier = by_year.get(fiscal_year)
+        if earlier is not None:
+            clashes.append(
+                f"{metric} has two periods in fiscal year {fiscal_year} (ending "
+                f"{earlier.end} and {value.end}); kept the one ending {value.end}"
+            )
+        by_year[fiscal_year] = value
+    return by_year, clashes
+
+
+def _own_period_ends(values: Iterable[SecValue]) -> dict[str, date]:
+    """Each 10-K's own period end: the latest one it reports under any concept.
+
+    A 10-K also repeats earlier periods as comparatives; only its own period is the
+    Fiscal Year the 10-K is about.
+    """
+    own: dict[str, date] = {}
+    for value in values:
+        own[value.accn] = max(own.get(value.accn, date.min), value.end)
     return own
 
 
-def _first_reports(
-    entries: list[dict[str, Any]], own_period_end: dict[str, str]
-) -> list[dict[str, Any]]:
-    """One entry per period: from a 10-K whose own period it is, the first filed."""
-    first: dict[str, dict[str, Any]] = {}
-    for entry in entries:
-        if entry["end"] != own_period_end[entry["accn"]]:
+def _naming_offset(values: list[SecValue], own_period_end: dict[str, date]) -> int:
+    """How the Company names a Fiscal Year, relative to the year its period ends in.
+
+    0 for Walmart (FY2026 ends January 2026), -1 for a Company that names a year
+    ending in January after the year it started. Learned from the latest 10-K,
+    because the SEC's `fy` is wrong in some older Filings (ADR 0003).
+    """
+    named = [
+        (v.filed, v.fy, v.end)
+        for v in values
+        if v.end == own_period_end[v.accn] and v.fy is not None
+    ]
+    if not named:
+        return 0
+    _, fy, end = max(named)
+    return fy - _year_named_by_end(end)
+
+
+def _year_named_by_end(end: date) -> int:
+    """The calendar year a period ends in, counting a 52/53-week year ending in the
+    first days of January (e.g. 2022-01-01) as the year before."""
+    return (end - timedelta(days=7)).year
+
+
+def _first_reports(values: list[SecValue], own_period_end: dict[str, date]) -> list[SecValue]:
+    """One value per period: from a 10-K whose own period it is, the first filed."""
+    first: dict[date, SecValue] = {}
+    for value in values:
+        if value.end != own_period_end[value.accn]:
             continue
-        earlier = first.get(entry["end"])
-        if earlier is None or entry["filed"] < earlier["filed"]:
-            first[entry["end"]] = entry
+        earlier = first.get(value.end)
+        if earlier is None or value.filed < earlier.filed:
+            first[value.end] = value
     return list(first.values())
 
 
-def _is_annual(entry: dict[str, Any]) -> bool:
-    if "start" not in entry:
-        return False
-    days = (date.fromisoformat(entry["end"]) - date.fromisoformat(entry["start"])).days
-    return days in ANNUAL_DAYS
-
-
-def _to_reported(company: Company, metric: FinancialMetric, entry: dict[str, Any]) -> ReportedFact:
+def _to_reported(
+    company: Company, metric: FinancialMetric, fiscal_year: int, value: SecValue
+) -> ReportedFact:
     return ReportedFact(
         fact=FinancialFact(
             ticker=company.ticker,
             metric=metric,
-            fiscal_year=entry["fy"],
-            period_end=date.fromisoformat(entry["end"]),
-            value=entry["val"],
+            fiscal_year=fiscal_year,
+            period_end=value.end,
+            value=value.val,
             unit="USD",
-            filing=Filing(form=entry["form"], filed_on=date.fromisoformat(entry["filed"])),
+            filing=Filing(form=value.form, filed_on=value.filed),
         ),
-        accession_number=entry["accn"],
+        accession_number=value.accn,
     )
 
 
 def _companies_by_ticker(sec: httpx.Client) -> dict[str, Company]:
-    return {
-        row["ticker"].upper(): Company(
-            cik=row["cik_str"], ticker=row["ticker"].upper(), name=row["title"]
-        )
-        for row in _get_json(sec, COMPANY_TICKERS_URL).values()
-    }
+    companies: dict[str, Company] = {}
+    for row in _get_json(sec, COMPANY_TICKERS_URL).values():
+        try:
+            ticker = TICKER.validate_python(row["ticker"])
+        except ValidationError:
+            continue  # Outside the Ticker pattern, so no question can name it.
+        companies[ticker] = Company(cik=row["cik_str"], ticker=ticker, name=row["title"])
+    return companies
+
+
+def _find(companies: dict[str, Company], ticker: str) -> Company | None:
+    try:
+        return companies.get(TICKER.validate_python(ticker))
+    except ValidationError:
+        return None
 
 
 def _get_json(sec: httpx.Client, url: str) -> dict[str, Any]:

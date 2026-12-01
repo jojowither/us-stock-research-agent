@@ -22,6 +22,9 @@ SAMPLES = Path(__file__).parent / "samples"
 SEC_SAMPLES = {
     ingestion.COMPANY_TICKERS_URL: "company_tickers.json",
     ingestion.COMPANY_FACTS_URL.format(cik=320193): "companyfacts-AAPL.json",
+    ingestion.COMPANY_FACTS_URL.format(cik=104169): "companyfacts-WMT.json",
+    ingestion.COMPANY_FACTS_URL.format(cik=19617): "companyfacts-JPM.json",
+    ingestion.COMPANY_FACTS_URL.format(cik=1067983): "companyfacts-BRK-B.json",
 }
 
 

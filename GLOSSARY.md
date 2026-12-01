@@ -35,7 +35,7 @@ A named measure a company reports for a period, such as Revenue or Net Income.
 _Avoid_: Number, figure, KPI, field
 
 **Revenue**:
-The company's total net sales for a period, as reported in its income statement.
+The company's total revenue for a period, the first line of its income statement (Walmart's includes membership income; Berkshire Hathaway's includes insurance premiums).
 _Avoid_: Sales, turnover, top line
 
 **Net Income**:
