@@ -63,7 +63,12 @@ def apply_schema(conn: psycopg.Connection) -> None:
 
 
 def save_company(conn: psycopg.Connection, company: Company, facts: list[ReportedFact]) -> None:
-    """Store one Company's Financial Facts in a single transaction."""
+    """Replace one Company's Financial Facts in a single transaction.
+
+    Replacing rather than only upserting drops a Fiscal Year the SEC no longer
+    reports, so the table always matches the latest Ingestion; a failure rolls
+    back to the previous Financial Facts.
+    """
     with conn.transaction():
         conn.execute(
             """
@@ -72,6 +77,7 @@ def save_company(conn: psycopg.Connection, company: Company, facts: list[Reporte
             """,
             (company.cik, company.ticker, company.name),
         )
+        conn.execute("DELETE FROM financial_facts WHERE cik = %s", (company.cik,))
         with conn.cursor() as cursor:
             cursor.executemany(
                 """
@@ -79,13 +85,6 @@ def save_company(conn: psycopg.Connection, company: Company, facts: list[Reporte
                     cik, metric, fiscal_year, period_end, value, unit, form, filed_on,
                     accession_number
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (cik, metric, fiscal_year) DO UPDATE SET
-                    period_end = EXCLUDED.period_end,
-                    value = EXCLUDED.value,
-                    unit = EXCLUDED.unit,
-                    form = EXCLUDED.form,
-                    filed_on = EXCLUDED.filed_on,
-                    accession_number = EXCLUDED.accession_number
                 """,
                 [
                     (

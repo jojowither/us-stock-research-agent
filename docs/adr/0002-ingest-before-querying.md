@@ -10,3 +10,4 @@ Financial Facts reach Postgres through a separate Ingestion command (`stock-inge
 
 - A Company that was never ingested has no data, and the agent says so. Data goes stale until Ingestion runs again.
 - Fetching on demand is still the long-term goal. It is planned as a later slice that calls the same Ingestion function from the query path, so this decision fixes where fetching code lives, not whether it can run on demand.
+- Each Ingestion run replaces a Company's stored Financial Facts in one transaction, so Postgres matches the SEC's latest data, a Fiscal Year the SEC no longer reports disappears, and a failed run leaves the previous Financial Facts in place.

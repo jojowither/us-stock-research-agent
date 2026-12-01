@@ -216,7 +216,7 @@ async def test_a_financial_metric_with_no_listed_concept_is_skipped_and_reported
     assert ingest("MSFT") == 0
 
     assert capsys.readouterr().out == (
-        "MSFT: stored 1 Financial Facts\n"
+        "MSFT: stored 1 Financial Facts, skipped 1 Financial Metrics\n"
         "MSFT: skipped revenue: no annual 10-K value under Revenues, "
         "RevenueFromContractWithCustomerExcludingAssessedTax or SalesRevenueNet\n"
     )
@@ -378,6 +378,25 @@ def test_with_no_tickers_ingestion_loads_the_default_list(ingest, sec_responses,
     assert stored == [
         "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK.B"
     ]  # fmt: skip
+
+
+def test_a_rerun_drops_financial_facts_the_sec_no_longer_reports(
+    ingest, empty_database, sec_responses
+):
+    serve_hand_made_msft(
+        sec_responses,
+        (2019, "2019-08-01", {"Revenues": [("2018-07-01", "2019-06-30", 100)]}),
+        (2020, "2020-08-01", {"Revenues": [("2019-07-01", "2020-06-30", 110)]}),
+    )
+    assert ingest("MSFT") == 0
+    serve_hand_made_msft(
+        sec_responses,
+        (2020, "2020-08-01", {"Revenues": [("2019-07-01", "2020-06-30", 110)]}),
+    )
+
+    assert ingest("MSFT") == 0
+
+    assert [f.fiscal_year for f in stored_facts(empty_database)] == [2020]
 
 
 def test_an_sec_error_for_one_company_keeps_its_previous_data(

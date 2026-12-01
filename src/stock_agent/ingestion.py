@@ -121,7 +121,10 @@ def main(
                 )
                 failed = True
                 continue
-            print(f"{company.ticker}: stored {len(annual.facts)} Financial Facts")
+            print(
+                f"{company.ticker}: stored {len(annual.facts)} Financial Facts, "
+                f"skipped {len(annual.skipped)} Financial Metrics"
+            )
             for note in annual.notes:
                 print(f"{company.ticker}: {note}")
     return 1 if failed else 0
@@ -132,6 +135,7 @@ class AnnualFacts:
     """A Company's annual Financial Facts, and what Ingestion noticed while choosing them."""
 
     facts: list[ReportedFact]
+    skipped: list[FinancialMetric]
     notes: list[str]
 
 
@@ -191,6 +195,7 @@ def annual_facts(company: Company, companyfacts: dict[str, Any]) -> AnnualFacts:
     own_period_end = _own_period_ends(values)
     naming = _naming_offset(values, own_period_end)
     facts: list[ReportedFact] = []
+    skipped: list[FinancialMetric] = []
     notes: list[str] = []
     for metric, per_concept in per_metric.items():
         by_period: dict[date, SecValue] = {}
@@ -199,6 +204,7 @@ def annual_facts(company: Company, companyfacts: dict[str, Any]) -> AnnualFacts:
                 # Concepts come in order of preference: the first with a period keeps it.
                 by_period.setdefault(value.end, value)
         if not by_period:
+            skipped.append(metric)
             notes.append(
                 f"skipped {metric}: no annual 10-K value under {_listed(CONCEPTS[metric])}"
             )
@@ -208,7 +214,7 @@ def annual_facts(company: Company, companyfacts: dict[str, Any]) -> AnnualFacts:
             _to_reported(company, metric, year, by_fiscal_year[year])
             for year in sorted(by_fiscal_year)
         )
-    return AnnualFacts(facts=facts, notes=notes)
+    return AnnualFacts(facts=facts, skipped=skipped, notes=notes)
 
 
 def _usd_values(us_gaap: dict[str, Any], concept: str) -> list[SecValue]:
