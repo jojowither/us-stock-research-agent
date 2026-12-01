@@ -1,5 +1,7 @@
 """Seam 1: run stock-ingest against SEC samples, then look up through the MCP tool."""
 
+import json
+
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
@@ -59,6 +61,46 @@ async def test_comparative_periods_keep_their_own_fiscal_year(ingest, metric):
         fact = await lookup(ticker="AAPL", metric=metric, fiscal_year=fiscal_year)
         # Apple's Fiscal Year ends in late September of the year it is named after.
         assert fact["period_end"].startswith(f"{fiscal_year}-09")
+
+
+def _annual(concept_entries: dict[str, list[tuple[str, str, int]]]) -> dict:
+    """Hand-made companyfacts: one FY2019 10-K, entries as (start, end, value) per concept."""
+    filing = {"accn": "0000789019-19-000001", "fy": 2019, "fp": "FY", "form": "10-K",
+              "filed": "2019-08-01"}  # fmt: skip
+    return {
+        "facts": {
+            "us-gaap": {
+                concept: {
+                    "units": {
+                        "USD": [{"start": s, "end": e, "val": v, **filing} for s, e, v in entries]
+                    }
+                }
+                for concept, entries in concept_entries.items()
+            }
+        }
+    }
+
+
+async def test_a_concept_holding_only_comparatives_does_not_take_the_10ks_fiscal_year(
+    ingest, sec_responses
+):
+    """This 10-K tags its own year under one concept and last year under another.
+
+    The comparative is not the 10-K's own period, so it must not become FY2019.
+    """
+    sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=789019)] = json.dumps(
+        _annual(
+            {
+                "Revenues": [("2017-07-01", "2018-06-30", 110_000)],
+                "SalesRevenueNet": [("2018-07-01", "2019-06-30", 125_000)],
+            }
+        )
+    ).encode()
+    assert ingest("MSFT") == 0
+
+    fact = await lookup(ticker="MSFT", metric="revenue", fiscal_year=2019)
+
+    assert (fact["period_end"], fact["value"]) == ("2019-06-30", 125_000)
 
 
 async def test_omitting_fiscal_year_returns_the_latest(ingest):

@@ -1,5 +1,6 @@
 import argparse
 import sys
+from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
@@ -69,29 +70,42 @@ def annual_facts(company: Company, companyfacts: dict[str, Any]) -> list[Reporte
     us_gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     reported: list[ReportedFact] = []
     for metric, concepts in CONCEPTS.items():
+        per_concept = [
+            [
+                entry
+                for entry in us_gaap.get(concept, {}).get("units", {}).get("USD", [])
+                if entry.get("form") == "10-K" and _is_annual(entry)
+            ]
+            for concept in concepts
+        ]
+        own_period_end = _own_period_ends(entry for entries in per_concept for entry in entries)
         by_fiscal_year: dict[int, ReportedFact] = {}
-        for concept in concepts:
-            for entry in _first_reports(us_gaap.get(concept, {}).get("units", {}).get("USD", [])):
-                # An earlier concept in the list already covers this Fiscal Year.
+        for entries in per_concept:
+            for entry in _first_reports(entries, own_period_end):
+                # Concepts come in order of preference: the first to cover a year keeps it.
                 by_fiscal_year.setdefault(entry["fy"], _to_reported(company, metric, entry))
         reported.extend(by_fiscal_year[year] for year in sorted(by_fiscal_year))
     return reported
 
 
-def _first_reports(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Annual 10-K values, one per period: from the 10-K whose own period it is, filed first.
+def _own_period_ends(entries: Iterable[dict[str, Any]]) -> dict[str, str]:
+    """Each 10-K's own period end: the latest one it reports under any of the concepts.
 
     A 10-K also repeats earlier periods as comparatives, and its `fy` names the
-    10-K's own Fiscal Year, so only the period it reports as its own (its latest
-    period end) carries the right Fiscal Year.
+    10-K's own Fiscal Year, so only its own period carries the right Fiscal Year.
     """
-    annual = [e for e in entries if e.get("form") == "10-K" and _is_annual(e)]
-    own_period_end: dict[str, str] = {}
-    for entry in annual:
-        accession = entry["accn"]
-        own_period_end[accession] = max(own_period_end.get(accession, ""), entry["end"])
+    own: dict[str, str] = {}
+    for entry in entries:
+        own[entry["accn"]] = max(own.get(entry["accn"], ""), entry["end"])
+    return own
+
+
+def _first_reports(
+    entries: list[dict[str, Any]], own_period_end: dict[str, str]
+) -> list[dict[str, Any]]:
+    """One entry per period: from a 10-K whose own period it is, the first filed."""
     first: dict[str, dict[str, Any]] = {}
-    for entry in annual:
+    for entry in entries:
         if entry["end"] != own_period_end[entry["accn"]]:
             continue
         earlier = first.get(entry["end"])

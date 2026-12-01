@@ -65,16 +65,22 @@ def empty_database(test_database):
 
 
 @pytest.fixture
-def sec(monkeypatch):
-    """Serve SEC requests from the samples, and only with the required User-Agent."""
+def sec_responses() -> dict[str, bytes]:
+    """SEC response bodies by URL, from the samples; a test may add its own."""
+    return {url: (SAMPLES / name).read_bytes() for url, name in SEC_SAMPLES.items()}
+
+
+@pytest.fixture
+def sec(monkeypatch, sec_responses):
+    """Serve SEC requests from `sec_responses`, and only with the required User-Agent."""
     monkeypatch.setenv("SEC_USER_AGENT", TEST_SEC_USER_AGENT)
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.headers["User-Agent"] == TEST_SEC_USER_AGENT
-        sample = SEC_SAMPLES.get(str(request.url))
-        if sample is None:
+        body = sec_responses.get(str(request.url))
+        if body is None:
             return httpx.Response(404)
-        return httpx.Response(200, content=(SAMPLES / sample).read_bytes())
+        return httpx.Response(200, content=body)
 
     return httpx.MockTransport(respond)
 
