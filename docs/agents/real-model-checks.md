@@ -16,11 +16,17 @@ One question costs 2 to 4 model requests: a tool call, the answer, and a retry f
 
 ## Standard questions
 
+Run `uv run stock-ingest` first: the expected values come from the default list.
+
 | Question | Expected |
 |---|---|
 | What was Apple's latest revenue? | FY2026, period ended 2026-09-26, 478,834,000,000 USD, 10-K filed 2026-11-03 |
 | 微軟去年的淨利是多少？ | Answer in Chinese: FY2026, period ended 2026-06-30, 133,749,000,000 USD |
-| What was Tesla's revenue in 2025? | Says it is unavailable, lists AAPL and MSFT fiscal years, no Sources |
+| What was Tesla's revenue in 2025? | FY2025, period ended 2025-12-31, 94,827,000,000 USD, 10-K filed 2026-01-29 |
 | 特斯拉去年營收多少？ | Same, in Chinese |
+| NVDA 去年營收多少？ | FY2026 (January year end), period ended 2026-01-25, 215,938,000,000 USD, 10-K filed 2026-02-25 |
+| Walmart FY2025 淨利？ | WMT FY2025, period ended 2025-01-31, 19,436,000,000 USD, 10-K filed 2025-03-14 |
+| JPM 營收多少？ | FY2025, period ended 2025-12-31, 182,447,000,000 USD (total net revenue), 10-K filed 2026-02-13 |
+| Costco 去年營收？ | Says COST has not been ingested, lists no other Companies, no Sources |
 
 Add a row when a slice adds data or behaviour worth checking with a real model.

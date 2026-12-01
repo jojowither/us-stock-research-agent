@@ -67,7 +67,7 @@ def _database_problem(database_url: str) -> str | None:
     try:
         with db.connect(database_url) as conn:
             if not db.any_company_stored(conn):
-                return "no Companies are stored yet; load them with `uv run stock-ingest`"
+                return "no Companies are stored yet; ingest them with `uv run stock-ingest`"
     except db.DatabaseUnreachable as error:
         return str(error)
     except psycopg.Error as error:

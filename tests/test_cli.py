@@ -380,7 +380,7 @@ def test_cli_reports_an_empty_database_without_asking_the_model(
 
     assert exit_code == 2
     assert capfd.readouterr().err == (
-        "stock-agent: no Companies are stored yet; load them with `uv run stock-ingest`\n"
+        "stock-agent: no Companies are stored yet; ingest them with `uv run stock-ingest`\n"
     )
 
 
