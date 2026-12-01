@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import PrivateAttr, SecretStr, field_validator, model_validator
+from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
+from pydantic_core import ErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GOOGLE_PROVIDER_PREFIX = "google:"
@@ -26,8 +27,41 @@ class ServiceAccountAuth:
 type Auth = ApiKeyAuth | ServiceAccountAuth
 
 
-class Settings(BaseSettings):
+class DatabaseSettings(BaseSettings):
+    """What the MCP server needs: where the Financial Facts are stored."""
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # A default plus a validator rather than a required field: the message can then
+    # say what to do, and type checkers accept `Settings()` without arguments.
+    database_url: str = Field(default="", validate_default=True)
+
+    @field_validator("database_url")
+    @classmethod
+    def must_name_the_database(cls, value: str) -> str:
+        if not value.strip():
+            raise _missing("DATABASE_URL")
+        return value
+
+
+class IngestSettings(DatabaseSettings):
+    """What Ingestion needs on top of the database: how to identify itself to the SEC."""
+
+    sec_user_agent: str = Field(default="", validate_default=True)
+
+    @field_validator("sec_user_agent")
+    @classmethod
+    def must_identify_the_requester(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(
+                "SEC_USER_AGENT is not set. The SEC requires a name and contact email in "
+                "every request, e.g. SEC_USER_AGENT='Jane Doe jane@example.com'."
+            )
+        return value
+
+
+class Settings(DatabaseSettings):
+    """What the CLI needs: the database plus the model and its credentials."""
 
     stock_agent_model: str = "google:gemini-3.8-flash"
     google_api_key: SecretStr | None = None
@@ -76,6 +110,17 @@ class Settings(BaseSettings):
     @property
     def gemini_model_name(self) -> str:
         return self.stock_agent_model.split(":", 1)[1]
+
+
+def explain(problem: ErrorDetails) -> str:
+    """One readable line for a settings validation problem."""
+    message = problem["msg"].removeprefix("Value error, ")
+    # Cross-field checks have no single field, so their message names the variable itself.
+    if not problem["loc"]:
+        return message
+    field = str(problem["loc"][0]).upper()
+    # Field validators whose message already names the variable need no prefix.
+    return message if message.startswith(field) else f"{field}: {message}"
 
 
 def _missing(variable: str) -> ValueError:

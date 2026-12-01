@@ -1,7 +1,28 @@
+import os
+from pathlib import Path
+
+import httpx
+import psycopg
 import pytest
+from psycopg import sql
 from pydantic_ai import models
 
+from stock_agent import ingestion
+
 models.ALLOW_MODEL_REQUESTS = False
+
+# A separate database, so tests never touch data a developer ingested.
+TEST_DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql://stock:stock@localhost:5432/stock_test"
+)
+TEST_SEC_USER_AGENT = "stock-agent tests tests@example.com"
+SAMPLES = Path(__file__).parent / "samples"
+
+# Trimmed real SEC responses, keyed by the URL Ingestion requests.
+SEC_SAMPLES = {
+    ingestion.COMPANY_TICKERS_URL: "company_tickers.json",
+    ingestion.COMPANY_FACTS_URL.format(cik=320193): "companyfacts-AAPL.json",
+}
 
 
 @pytest.fixture
@@ -19,5 +40,50 @@ def isolated_settings(monkeypatch, tmp_path):
         "GOOGLE_APPLICATION_CREDENTIALS",
         "GOOGLE_CLOUD_LOCATION",
         "GOOGLE_CLOUD_PROJECT",
+        "SEC_USER_AGENT",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+
+
+@pytest.fixture(scope="session")
+def test_database() -> str:
+    """Create the test database once if it does not exist yet."""
+    base, name = TEST_DATABASE_URL.rsplit("/", 1)
+    with psycopg.connect(f"{base}/postgres", autocommit=True) as conn:
+        if conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone() is None:
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    return TEST_DATABASE_URL
+
+
+@pytest.fixture
+def empty_database(test_database):
+    """Start from a database with no tables, as on a fresh clone."""
+    with psycopg.connect(test_database) as conn:
+        conn.execute("DROP TABLE IF EXISTS financial_facts, companies")
+    return test_database
+
+
+@pytest.fixture
+def sec(monkeypatch):
+    """Serve SEC requests from the samples, and only with the required User-Agent."""
+    monkeypatch.setenv("SEC_USER_AGENT", TEST_SEC_USER_AGENT)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.headers["User-Agent"] == TEST_SEC_USER_AGENT
+        sample = SEC_SAMPLES.get(str(request.url))
+        if sample is None:
+            return httpx.Response(404)
+        return httpx.Response(200, content=(SAMPLES / sample).read_bytes())
+
+    return httpx.MockTransport(respond)
+
+
+@pytest.fixture
+def ingest(empty_database, sec):
+    """Run the stock-ingest entry point against the SEC samples."""
+
+    def run(*tickers: str) -> int:
+        return ingestion.main(list(tickers), transport=sec)
+
+    return run

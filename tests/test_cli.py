@@ -20,6 +20,12 @@ from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
 from stock_agent.settings import Settings
 
 
+@pytest.fixture(autouse=True)
+def apple_in_database(ingest):
+    """Every CLI test talks to a database holding Apple's ingested Financial Facts."""
+    assert ingest("AAPL") == 0
+
+
 def scripted_llm(tool_args: dict, answer_text: str) -> FunctionModel:
     """Stand-in LLM: call the data tool once, then answer with what it returned."""
 
@@ -40,18 +46,18 @@ def test_cli_prints_answer_and_the_financial_fact_it_used(monkeypatch, capfd):
     """FunctionModel drives the real MCP server over stdio; the Pydantic AI docs don't say so."""
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
     llm = scripted_llm(
-        {"ticker": "AAPL", "metric": "revenue"},
-        "Apple's FY2026 revenue was US$478.8 billion (period ended 2026-09-26).",
+        {"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025},
+        "Apple's FY2025 revenue was US$416.2 billion (period ended 2025-09-27).",
     )
 
     with agent.override(model=llm):
-        exit_code = main(["What was Apple's latest revenue?"])
+        exit_code = main(["What was Apple's revenue in FY2025?"])
 
     out = capfd.readouterr().out
     assert exit_code == 0
-    assert "Apple's FY2026 revenue was US$478.8 billion" in out
-    assert "AAPL revenue FY2026 (period ended 2026-09-26): 478,834,000,000 USD" in out
-    assert "10-K filed 2026-11-03" in out
+    assert "Apple's FY2025 revenue was US$416.2 billion" in out
+    assert "AAPL revenue FY2025 (period ended 2025-09-27): 416,161,000,000 USD" in out
+    assert "10-K filed 2025-10-31" in out
 
 
 def _llm_that_must_not_be_called() -> FunctionModel:
@@ -156,7 +162,7 @@ def test_cli_says_plainly_when_data_is_unavailable(monkeypatch, capfd):
 
     out = capfd.readouterr().out
     assert exit_code == 0
-    assert "AAPL (fiscal years 2025, 2026)" in seen_errors[0]
+    assert seen_errors[0].startswith("No revenue Financial Fact for TSLA")
     assert "No revenue data for TSLA" in out
     assert "Sources:" not in out
 

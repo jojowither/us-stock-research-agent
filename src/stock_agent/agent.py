@@ -44,22 +44,31 @@ class Answer(BaseModel):
     )
 
 
-def build_agent() -> Agent[None, Answer]:
-    # "Not available" comes back as a tool error, which spends a retry; a question
-    # about several unknown Companies needs more than the default single retry.
-    data_server = MCPToolset(
-        StdioTransport(command=sys.executable, args=["-m", "stock_agent.mcp_server"]),
+def data_server(database_url: str) -> MCPToolset:
+    """The MCP server process that looks up Financial Facts in `database_url`."""
+    return MCPToolset(
+        StdioTransport(
+            command=sys.executable,
+            args=["-m", "stock_agent.mcp_server"],
+            # The subprocess inherits only a few variables such as PATH, so the
+            # database location has to be passed explicitly.
+            env={"DATABASE_URL": database_url},
+        ),
+        # "Not available" comes back as a tool error, which spends a retry; a question
+        # about several unknown Companies needs more than the default single retry.
         max_retries=3,
     )
-    # No model here: the CLI picks it from settings at run time, so importing
-    # this module never needs an API key.
+
+
+def build_agent() -> Agent[None, Answer]:
+    # No model and no data server here: the CLI picks both from settings at run
+    # time, so importing this module never needs an API key or a database.
     # deps_type pins deps to None; left out, type checkers infer `object` and the
     # validator's RunContext[None] no longer matches.
     agent = Agent(
         None,
         deps_type=type(None),
         output_type=Answer,
-        toolsets=[data_server],
         instructions=INSTRUCTIONS,
     )
     agent.output_validator(facts_must_come_from_tool)

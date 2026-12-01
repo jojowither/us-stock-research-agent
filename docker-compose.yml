@@ -1,0 +1,22 @@
+# Local Postgres for development and tests. Data lives on the named volume, so it
+# survives `docker compose down`; only `docker compose down -v` deletes it.
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: stock
+      POSTGRES_PASSWORD: stock
+      POSTGRES_DB: stock
+    ports:
+      - "5432:5432"
+    volumes:
+      # Postgres 18+ images keep data under a versioned subdirectory of this path.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stock -d stock"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata:

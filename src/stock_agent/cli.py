@@ -10,10 +10,9 @@ from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UnexpectedMode
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.google_cloud import GoogleCloudProvider
-from pydantic_core import ErrorDetails
 
-from stock_agent.agent import Answer, agent
-from stock_agent.settings import ApiKeyAuth, ServiceAccountAuth, Settings
+from stock_agent.agent import Answer, agent, data_server
+from stock_agent.settings import ApiKeyAuth, ServiceAccountAuth, Settings, explain
 
 
 def render(answer: Answer) -> str:
@@ -39,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         settings = Settings()
     except ValidationError as error:
         for problem in error.errors():
-            print(f"stock-agent: {_explain(problem)}", file=sys.stderr)
+            print(f"stock-agent: {explain(problem)}", file=sys.stderr)
         return 2
     try:
         model = build_model(settings)
@@ -47,7 +46,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"stock-agent: {error}", file=sys.stderr)
         return 2
     try:
-        result = asyncio.run(agent.run(args.question, model=model))
+        result = asyncio.run(
+            agent.run(args.question, model=model, toolsets=[data_server(settings.database_url)])
+        )
     except (AgentRunError, GoogleAuthError) as error:
         print(f"stock-agent: {_describe_model_failure(error)}", file=sys.stderr)
         return 1
@@ -99,11 +100,3 @@ def _provider_message(body: object) -> str:
 def _first_line(text: object) -> str:
     lines = str(text).strip().splitlines()
     return lines[0] if lines else "no details"
-
-
-def _explain(problem: ErrorDetails) -> str:
-    message = problem["msg"].removeprefix("Value error, ")
-    # Cross-field checks have no single field, so their message names the variable itself.
-    if not problem["loc"]:
-        return message
-    return f"{str(problem['loc'][0]).upper()}: {message}"
