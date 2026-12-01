@@ -3,6 +3,7 @@ import asyncio
 import sys
 from pathlib import Path
 
+import psycopg
 from google.auth.exceptions import GoogleAuthError
 from google.oauth2 import service_account
 from pydantic import ValidationError
@@ -11,6 +12,7 @@ from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 
+from stock_agent import db
 from stock_agent.agent import Answer, agent, data_server
 from stock_agent.settings import ApiKeyAuth, ServiceAccountAuth, Settings, explain
 
@@ -40,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
         for problem in error.errors():
             print(f"stock-agent: {explain(problem)}", file=sys.stderr)
         return 2
+    if (problem := _database_problem(settings.database_url)) is not None:
+        print(f"stock-agent: {problem}", file=sys.stderr)
+        return 2
     try:
         model = build_model(settings)
     except ValueError as error:
@@ -54,6 +59,20 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(render(result.output))
     return 0
+
+
+def _database_problem(database_url: str) -> str | None:
+    """Why the agent cannot answer from the database, checked before any model request,
+    so a stopped or empty database is not answered as "no data"."""
+    try:
+        with db.connect(database_url) as conn:
+            if not db.any_company_stored(conn):
+                return "no Companies are stored yet; load them with `uv run stock-ingest`"
+    except db.DatabaseUnreachable as error:
+        return str(error)
+    except psycopg.Error as error:
+        return f"the database is reachable but could not be read ({_first_line(error)})"
+    return None
 
 
 def build_model(settings: Settings) -> GoogleModel:

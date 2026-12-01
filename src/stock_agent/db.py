@@ -103,6 +103,13 @@ def save_company(conn: psycopg.Connection, company: Company, facts: list[Reporte
             )
 
 
+def any_company_stored(conn: psycopg.Connection) -> bool:
+    """Whether Ingestion has stored any Company; False before the first Ingestion too."""
+    if conn.execute("SELECT to_regclass('companies')").fetchone() == (None,):
+        return False
+    return conn.execute("SELECT EXISTS (SELECT 1 FROM companies)").fetchone() == (True,)
+
+
 def has_company(conn: psycopg.Connection, ticker: str) -> bool:
     """Whether Ingestion has stored a Company under `ticker`."""
     row = conn.execute("SELECT 1 FROM companies WHERE ticker = %s", (ticker,)).fetchone()

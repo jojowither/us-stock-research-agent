@@ -1,5 +1,6 @@
 import json
 
+import psycopg
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -346,3 +347,52 @@ def test_cli_explains_an_invalid_service_account_key(monkeypatch, capfd, tmp_pat
     assert f"GOOGLE_APPLICATION_CREDENTIALS: {key_file} is not a valid service account key" in err
     assert reason in err
     assert "Traceback" not in err
+
+
+def test_cli_reports_an_unreachable_database_without_asking_the_model(monkeypatch, capfd):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@localhost:1/stock")
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = main(["What was Apple's latest revenue?"])
+
+    [line] = capfd.readouterr().err.splitlines()
+    assert exit_code == 2
+    assert line.startswith("stock-agent: cannot connect to the database at localhost:1 (")
+    assert line.endswith("Start it with `docker compose up -d`")
+    assert "secret" not in line
+
+
+@pytest.mark.parametrize(
+    "emptied_by",
+    ["DROP TABLE financial_facts, companies", "TRUNCATE financial_facts, companies"],
+    ids=["never ingested", "tables empty"],
+)
+def test_cli_reports_an_empty_database_without_asking_the_model(
+    monkeypatch, capfd, test_database, emptied_by
+):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    with psycopg.connect(test_database) as conn:
+        conn.execute(emptied_by)
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = main(["What was Apple's latest revenue?"])
+
+    assert exit_code == 2
+    assert capfd.readouterr().err == (
+        "stock-agent: no Companies are stored yet; load them with `uv run stock-ingest`\n"
+    )
+
+
+def test_cli_reports_a_malformed_database_url_without_its_password(monkeypatch, capfd):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@localhost:5432/stock?bogus=1")
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = main(["What was Apple's latest revenue?"])
+
+    assert exit_code == 2
+    assert capfd.readouterr().err == (
+        "stock-agent: DATABASE_URL is not a valid Postgres connection URL, "
+        "e.g. postgresql://stock:stock@localhost:5432/stock\n"
+    )
