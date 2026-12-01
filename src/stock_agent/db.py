@@ -103,18 +103,27 @@ def save_company(conn: psycopg.Connection, company: Company, facts: list[Reporte
             )
 
 
-def find_facts(conn: psycopg.Connection, metric: FinancialMetric) -> list[FinancialFact]:
-    """Every stored Company's Financial Facts for `metric`."""
+def has_company(conn: psycopg.Connection, ticker: str) -> bool:
+    """Whether Ingestion has stored a Company under `ticker`."""
+    row = conn.execute("SELECT 1 FROM companies WHERE ticker = %s", (ticker,)).fetchone()
+    return row is not None
+
+
+def find_facts(
+    conn: psycopg.Connection, metric: FinancialMetric, ticker: str | None = None
+) -> list[FinancialFact]:
+    """Financial Facts for `metric`, oldest Fiscal Year first; every Company's unless
+    `ticker` names one."""
     with conn.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
             """
             SELECT c.ticker, f.metric, f.fiscal_year, f.period_end, f.value, f.unit,
                    f.form, f.filed_on
             FROM financial_facts f JOIN companies c USING (cik)
-            WHERE f.metric = %(metric)s
+            WHERE f.metric = %(metric)s AND (%(ticker)s::text IS NULL OR c.ticker = %(ticker)s)
             ORDER BY c.ticker, f.fiscal_year
             """,
-            {"metric": metric},
+            {"metric": metric, "ticker": ticker},
         ).fetchall()
     return [
         FinancialFact(

@@ -154,7 +154,7 @@ def test_cli_says_plainly_when_data_is_unavailable(monkeypatch, capfd):
             args = {"ticker": "TSLA", "metric": "revenue"}
             return ModelResponse(parts=[ToolCallPart(GET_FINANCIAL_FACT_TOOL, args)])
         seen_errors.append(str(errors[0].content))
-        final = {"text": "No revenue data for TSLA. Available: AAPL, MSFT.", "facts": []}
+        final = {"text": "No revenue data for TSLA: it has not been ingested.", "facts": []}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
 
     with agent.override(model=FunctionModel(respond)):
@@ -162,7 +162,9 @@ def test_cli_says_plainly_when_data_is_unavailable(monkeypatch, capfd):
 
     out = capfd.readouterr().out
     assert exit_code == 0
-    assert seen_errors[0].startswith("No revenue Financial Fact for TSLA")
+    assert seen_errors[0] == (
+        "No Financial Facts for TSLA: no Company with this ticker has been ingested."
+    )
     assert "No revenue data for TSLA" in out
     assert "Sources:" not in out
 

@@ -314,24 +314,47 @@ def test_ingestion_needs_a_user_agent_for_the_sec(empty_database, sec, monkeypat
     )
 
 
-async def test_unknown_ticker_says_no_financial_fact(ingest):
-    assert ingest("AAPL") == 0
+async def test_an_unknown_company_is_named_alone(ingest):
+    assert ingest("AAPL", "WMT") == 0
 
-    with pytest.raises(
-        ToolError, match=r"^No revenue Financial Fact for TSLA in any fiscal year\."
-    ):
+    with pytest.raises(ToolError) as error:
         await lookup(ticker="TSLA", metric="revenue")
 
+    assert str(error.value) == (
+        "No Financial Facts for TSLA: no Company with this ticker has been ingested."
+    )
 
-async def test_unavailable_fiscal_year_lists_that_companys_fiscal_years(ingest):
-    assert ingest("AAPL") == 0
+
+async def test_a_missing_fiscal_year_lists_that_companys_fiscal_years(ingest):
+    assert ingest("AAPL", "WMT") == 0
 
     with pytest.raises(ToolError) as error:
         await lookup(ticker="AAPL", metric="net_income", fiscal_year=1990)
 
-    message = str(error.value)
-    assert message.startswith("No net_income Financial Fact for AAPL in fiscal year 1990. ")
-    assert "AAPL (fiscal years " in message and "2025, 2026)" in message
+    # Apple's XBRL 10-Ks cover FY2009 to FY2026.
+    years = ", ".join(str(year) for year in range(2009, 2027))
+    assert str(error.value) == (
+        f"No net_income Financial Fact for AAPL in fiscal year 1990. "
+        f"AAPL has net_income for fiscal years {years}."
+    )
+
+
+@pytest.mark.parametrize("fiscal_year", [2025, None])
+async def test_a_financial_metric_the_company_lacks_is_named_as_not_available(
+    ingest, sec_responses, fiscal_year
+):
+    serve_hand_made_msft(
+        sec_responses,
+        (2025, "2025-07-30", {"NetIncomeLoss": [("2024-07-01", "2025-06-30", 100)]}),
+    )
+    assert ingest("MSFT", "AAPL") == 0
+
+    with pytest.raises(ToolError) as error:
+        await lookup(ticker="MSFT", metric="revenue", fiscal_year=fiscal_year)
+
+    assert str(error.value) == (
+        "No revenue Financial Facts for MSFT: revenue is not available for this Company."
+    )
 
 
 async def test_unsupported_financial_metric_is_rejected(ingest):

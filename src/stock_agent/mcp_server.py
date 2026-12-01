@@ -29,30 +29,30 @@ def get_financial_fact(
 
     Returns the exact reported value with its Fiscal Year, period end and the
     Filing it came from. Use the returned value as-is; never estimate a value the
-    tool did not return.
+    tool did not return. When nothing matches, the error says what is missing: the
+    Company, the Financial Metric, or the Fiscal Year (then it lists the Fiscal
+    Years that exist).
     """
     with db.connect(DatabaseSettings().database_url) as conn:
-        facts = db.find_facts(conn, metric)
-    matches = [fact for fact in facts if fact.ticker == ticker]
-    if fiscal_year is not None:
-        matches = [fact for fact in matches if fact.fiscal_year == fiscal_year]
-    if not matches:
-        period = f"fiscal year {fiscal_year}" if fiscal_year is not None else "any fiscal year"
+        if not db.has_company(conn, ticker):
+            raise ToolError(
+                f"No Financial Facts for {ticker}: no Company with this ticker has been ingested."
+            )
+        facts = db.find_facts(conn, metric, ticker)
+    if not facts:
         raise ToolError(
-            f"No {metric} Financial Fact for {ticker} in {period}. "
-            f"Available {metric}: {_available(facts, ticker)}."
+            f"No {metric} Financial Facts for {ticker}: {metric} is not available for this Company."
         )
-    return max(matches, key=lambda fact: fact.fiscal_year)
-
-
-def _available(facts: list[FinancialFact], ticker: str) -> str:
-    """Fiscal years per ticker, narrowed to `ticker` when it has any."""
-    years: dict[str, list[int]] = {}
+    if fiscal_year is None:
+        return max(facts, key=lambda fact: fact.fiscal_year)
     for fact in facts:
-        years.setdefault(fact.ticker, []).append(fact.fiscal_year)
-    if ticker in years:
-        years = {ticker: years[ticker]}
-    return ", ".join(f"{t} (fiscal years {', '.join(map(str, fys))})" for t, fys in years.items())
+        if fact.fiscal_year == fiscal_year:
+            return fact
+    years = ", ".join(str(fact.fiscal_year) for fact in facts)
+    raise ToolError(
+        f"No {metric} Financial Fact for {ticker} in fiscal year {fiscal_year}. "
+        f"{ticker} has {metric} for fiscal years {years}."
+    )
 
 
 if __name__ == "__main__":
