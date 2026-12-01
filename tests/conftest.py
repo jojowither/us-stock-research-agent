@@ -93,6 +93,7 @@ def ingest(empty_database, sec):
     """Run the stock-ingest entry point against the SEC samples."""
 
     def run(*tickers: str) -> int:
-        return ingestion.main(list(tickers), transport=sec)
+        # No spacing: the SEC is not really called, and one test checks the spacing.
+        return ingestion.main(list(tickers), transport=sec, request_gap=0)
 
     return run

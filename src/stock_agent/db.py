@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
@@ -22,8 +23,37 @@ class ReportedFact:
     accession_number: str
 
 
+class DatabaseUnreachable(Exception):
+    """Postgres could not be reached; the message says why, without the password."""
+
+
+# Long enough for a local Docker container, short enough that a wrong host fails fast.
+CONNECT_TIMEOUT_SECONDS = 5
+
+
 def connect(database_url: str) -> psycopg.Connection:
-    return psycopg.connect(database_url)
+    """Connect, or raise DatabaseUnreachable naming the host but never the password."""
+    try:
+        return psycopg.connect(database_url, connect_timeout=CONNECT_TIMEOUT_SECONDS)
+    except psycopg.ProgrammingError as error:
+        # psycopg's own message may quote part of the URL, password included.
+        raise DatabaseUnreachable(
+            "DATABASE_URL is not a valid Postgres connection URL, "
+            "e.g. postgresql://stock:stock@localhost:5432/stock"
+        ) from error
+    except psycopg.OperationalError as error:
+        where = conninfo_to_dict(database_url)
+        raise DatabaseUnreachable(
+            f"cannot connect to the database at {where.get('host', 'localhost')}:"
+            f"{where.get('port', 5432)} ({_reason(error)}); "
+            "is it running? Start it with `docker compose up -d`"
+        ) from error
+
+
+def _reason(error: psycopg.OperationalError) -> str:
+    """The server's or the network's reason, without psycopg's per-address repeats."""
+    first_line = str(error).splitlines()[0]
+    return first_line.rsplit(" failed: ", 1)[-1].removeprefix("FATAL:").strip()
 
 
 def apply_schema(conn: psycopg.Connection) -> None:

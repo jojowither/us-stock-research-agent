@@ -1,11 +1,13 @@
 import argparse
 import sys
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
 import httpx
+import psycopg
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from stock_agent import db
@@ -34,12 +36,28 @@ CONCEPTS: dict[FinancialMetric, list[str]] = {
 # also drops quarters and nine-month year-to-date values.
 ANNUAL_DAYS = range(350, 380)
 
+# The SEC allows 10 requests per second; one per 0.2 s stays well under it.
+SEC_REQUEST_GAP = 0.2
 
-def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None = None) -> int:
+# Ingested when no tickers are given, so a fresh clone has useful data in one command.
+DEFAULT_TICKERS = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK.B"]
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    request_gap: float = SEC_REQUEST_GAP,
+) -> int:
     parser = argparse.ArgumentParser(
         prog="stock-ingest", description="Copy Financial Facts from the SEC into Postgres."
     )
-    parser.add_argument("tickers", nargs="+", metavar="TICKER")
+    parser.add_argument(
+        "tickers",
+        nargs="*",
+        metavar="TICKER",
+        help=f"Companies to ingest (default: {' '.join(DEFAULT_TICKERS)})",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -49,15 +67,33 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
             print(f"stock-ingest: {explain(problem)}", file=sys.stderr)
         return 2
 
+    try:
+        conn = db.connect(settings.database_url)
+    except db.DatabaseUnreachable as error:
+        print(f"stock-ingest: {error}", file=sys.stderr)
+        return 2
+
     headers = {"User-Agent": settings.sec_user_agent}
     with (
-        httpx.Client(headers=headers, transport=transport, timeout=30) as sec,
-        db.connect(settings.database_url) as conn,
+        conn,
+        httpx.Client(
+            headers=headers,
+            transport=transport,
+            timeout=30,
+            event_hooks={"request": [_Spacer(request_gap)]},
+        ) as sec,
     ):
         db.apply_schema(conn)
-        companies = _companies_by_ticker(sec)
+        try:
+            companies = _companies_by_ticker(sec)
+        except SecUnavailable as error:
+            print(
+                f"stock-ingest: {error} for its tickers file, so nothing was ingested",
+                file=sys.stderr,
+            )
+            return 1
         failed = False
-        for ticker in args.tickers:
+        for ticker in args.tickers or DEFAULT_TICKERS:
             company = _find(companies, ticker)
             if company is None:
                 print(f"stock-ingest: {ticker}: no SEC Company has this ticker", file=sys.stderr)
@@ -67,15 +103,24 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
                 annual = annual_facts(
                     company, _get_json(sec, COMPANY_FACTS_URL.format(cik=company.cik))
                 )
-            except UnreadableSecData as error:
+            except IngestionFailure as error:
                 print(
-                    f"stock-ingest: {company.ticker}: the SEC's {error.concept} data has a value "
-                    "Ingestion cannot read, so nothing was stored for it",
+                    f"stock-ingest: {company.ticker}: {error}, so nothing was stored for it",
                     file=sys.stderr,
                 )
                 failed = True
                 continue
-            db.save_company(conn, company, annual.facts)
+            try:
+                db.save_company(conn, company, annual.facts)
+            except psycopg.Error as error:
+                reason = str(error).splitlines()[0]
+                print(
+                    f"stock-ingest: {company.ticker}: the database refused its Financial Facts "
+                    f"({reason}), so nothing was stored for it",
+                    file=sys.stderr,
+                )
+                failed = True
+                continue
             print(f"{company.ticker}: stored {len(annual.facts)} Financial Facts")
             for note in annual.notes:
                 print(f"{company.ticker}: {note}")
@@ -90,12 +135,19 @@ class AnnualFacts:
     notes: list[str]
 
 
-class UnreadableSecData(Exception):
+class IngestionFailure(Exception):
+    """Why one Company could not be ingested; the message reads as a clause."""
+
+
+class UnreadableSecData(IngestionFailure):
     """A value under a concept Ingestion reads does not fit SecValue."""
 
     def __init__(self, concept: str) -> None:
-        super().__init__(concept)
-        self.concept = concept
+        super().__init__(f"the SEC's {concept} data has a value Ingestion cannot read")
+
+
+class SecUnavailable(IngestionFailure):
+    """The SEC answered with an error, or could not be reached."""
 
 
 class SecValue(BaseModel):
@@ -253,6 +305,19 @@ def _to_reported(
     )
 
 
+class _Spacer:
+    """An httpx request hook that waits until `gap` seconds have passed since the last request."""
+
+    def __init__(self, gap: float) -> None:
+        self.gap = gap
+        self.last: float | None = None
+
+    def __call__(self, request: httpx.Request) -> None:
+        if self.last is not None:
+            time.sleep(max(0.0, self.last + self.gap - time.monotonic()))
+        self.last = time.monotonic()
+
+
 def _companies_by_ticker(sec: httpx.Client) -> dict[str, Company]:
     companies: dict[str, Company] = {}
     for row in _get_json(sec, COMPANY_TICKERS_URL).values():
@@ -272,6 +337,13 @@ def _find(companies: dict[str, Company], ticker: str) -> Company | None:
 
 
 def _get_json(sec: httpx.Client, url: str) -> dict[str, Any]:
-    response = sec.get(url)
-    response.raise_for_status()
+    try:
+        response = sec.get(url).raise_for_status()
+    except httpx.HTTPStatusError as error:
+        status = error.response
+        raise SecUnavailable(
+            f"the SEC answered {status.status_code} {status.reason_phrase}"
+        ) from error
+    except httpx.TransportError as error:
+        raise SecUnavailable(f"could not reach the SEC ({error})") from error
     return response.json()

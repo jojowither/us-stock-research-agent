@@ -1,12 +1,16 @@
 """Seam 1: run stock-ingest against SEC samples, then look up through the MCP tool."""
 
+import itertools
 import json
+import time
 
+import httpx
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from stock_agent import ingestion
+from stock_agent import db, ingestion
+from stock_agent.facts import FinancialMetric
 from stock_agent.mcp_server import mcp
 
 pytestmark = pytest.mark.anyio
@@ -335,3 +339,159 @@ async def test_unsupported_financial_metric_is_rejected(ingest):
 
     with pytest.raises(ToolError, match="Input should be 'revenue' or 'net_income'"):
         await lookup(ticker="AAPL", metric="ebitda")
+
+
+# Batches and re-runs
+
+
+def stored_facts(database_url: str) -> list:
+    with db.connect(database_url) as conn:
+        return [f for metric in FinancialMetric for f in db.find_facts(conn, metric)]
+
+
+def test_an_unknown_ticker_in_a_batch_fails_alone(ingest, empty_database, capsys):
+    assert ingest("AAPL", "ZZZZ", "WMT") == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == "stock-ingest: ZZZZ: no SEC Company has this ticker\n"
+    assert {f.ticker for f in stored_facts(empty_database)} == {"AAPL", "WMT"}
+
+
+def test_running_ingestion_twice_stores_the_same_financial_facts(ingest, empty_database):
+    assert ingest("AAPL", "WMT") == 0
+    first = stored_facts(empty_database)
+
+    assert ingest("AAPL", "WMT") == 0
+
+    assert stored_facts(empty_database) == first
+
+
+def test_with_no_tickers_ingestion_loads_the_default_list(ingest, sec_responses, capsys):
+    # The samples hold facts for four of the ten; the rest answer with no facts.
+    for cik in (789019, 1045810, 1652044, 1018724, 1326801, 1318605):
+        sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=cik)] = b'{"facts": {}}'
+
+    assert ingest() == 0
+
+    stored = [line.split(":")[0] for line in capsys.readouterr().out.splitlines()
+              if ": stored " in line]  # fmt: skip
+    assert stored == [
+        "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK.B"
+    ]  # fmt: skip
+
+
+def test_an_sec_error_for_one_company_keeps_its_previous_data(
+    ingest, empty_database, sec_responses, capsys
+):
+    assert ingest("AAPL") == 0
+    before = stored_facts(empty_database)
+    del sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=320193)]
+    capsys.readouterr()
+
+    assert ingest("AAPL", "WMT") == 1
+
+    assert capsys.readouterr().err == (
+        "stock-ingest: AAPL: the SEC answered 404 Not Found, so nothing was stored for it\n"
+    )
+    after = stored_facts(empty_database)
+    assert [f for f in after if f.ticker == "AAPL"] == before
+    assert any(f.ticker == "WMT" for f in after)
+
+
+def test_an_unreachable_sec_fails_the_company_without_a_traceback(empty_database, sec, capsys):
+    def respond(request: httpx.Request) -> httpx.Response:
+        if "companyfacts" in str(request.url):
+            raise httpx.ConnectError("no route to host", request=request)
+        return sec.handle_request(request)
+
+    assert ingestion.main(["AAPL"], transport=httpx.MockTransport(respond)) == 1
+
+    assert capsys.readouterr().err == (
+        "stock-ingest: AAPL: could not reach the SEC (no route to host), so nothing was "
+        "stored for it\n"
+    )
+
+
+def test_without_the_secs_tickers_file_nothing_is_ingested(ingest, sec_responses, capsys):
+    del sec_responses[ingestion.COMPANY_TICKERS_URL]
+
+    assert ingest("AAPL") == 1
+
+    assert capsys.readouterr().err == (
+        "stock-ingest: the SEC answered 404 Not Found for its tickers file, so nothing "
+        "was ingested\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("database_url", "reason"),
+    [
+        ("postgresql://stock:secret@localhost:1/stock", "Connection refused"),
+        (
+            "postgresql://stock:wrong@localhost:5432/stock",
+            'password authentication failed for user "stock"',
+        ),
+    ],
+)
+def test_an_unreachable_database_is_a_setup_problem(sec, monkeypatch, capsys, database_url, reason):
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    assert ingestion.main(["AAPL"], transport=sec) == 2
+
+    [line] = capsys.readouterr().err.splitlines()
+    port = database_url.rsplit(":", 1)[1].split("/")[0]
+    assert line.startswith(f"stock-ingest: cannot connect to the database at localhost:{port} (")
+    assert reason in line
+    assert line.endswith("); is it running? Start it with `docker compose up -d`")
+    assert "secret" not in line and "wrong" not in line
+
+
+def test_a_malformed_database_url_is_a_setup_problem(sec, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@localhost:5432/stock?bogus=1")
+
+    assert ingestion.main(["AAPL"], transport=sec) == 2
+
+    assert capsys.readouterr().err == (
+        "stock-ingest: DATABASE_URL is not a valid Postgres connection URL, "
+        "e.g. postgresql://stock:stock@localhost:5432/stock\n"
+    )
+
+
+def test_a_database_error_while_storing_keeps_that_companys_previous_data(
+    ingest, empty_database, sec_responses, capsys
+):
+    year = [("2018-07-01", "2019-06-30", 100)]
+    serve_hand_made_msft(sec_responses, (2019, "2019-08-01", {"Revenues": year}))
+    assert ingest("MSFT") == 0
+    before = stored_facts(empty_database)
+    # FY2019 changes, then FY2020 does not fit the database's 64-bit integer: the
+    # whole Company's write must roll back, FY2019 included.
+    serve_hand_made_msft(
+        sec_responses,
+        (2019, "2019-08-01", {"Revenues": [("2018-07-01", "2019-06-30", 200)]}),
+        (2020, "2020-08-01", {"Revenues": [("2019-07-01", "2020-06-30", 10**20)]}),
+    )
+    capsys.readouterr()
+
+    assert ingest("MSFT", "AAPL") == 1
+
+    assert capsys.readouterr().err == (
+        "stock-ingest: MSFT: the database refused its Financial Facts (bigint out of "
+        "range), so nothing was stored for it\n"
+    )
+    after = stored_facts(empty_database)
+    assert [f for f in after if f.ticker == "MSFT"] == before
+    assert any(f.ticker == "AAPL" for f in after)
+
+
+def test_sec_requests_are_spaced_at_least_a_fifth_of_a_second_apart(empty_database, sec):
+    sent: list[float] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(time.monotonic())
+        return sec.handle_request(request)
+
+    assert ingestion.main(["AAPL", "WMT"], transport=httpx.MockTransport(respond)) == 0
+
+    assert len(sent) == 3
+    assert all(later - earlier >= 0.2 for earlier, later in itertools.pairwise(sent))
