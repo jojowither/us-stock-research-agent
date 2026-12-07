@@ -12,12 +12,13 @@ from pathlib import Path
 
 import httpx
 
-from stock_agent.ingestion import COMPANY_FACTS_URL, COMPANY_TICKERS_URL, CONCEPTS
+from stock_agent.ingestion import COMPANY_FACTS_URL, COMPANY_TICKERS_URL, CONCEPTS, DEFAULT_TICKERS
 from stock_agent.settings import IngestSettings
 
 SAMPLES = Path("tests/samples")
-# The default Ingestion list the spec plans (#9), so tests for any of them can resolve it.
-TICKERS_KEPT = {"AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK-B"}
+# The default Ingestion list, as the SEC writes it (BRK-B), so tests for any of them
+# can resolve it.
+TICKERS_KEPT = {ticker.replace(".", "-") for ticker in DEFAULT_TICKERS}
 
 
 def main(tickers: list[str]) -> None:

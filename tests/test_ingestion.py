@@ -367,9 +367,14 @@ async def test_unsupported_financial_metric_is_rejected(ingest):
 # Batches and re-runs
 
 
-def stored_facts(database_url: str) -> list:
+def stored_facts(database_url: str, *tickers: str) -> list:
     with db.connect(database_url) as conn:
-        return [f for metric in FinancialMetric for f in db.find_facts(conn, metric)]
+        return [
+            fact
+            for ticker in tickers
+            for metric in FinancialMetric
+            for fact in db.find_facts(conn, metric, ticker)
+        ]
 
 
 def test_an_unknown_ticker_in_a_batch_fails_alone(ingest, empty_database, capsys):
@@ -377,22 +382,30 @@ def test_an_unknown_ticker_in_a_batch_fails_alone(ingest, empty_database, capsys
 
     captured = capsys.readouterr()
     assert captured.err == "stock-ingest: ZZZZ: no SEC Company has this ticker\n"
-    assert {f.ticker for f in stored_facts(empty_database)} == {"AAPL", "WMT"}
+    assert {f.ticker for f in stored_facts(empty_database, "AAPL", "ZZZZ", "WMT")} == {
+        "AAPL",
+        "WMT",
+    }
 
 
 def test_running_ingestion_twice_stores_the_same_financial_facts(ingest, empty_database):
     assert ingest("AAPL", "WMT") == 0
-    first = stored_facts(empty_database)
+    first = stored_facts(empty_database, "AAPL", "WMT")
 
     assert ingest("AAPL", "WMT") == 0
 
-    assert stored_facts(empty_database) == first
+    assert stored_facts(empty_database, "AAPL", "WMT") == first
 
 
 def test_with_no_tickers_ingestion_loads_the_default_list(ingest, sec_responses, capsys):
-    # The samples hold facts for four of the ten; the rest answer with no facts.
+    # The samples hold facts for four of the ten; the rest answer with one hand-made 10-K.
+    one_10k = {"start": "2024-07-01", "end": "2025-06-30", "val": 100, "accn": "1", "fy": 2025,
+               "form": "10-K", "filed": "2025-07-30"}  # fmt: skip
+    companyfacts = {"facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": [one_10k]}}}}}
     for cik in (789019, 1045810, 1652044, 1018724, 1326801, 1318605):
-        sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=cik)] = b'{"facts": {}}'
+        sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=cik)] = json.dumps(
+            companyfacts
+        ).encode()
 
     assert ingest() == 0
 
@@ -419,14 +432,14 @@ def test_a_rerun_drops_financial_facts_the_sec_no_longer_reports(
 
     assert ingest("MSFT") == 0
 
-    assert [f.fiscal_year for f in stored_facts(empty_database)] == [2020]
+    assert [f.fiscal_year for f in stored_facts(empty_database, "MSFT")] == [2020]
 
 
 def test_an_sec_error_for_one_company_keeps_its_previous_data(
     ingest, empty_database, sec_responses, capsys
 ):
     assert ingest("AAPL") == 0
-    before = stored_facts(empty_database)
+    before = stored_facts(empty_database, "AAPL", "WMT")
     del sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=320193)]
     capsys.readouterr()
 
@@ -435,7 +448,7 @@ def test_an_sec_error_for_one_company_keeps_its_previous_data(
     assert capsys.readouterr().err == (
         "stock-ingest: AAPL: the SEC answered 404 Not Found, so nothing was stored for it\n"
     )
-    after = stored_facts(empty_database)
+    after = stored_facts(empty_database, "AAPL", "WMT")
     assert [f for f in after if f.ticker == "AAPL"] == before
     assert any(f.ticker == "WMT" for f in after)
 
@@ -505,7 +518,7 @@ def test_a_database_error_while_storing_keeps_that_companys_previous_data(
     year = [("2018-07-01", "2019-06-30", 100)]
     serve_hand_made_msft(sec_responses, (2019, "2019-08-01", {"Revenues": year}))
     assert ingest("MSFT") == 0
-    before = stored_facts(empty_database)
+    before = stored_facts(empty_database, "MSFT", "AAPL")
     # FY2019 changes, then FY2020 does not fit the database's 64-bit integer: the
     # whole Company's write must roll back, FY2019 included.
     serve_hand_made_msft(
@@ -521,7 +534,7 @@ def test_a_database_error_while_storing_keeps_that_companys_previous_data(
         "stock-ingest: MSFT: the database refused its Financial Facts (bigint out of "
         "range), so nothing was stored for it\n"
     )
-    after = stored_facts(empty_database)
+    after = stored_facts(empty_database, "MSFT", "AAPL")
     assert [f for f in after if f.ticker == "MSFT"] == before
     assert any(f.ticker == "AAPL" for f in after)
 
@@ -537,3 +550,82 @@ def test_sec_requests_are_spaced_at_least_a_fifth_of_a_second_apart(empty_databa
 
     assert len(sent) == 3
     assert all(later - earlier >= 0.2 for earlier, later in itertools.pairwise(sent))
+
+
+def test_an_sec_answer_that_is_not_json_fails_the_company_without_a_traceback(
+    ingest, sec_responses, capsys
+):
+    sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=320193)] = b"<html>Busy</html>"
+
+    assert ingest("AAPL", "WMT") == 1
+
+    assert capsys.readouterr().err == (
+        "stock-ingest: AAPL: the SEC answered with something other than JSON, so nothing "
+        "was stored for it\n"
+    )
+
+
+def test_a_tickers_file_entry_ingestion_cannot_read_means_nothing_is_ingested(
+    ingest, sec_responses, capsys
+):
+    index = json.loads(sec_responses[ingestion.COMPANY_TICKERS_URL])
+    del index["0"]["cik_str"]
+    sec_responses[ingestion.COMPANY_TICKERS_URL] = json.dumps(index).encode()
+
+    assert ingest("WMT") == 1
+
+    assert capsys.readouterr().err == (
+        "stock-ingest: the SEC sent an entry Ingestion cannot read for its tickers file, "
+        "so nothing was ingested\n"
+    )
+
+
+def test_a_database_refusing_the_schema_is_a_setup_problem(empty_database, sec, capsys):
+    # A view where the companies table should be: the schema cannot reference it.
+    with db.connect(empty_database) as conn:
+        conn.execute("CREATE VIEW companies AS SELECT 1::bigint AS cik")
+    try:
+        assert ingestion.main(["AAPL"], transport=sec, request_gap=0) == 2
+    finally:
+        with db.connect(empty_database) as conn:
+            conn.execute("DROP VIEW companies")
+
+    assert capsys.readouterr().err == (
+        'stock-ingest: the database refused the schema (referenced relation "companies" '
+        "is not a table)\n"
+    )
+
+
+def test_an_sec_answer_with_no_financial_facts_keeps_the_previous_data(
+    ingest, empty_database, sec_responses, capsys
+):
+    """A well-formed but empty answer must not wipe a Company's stored Financial Facts."""
+    assert ingest("AAPL") == 0
+    before = stored_facts(empty_database, "AAPL", "WMT")
+    sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=320193)] = b'{"facts": {}}'
+    capsys.readouterr()
+
+    assert ingest("AAPL", "WMT") == 1
+
+    assert capsys.readouterr().err == (
+        "stock-ingest: AAPL: the SEC has no annual 10-K value for any Financial Metric, "
+        "so nothing was stored for it\n"
+    )
+    after = stored_facts(empty_database, "AAPL", "WMT")
+    assert [f for f in after if f.ticker == "AAPL"] == before
+    assert any(f.ticker == "WMT" for f in after)
+
+
+async def test_two_tickers_sharing_a_cik_keep_the_one_ingested_last(ingest, sec_responses):
+    """BRK.A and BRK.B are one Company to the SEC; a Company has one current ticker."""
+    index = json.loads(sec_responses[ingestion.COMPANY_TICKERS_URL])
+    index["brk-a"] = {"cik_str": 1067983, "ticker": "BRK-A", "title": "BERKSHIRE HATHAWAY INC"}
+    sec_responses[ingestion.COMPANY_TICKERS_URL] = json.dumps(index).encode()
+
+    assert ingest("BRK.B", "BRK.A") == 0
+
+    assert (await lookup(ticker="BRK.A", metric="revenue", fiscal_year=2018))["value"] == (
+        247_837_000_000
+    )
+    with pytest.raises(ToolError, match="no Company with this ticker has been ingested"):
+        await lookup(ticker="BRK.B", metric="revenue")

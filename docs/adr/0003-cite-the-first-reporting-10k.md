@@ -10,4 +10,5 @@ The same period appears in several 10-Ks: Apple's FY2025 Revenue is reported in 
 
 - A Company that changes how it names its Fiscal Years gets its older years labelled the new way.
 - Restated values are not shown. Adding them later means a new concept (for example a Restatement), not a change to Financial Fact.
+- Only the 10-K about a period counts as reporting it; a period that appears only as a comparative in a later 10-K is not stored. A Company's earliest one or two Fiscal Years can be missing: NVIDIA's FY2008 and FY2009 appear only in its FY2010 10-K, the first with XBRL data.
 - Changing this rule changes the meaning of every stored Financial Fact and requires re-running Ingestion for every Company.

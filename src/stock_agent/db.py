@@ -117,20 +117,19 @@ def has_company(conn: psycopg.Connection, ticker: str) -> bool:
 
 
 def find_facts(
-    conn: psycopg.Connection, metric: FinancialMetric, ticker: str | None = None
+    conn: psycopg.Connection, metric: FinancialMetric, ticker: str
 ) -> list[FinancialFact]:
-    """Financial Facts for `metric`, oldest Fiscal Year first; every Company's unless
-    `ticker` names one."""
+    """The Company's Financial Facts for `metric`, oldest Fiscal Year first."""
     with conn.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
             """
             SELECT c.ticker, f.metric, f.fiscal_year, f.period_end, f.value, f.unit,
                    f.form, f.filed_on
             FROM financial_facts f JOIN companies c USING (cik)
-            WHERE f.metric = %(metric)s AND (%(ticker)s::text IS NULL OR c.ticker = %(ticker)s)
-            ORDER BY c.ticker, f.fiscal_year
+            WHERE f.metric = %s AND c.ticker = %s
+            ORDER BY f.fiscal_year
             """,
-            {"metric": metric, "ticker": ticker},
+            (metric, ticker),
         ).fetchall()
     return [
         FinancialFact(

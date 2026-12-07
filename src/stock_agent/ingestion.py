@@ -83,10 +83,17 @@ def main(
             event_hooks={"request": [_Spacer(request_gap)]},
         ) as sec,
     ):
-        db.apply_schema(conn)
+        try:
+            db.apply_schema(conn)
+        except psycopg.Error as error:
+            print(
+                f"stock-ingest: the database refused the schema ({_first_line(error)})",
+                file=sys.stderr,
+            )
+            return 2
         try:
             companies = _companies_by_ticker(sec)
-        except SecUnavailable as error:
+        except IngestionFailure as error:
             print(
                 f"stock-ingest: {error} for its tickers file, so nothing was ingested",
                 file=sys.stderr,
@@ -113,10 +120,9 @@ def main(
             try:
                 db.save_company(conn, company, annual.facts)
             except psycopg.Error as error:
-                reason = str(error).splitlines()[0]
                 print(
                     f"stock-ingest: {company.ticker}: the database refused its Financial Facts "
-                    f"({reason}), so nothing was stored for it",
+                    f"({_first_line(error)}), so nothing was stored for it",
                     file=sys.stderr,
                 )
                 failed = True
@@ -154,6 +160,18 @@ class SecUnavailable(IngestionFailure):
     """The SEC answered with an error, or could not be reached."""
 
 
+class SecCompany(BaseModel):
+    """One entry in the SEC's company tickers file."""
+
+    cik_str: int
+    ticker: str
+    title: str
+
+
+# Validated as a whole: a file Ingestion cannot read gives no Company to trust.
+SEC_COMPANIES = TypeAdapter(dict[str, SecCompany])
+
+
 class SecValue(BaseModel):
     """One value in the SEC companyfacts response, under one concept and unit."""
 
@@ -182,7 +200,9 @@ SEC_VALUES = TypeAdapter(list[SecValue])
 def annual_facts(company: Company, companyfacts: dict[str, Any]) -> AnnualFacts:
     """The Company's annual Financial Facts, each from the 10-K that first reported it.
 
-    Raises UnreadableSecData when a concept it reads holds a malformed value.
+    Raises UnreadableSecData when a concept it reads holds a malformed value, and
+    IngestionFailure when no Financial Metric has a value: storing nothing would
+    replace the Company's previous Financial Facts with none.
     """
     us_gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     per_metric = {
@@ -214,6 +234,8 @@ def annual_facts(company: Company, companyfacts: dict[str, Any]) -> AnnualFacts:
             _to_reported(company, metric, year, by_fiscal_year[year])
             for year in sorted(by_fiscal_year)
         )
+    if not facts:
+        raise IngestionFailure("the SEC has no annual 10-K value for any Financial Metric")
     return AnnualFacts(facts=facts, skipped=skipped, notes=notes)
 
 
@@ -325,13 +347,17 @@ class _Spacer:
 
 
 def _companies_by_ticker(sec: httpx.Client) -> dict[str, Company]:
+    try:
+        entries = SEC_COMPANIES.validate_python(_get_json(sec, COMPANY_TICKERS_URL))
+    except ValidationError as error:
+        raise IngestionFailure("the SEC sent an entry Ingestion cannot read") from error
     companies: dict[str, Company] = {}
-    for row in _get_json(sec, COMPANY_TICKERS_URL).values():
+    for entry in entries.values():
         try:
-            ticker = TICKER.validate_python(row["ticker"])
+            ticker = TICKER.validate_python(entry.ticker)
         except ValidationError:
             continue  # Outside the Ticker pattern, so no question can name it.
-        companies[ticker] = Company(cik=row["cik_str"], ticker=ticker, name=row["title"])
+        companies[ticker] = Company(cik=entry.cik_str, ticker=ticker, name=entry.title)
     return companies
 
 
@@ -342,7 +368,11 @@ def _find(companies: dict[str, Company], ticker: str) -> Company | None:
         return None
 
 
-def _get_json(sec: httpx.Client, url: str) -> dict[str, Any]:
+def _first_line(error: Exception) -> str:
+    return str(error).splitlines()[0]
+
+
+def _get_json(sec: httpx.Client, url: str) -> Any:
     try:
         response = sec.get(url).raise_for_status()
     except httpx.HTTPStatusError as error:
@@ -352,4 +382,7 @@ def _get_json(sec: httpx.Client, url: str) -> dict[str, Any]:
         ) from error
     except httpx.TransportError as error:
         raise SecUnavailable(f"could not reach the SEC ({error})") from error
-    return response.json()
+    try:
+        return response.json()
+    except ValueError as error:  # json.JSONDecodeError, e.g. an HTML error page.
+        raise SecUnavailable("the SEC answered with something other than JSON") from error
