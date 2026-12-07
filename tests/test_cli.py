@@ -1,5 +1,6 @@
 import json
 
+import psycopg
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -18,6 +19,12 @@ from stock_agent.agent import agent
 from stock_agent.cli import build_model, main
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
 from stock_agent.settings import Settings
+
+
+@pytest.fixture(autouse=True)
+def apple_in_database(ingest):
+    """Every CLI test talks to a database holding Apple's ingested Financial Facts."""
+    assert ingest("AAPL") == 0
 
 
 def scripted_llm(tool_args: dict, answer_text: str) -> FunctionModel:
@@ -40,18 +47,18 @@ def test_cli_prints_answer_and_the_financial_fact_it_used(monkeypatch, capfd):
     """FunctionModel drives the real MCP server over stdio; the Pydantic AI docs don't say so."""
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
     llm = scripted_llm(
-        {"ticker": "AAPL", "metric": "revenue"},
-        "Apple's FY2026 revenue was US$478.8 billion (period ended 2026-09-26).",
+        {"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025},
+        "Apple's FY2025 revenue was US$416.2 billion (period ended 2025-09-27).",
     )
 
     with agent.override(model=llm):
-        exit_code = main(["What was Apple's latest revenue?"])
+        exit_code = main(["What was Apple's revenue in FY2025?"])
 
     out = capfd.readouterr().out
     assert exit_code == 0
-    assert "Apple's FY2026 revenue was US$478.8 billion" in out
-    assert "AAPL revenue FY2026 (period ended 2026-09-26): 478,834,000,000 USD" in out
-    assert "10-K filed 2026-11-03" in out
+    assert "Apple's FY2025 revenue was US$416.2 billion" in out
+    assert "AAPL revenue FY2025 (period ended 2025-09-27): 416,161,000,000 USD" in out
+    assert "10-K filed 2025-10-31" in out
 
 
 def _llm_that_must_not_be_called() -> FunctionModel:
@@ -148,7 +155,7 @@ def test_cli_says_plainly_when_data_is_unavailable(monkeypatch, capfd):
             args = {"ticker": "TSLA", "metric": "revenue"}
             return ModelResponse(parts=[ToolCallPart(GET_FINANCIAL_FACT_TOOL, args)])
         seen_errors.append(str(errors[0].content))
-        final = {"text": "No revenue data for TSLA. Available: AAPL, MSFT.", "facts": []}
+        final = {"text": "No revenue data for TSLA: it has not been ingested.", "facts": []}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
 
     with agent.override(model=FunctionModel(respond)):
@@ -156,7 +163,9 @@ def test_cli_says_plainly_when_data_is_unavailable(monkeypatch, capfd):
 
     out = capfd.readouterr().out
     assert exit_code == 0
-    assert "AAPL (fiscal years 2025, 2026)" in seen_errors[0]
+    assert seen_errors[0] == (
+        "No Financial Facts for TSLA: no Company with this ticker has been ingested."
+    )
     assert "No revenue data for TSLA" in out
     assert "Sources:" not in out
 
@@ -338,3 +347,52 @@ def test_cli_explains_an_invalid_service_account_key(monkeypatch, capfd, tmp_pat
     assert f"GOOGLE_APPLICATION_CREDENTIALS: {key_file} is not a valid service account key" in err
     assert reason in err
     assert "Traceback" not in err
+
+
+def test_cli_reports_an_unreachable_database_without_asking_the_model(monkeypatch, capfd):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@localhost:1/stock")
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = main(["What was Apple's latest revenue?"])
+
+    [line] = capfd.readouterr().err.splitlines()
+    assert exit_code == 2
+    assert line.startswith("stock-agent: cannot connect to the database at localhost:1 (")
+    assert line.endswith("Start it with `docker compose up -d`")
+    assert "secret" not in line
+
+
+@pytest.mark.parametrize(
+    "emptied_by",
+    ["DROP TABLE financial_facts, companies", "TRUNCATE financial_facts, companies"],
+    ids=["never ingested", "tables empty"],
+)
+def test_cli_reports_an_empty_database_without_asking_the_model(
+    monkeypatch, capfd, test_database, emptied_by
+):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    with psycopg.connect(test_database) as conn:
+        conn.execute(emptied_by)
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = main(["What was Apple's latest revenue?"])
+
+    assert exit_code == 2
+    assert capfd.readouterr().err == (
+        "stock-agent: no Companies are stored yet; ingest them with `uv run stock-ingest`\n"
+    )
+
+
+def test_cli_reports_a_malformed_database_url_without_its_password(monkeypatch, capfd):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@localhost:5432/stock?bogus=1")
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = main(["What was Apple's latest revenue?"])
+
+    assert exit_code == 2
+    assert capfd.readouterr().err == (
+        "stock-agent: DATABASE_URL is not a valid Postgres connection URL, "
+        "e.g. postgresql://stock:stock@localhost:5432/stock\n"
+    )

@@ -1,0 +1,23 @@
+-- Idempotent: Ingestion runs this before every write. Numbered migrations replace it
+-- at the first schema change.
+
+CREATE TABLE IF NOT EXISTS companies (
+    -- The CIK never changes; the ticker can, so it is a plain unique column.
+    cik bigint PRIMARY KEY,
+    ticker text NOT NULL UNIQUE,
+    name text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS financial_facts (
+    cik bigint NOT NULL REFERENCES companies (cik),
+    metric text NOT NULL,
+    fiscal_year integer NOT NULL,
+    period_end date NOT NULL,
+    value bigint NOT NULL,
+    unit text NOT NULL,
+    form text NOT NULL,
+    filed_on date NOT NULL,
+    accession_number text NOT NULL,
+    -- One value per Company, Financial Metric and Fiscal Year (ADR 0003).
+    PRIMARY KEY (cik, metric, fiscal_year)
+);

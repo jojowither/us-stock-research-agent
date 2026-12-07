@@ -4,12 +4,13 @@ from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
 
-# Every module speaks upper-case tickers; this type normalises input at each
-# boundary so "aapl" from the LLM and "AAPL" in the data always match.
+# Every module speaks upper-case tickers with a dot for the share class; this type
+# normalises input at each boundary so "aapl" from the LLM matches "AAPL" in the
+# data, and the SEC's "BRK-B" matches the "BRK.B" people write.
 Ticker = Annotated[
     str,
-    BeforeValidator(lambda v: v.strip().upper() if isinstance(v, str) else v),
-    StringConstraints(pattern=r"^[A-Z][A-Z.\-]{0,9}$"),
+    BeforeValidator(lambda v: v.strip().upper().replace("-", ".") if isinstance(v, str) else v),
+    StringConstraints(pattern=r"^[A-Z][A-Z.]{0,9}$"),
 ]
 
 # The agent's source check matches tool results by this name, so the server and

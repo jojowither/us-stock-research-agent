@@ -32,7 +32,7 @@
 
 | 切片 | 內容 | 主要技能 | 狀態 |
 |---|---|---|---|
-| 1 | 寫死一筆財報數字 → MCP tool → Pydantic AI agent → CLI 回答；pytest 與 CI | MCP、Pydantic AI、Pytest、GitHub Actions | ⬜ |
+| 1 | 寫死一筆財報數字 → MCP tool → Pydantic AI agent → CLI 回答；pytest 與 CI | MCP、Pydantic AI、Pytest、GitHub Actions | ✅ |
 | 2 | 換成真實 SEC 財報資料，存進 Docker 裡的 Postgres | Docker、Postgres、SEC EDGAR | ⬜ |
 | 3 | 每次對話都有 trace；prompt 版本管理 | Langfuse | ⬜ |
 | 4 | 第一批 eval 題目，在 CI 中把關 | LLM Evaluation、GitHub Actions | ⬜ |

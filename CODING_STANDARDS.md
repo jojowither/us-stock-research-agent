@@ -18,7 +18,7 @@ Judgement calls a reviewer checks against the diff. Anything a tool can enforce 
 
 ## Failures
 
-- Every failure a user can cause or meet (bad settings, bad key file, LLM or auth errors) ends in one readable `stock-agent: ...` line on stderr and a deliberate exit code: 2 for setup, 1 for a failed run. A traceback reaching the user is a finding.
+- Every failure a user can cause or meet (bad settings, bad key file, LLM or auth errors) ends in one readable line on stderr, prefixed with the command's name (`stock-agent: ...`, `stock-ingest: ...`), and a deliberate exit code: 2 for setup, 1 for a failed run. A traceback reaching the user is a finding.
 - Error text quotes only what helps the user act: a variable name, a path, the provider's first message line. It never echoes a secret's value or a whole provider response body.
 
 ## Language

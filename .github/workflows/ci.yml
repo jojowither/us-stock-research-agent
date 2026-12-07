@@ -12,6 +12,22 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # Same image and credentials as docker-compose.yml, so the tests' default
+    # TEST_DATABASE_URL works unchanged.
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: stock
+          POSTGRES_PASSWORD: stock
+          POSTGRES_DB: stock
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U stock -d stock"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v7
 
