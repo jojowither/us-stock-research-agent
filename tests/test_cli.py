@@ -61,6 +61,24 @@ def test_cli_prints_answer_and_the_financial_fact_it_used(monkeypatch, capfd):
     assert "10-K filed 2025-10-31" in out
 
 
+def test_the_model_is_given_the_instructions_reviewed_in_git(monkeypatch, capfd):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    seen: list[str | None] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info.instructions)
+        final = {"text": "No data needed.", "facts": []}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    with agent.override(model=FunctionModel(respond)):
+        assert main(["What was Apple's latest revenue?"]) == 0
+
+    # Written out, not read from the file, so a lost or emptied file fails here.
+    assert seen[0] is not None
+    assert seen[0].startswith("You answer questions about US companies' reported financials.")
+    assert "List every Financial Fact you used in `facts`" in seen[0]
+
+
 def _llm_that_must_not_be_called() -> FunctionModel:
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         raise AssertionError("the CLI called the model despite invalid settings")

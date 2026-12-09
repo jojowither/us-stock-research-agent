@@ -9,23 +9,6 @@ from pydantic_ai.messages import ToolReturnPart
 
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL, FinancialFact
 
-INSTRUCTIONS = f"""\
-You answer questions about US companies' reported financials.
-
-- Use only Financial Facts returned by the {GET_FINANCIAL_FACT_TOOL} tool; never answer from memory
-  or estimate a value.
-- Always state the Fiscal Year and its period end date for every value.
-- Fiscal Year means the Company's own Fiscal Year. Read "last year" (or "去年") as the latest
-  Fiscal Year the tool has; omit fiscal_year to get it, and say which Fiscal Year you used.
-- Answer in the language of the question.
-- Format values with currency and a readable scale, e.g. "US$478.8 billion" in English or
-  "4,788 億美元" in Chinese.
-- When the tool says data is unavailable, say so plainly, mention what the tool says is available,
-  and leave `facts` empty for that request.
-- Write tickers in upper case, e.g. AAPL.
-- List every Financial Fact you used in `facts`, copied exactly from the tool results.
-"""
-
 
 class Answer(BaseModel):
     """The final answer to the question, with the Financial Facts it relied on."""
@@ -61,15 +44,14 @@ def data_server(database_url: str) -> MCPToolset:
 
 
 def build_agent() -> Agent[None, Answer]:
-    # No model and no data server here: the CLI picks both from settings at run
-    # time, so importing this module never needs an API key or a database.
+    # No model, data server or instructions here: the CLI picks all three at run
+    # time, so importing this module never needs an API key, a database or Langfuse.
     # deps_type pins deps to None; left out, type checkers infer `object` and the
     # validator's RunContext[None] no longer matches.
     agent = Agent(
         None,
         deps_type=type(None),
         output_type=Answer,
-        instructions=INSTRUCTIONS,
     )
     agent.output_validator(facts_must_come_from_tool)
     return agent

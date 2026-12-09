@@ -14,6 +14,7 @@ from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 
 from stock_agent import db
 from stock_agent.agent import Answer, agent, data_server
+from stock_agent.prompt import repository_instructions
 from stock_agent.settings import ApiKeyAuth, ServiceAccountAuth, Settings, explain
 
 
@@ -52,7 +53,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         result = asyncio.run(
-            agent.run(args.question, model=model, toolsets=[data_server(settings.database_url)])
+            agent.run(
+                args.question,
+                model=model,
+                instructions=repository_instructions(),
+                toolsets=[data_server(settings.database_url)],
+            )
         )
     except (AgentRunError, GoogleAuthError) as error:
         print(f"stock-agent: {_describe_model_failure(error)}", file=sys.stderr)
