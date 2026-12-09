@@ -117,7 +117,7 @@ def test_push_needs_both_langfuse_keys(monkeypatch, capfd, variable, missing):
         ),
         (
             httpx.ConnectError("[Errno 61] Connection refused"),
-            "stock-prompt: cannot reach Langfuse at https://us.cloud.langfuse.com "
+            "stock-prompt: cannot reach Langfuse at https://jp.cloud.langfuse.com "
             "([Errno 61] Connection refused)",
         ),
     ],

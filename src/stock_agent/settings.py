@@ -7,7 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GOOGLE_PROVIDER_PREFIX = "google:"
 GOOGLE_CLOUD_PROVIDER_PREFIX = "google-cloud:"
-LANGFUSE_US_BASE_URL = "https://us.cloud.langfuse.com"
+# The region of this project's Langfuse; CI pushes the prompt there without further setup.
+LANGFUSE_DEFAULT_BASE_URL = "https://jp.cloud.langfuse.com"
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class PromptPushSettings(BaseSettings):
 
     langfuse_public_key: str = Field(default="", validate_default=True)
     langfuse_secret_key: SecretStr = Field(default=SecretStr(""), validate_default=True)
-    langfuse_base_url: str = LANGFUSE_US_BASE_URL
+    langfuse_base_url: str = LANGFUSE_DEFAULT_BASE_URL
 
     @field_validator("langfuse_public_key")
     @classmethod
@@ -112,7 +113,7 @@ class Settings(DatabaseSettings):
     # Tracing is optional: with neither key set, runs are simply not traced.
     langfuse_public_key: str | None = None
     langfuse_secret_key: SecretStr | None = None
-    langfuse_base_url: str = LANGFUSE_US_BASE_URL
+    langfuse_base_url: str = LANGFUSE_DEFAULT_BASE_URL
 
     _auth: Auth = PrivateAttr()
 

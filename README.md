@@ -47,7 +47,7 @@ Then pick one way to reach Gemini:
 - **API key** (default): set `GOOGLE_API_KEY` to a key from [Google AI Studio](https://aistudio.google.com/apikey). `STOCK_AGENT_MODEL` (`google:<model>`) is optional.
 - **Service account** (Vertex AI): set `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS` to the key file's path. The Google Cloud project comes from the key file; `GOOGLE_CLOUD_LOCATION` defaults to `global`. Keep the key file outside the repository.
 
-Optionally, to trace runs: create a project in [Langfuse Cloud](https://us.cloud.langfuse.com) and set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (and `LANGFUSE_BASE_URL` for a non-US region). Push the instructions once with `uv run stock-prompt push`; until a production prompt exists, runs use the repository's copy and their traces are marked `prompt_fallback`.
+Optionally, to trace runs: create a project in [Langfuse Cloud](https://jp.cloud.langfuse.com) and set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (and `LANGFUSE_BASE_URL` for a region other than Japan). Push the instructions once with `uv run stock-prompt push`; until a production prompt exists, runs use the repository's copy and their traces are marked `prompt_fallback`.
 
 ## Ingest the data
 
