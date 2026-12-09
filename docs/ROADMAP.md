@@ -42,4 +42,4 @@
 
 ## 之後再排
 
-- **多輪對話**：目前一次 `stock-agent` 呼叫只回答一個問題。之後改成可以追問的 chatbot，同一段對話的每一輪用 Langfuse 的 session 串起來。（切片 3 決定先做單輪）
+- **多輪對話**：目前一次 `stock-agent` 呼叫只回答一個問題。之後改成可以追問的 chatbot，配一個簡單的前端對話介面。每一輪是一條 trace，同一段對話用 `session_id`（加進 `propagate_attributes`）串起來，在 Langfuse 的 Sessions 頁面看整段對話。（切片 3 決定先做單輪）
