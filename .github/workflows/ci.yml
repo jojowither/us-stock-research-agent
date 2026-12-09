@@ -65,3 +65,26 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # PR comments would need pull-requests: write; the failing check is enough.
           GITLEAKS_ENABLE_COMMENTS: false
+
+  # ADR 0004: main is the live prompt, so every merge pushes the reviewed instructions
+  # to Langfuse. Only this job holds Langfuse keys; pull request checks never need them.
+  push-prompt:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Push the instructions to Langfuse
+        run: uv run stock-prompt push
+        env:
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          STOCK_AGENT_GIT_COMMIT: ${{ github.sha }}

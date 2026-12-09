@@ -19,6 +19,7 @@ It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](
 - **CLI** (`stock-agent`) takes one question, prints the answer and its Sources, and exits.
 - **Agent** ([Pydantic AI](https://ai.pydantic.dev/) + Gemini) decides which Financial Facts to look up and writes the answer. An output validator rejects any Financial Fact the tool did not return.
 - **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads Financial Facts from Postgres. It exposes one tool, `get_financial_fact(ticker, metric, fiscal_year?)`. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
+- **Tracing** ([Langfuse](https://langfuse.com/), optional): each run sends one trace with every model request (tokens, latency) and tool call. The agent's instructions live in `src/stock_agent/instructions.txt`; merging a change to `main` makes CI push them to Langfuse as the new production prompt, and each trace links to the version it used. See [ADR 0004](docs/adr/0004-git-owns-the-prompt-langfuse-serves-it.md).
 - **Ingestion** (`stock-ingest`) copies Revenue and Net Income for every Fiscal Year in a Company's 10-Ks from the SEC into Postgres, ahead of any question. See [ADR 0002](docs/adr/0002-ingest-before-querying.md); each value is the one the first 10-K reported, per [ADR 0003](docs/adr/0003-cite-the-first-reporting-10k.md).
 
 Domain terms are defined in [GLOSSARY.md](GLOSSARY.md).
@@ -46,6 +47,8 @@ Then pick one way to reach Gemini:
 - **API key** (default): set `GOOGLE_API_KEY` to a key from [Google AI Studio](https://aistudio.google.com/apikey). `STOCK_AGENT_MODEL` (`google:<model>`) is optional.
 - **Service account** (Vertex AI): set `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS` to the key file's path. The Google Cloud project comes from the key file; `GOOGLE_CLOUD_LOCATION` defaults to `global`. Keep the key file outside the repository.
 
+Optionally, to trace runs: create a project in [Langfuse Cloud](https://us.cloud.langfuse.com) and set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (and `LANGFUSE_BASE_URL` for a non-US region). Push the instructions once with `uv run stock-prompt push`; until a production prompt exists, runs use the repository's copy and their traces are marked `prompt_fallback`.
+
 ## Ingest the data
 
 ```bash
@@ -61,7 +64,7 @@ Each Company prints how many Financial Facts it stored and which Financial Metri
 uv run stock-agent "NVDA 去年營收多少？"
 ```
 
-The answer comes back in the question's language. If the data isn't available, the agent says what is missing. If Postgres is stopped or holds no Companies, `stock-agent` says so before asking the model.
+The answer comes back in the question's language. If the data isn't available, the agent says what is missing. If Postgres is stopped or holds no Companies, `stock-agent` says so before asking the model. With Langfuse configured, the run's trace appears in the project's Tracing page within about 30 seconds; if Langfuse is unreachable, the answer is printed anyway with a one-line warning.
 
 ## Develop
 
@@ -73,4 +76,4 @@ uv run ruff format --check .
 uv run pyright
 ```
 
-Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM and need no API key: the CLI test replaces only the model, and talks to the real MCP server process. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history.
+Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history. On `main` it also runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.

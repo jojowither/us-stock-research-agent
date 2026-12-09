@@ -14,6 +14,12 @@ One question costs 2 to 4 model requests: a tool call, the answer, and a retry f
 - Ask each question once, at least 20 seconds apart. A 503 or 429 is a result to report, not a reason to loop: stop and tell the developer.
 - Set `PYDANTIC_AI_NO_BANNER=1` to keep the output readable.
 
+## Langfuse
+
+- With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` set, each run sends one trace; a trace costs no model requests, only Langfuse units (about 5 per run, 50k a month on the free plan).
+- After a run, wait about 30 seconds, then open the trace in Langfuse with the developer. Check: one trace named `stock-agent`, the question as input and the answer as output; each `chat` observation shown as a generation with tokens and linked to the `stock-agent-instructions` prompt version; the `get_financial_fact` call with its arguments and result.
+- A trace marked `prompt_fallback` used the repository's instructions: either no production prompt exists yet (run `uv run stock-prompt push`) or the fetch failed.
+
 ## Standard questions
 
 Run `uv run stock-ingest` first: the expected values come from the default list.
