@@ -44,6 +44,10 @@ def isolated_settings(monkeypatch, tmp_path):
         "GOOGLE_CLOUD_LOCATION",
         "GOOGLE_CLOUD_PROJECT",
         "SEC_USER_AGENT",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+        "LANGFUSE_BASE_URL",
+        "STOCK_AGENT_GIT_COMMIT",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)

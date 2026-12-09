@@ -6,7 +6,9 @@ from pathlib import Path
 import psycopg
 from google.auth.exceptions import GoogleAuthError
 from google.oauth2 import service_account
+from opentelemetry.sdk.trace.export import SpanExporter
 from pydantic import ValidationError
+from pydantic_ai.agent import AgentRunResult
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
@@ -16,6 +18,7 @@ from stock_agent import db
 from stock_agent.agent import Answer, agent, data_server
 from stock_agent.prompt import repository_instructions
 from stock_agent.settings import ApiKeyAuth, ServiceAccountAuth, Settings, explain
+from stock_agent.tracing import Tracing
 
 
 def render(answer: Answer) -> str:
@@ -30,7 +33,7 @@ def render(answer: Answer) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="stock-agent", description="Ask about US companies' reported financials."
     )
@@ -51,20 +54,39 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         print(f"stock-agent: {error}", file=sys.stderr)
         return 2
+    if (missing := settings.missing_langfuse_key) is not None:
+        print(f"stock-agent: {missing} is not set, so this run is not traced", file=sys.stderr)
+    tracing = Tracing(lf, span_exporter) if (lf := settings.langfuse) is not None else None
     try:
-        result = asyncio.run(
-            agent.run(
-                args.question,
-                model=model,
-                instructions=repository_instructions(),
-                toolsets=[data_server(settings.database_url)],
-            )
-        )
+        result = asyncio.run(_answer(args.question, model, settings.database_url, tracing))
     except (AgentRunError, GoogleAuthError) as error:
         print(f"stock-agent: {_describe_model_failure(error)}", file=sys.stderr)
         return 1
+    finally:
+        if tracing is not None:
+            tracing.flush()
     print(render(result.output))
     return 0
+
+
+async def _answer(
+    question: str, model: GoogleModel, database_url: str, tracing: Tracing | None
+) -> AgentRunResult[Answer]:
+    async def run(capabilities: list) -> AgentRunResult[Answer]:
+        return await agent.run(
+            question,
+            model=model,
+            instructions=repository_instructions(),
+            toolsets=[data_server(database_url)],
+            capabilities=capabilities,
+        )
+
+    if tracing is None:
+        return await run([])
+    async with tracing.trace(question) as record_answer:
+        result = await run([tracing.capability])
+        record_answer(result.output.text)
+    return result
 
 
 def _database_problem(database_url: str) -> str | None:

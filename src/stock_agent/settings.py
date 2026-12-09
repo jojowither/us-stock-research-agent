@@ -7,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GOOGLE_PROVIDER_PREFIX = "google:"
 GOOGLE_CLOUD_PROVIDER_PREFIX = "google-cloud:"
+LANGFUSE_US_BASE_URL = "https://us.cloud.langfuse.com"
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,15 @@ class ServiceAccountAuth:
 
 
 type Auth = ApiKeyAuth | ServiceAccountAuth
+
+
+@dataclass(frozen=True)
+class LangfuseSettings:
+    """Where traces and prompts live: a Langfuse project's keys and its region's URL."""
+
+    public_key: str
+    secret_key: SecretStr
+    base_url: str
 
 
 class DatabaseSettings(BaseSettings):
@@ -67,6 +77,10 @@ class Settings(DatabaseSettings):
     google_api_key: SecretStr | None = None
     google_application_credentials: Path | None = None
     google_cloud_location: str = "global"
+    # Tracing is optional: with neither key set, runs are simply not traced.
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_base_url: str = LANGFUSE_US_BASE_URL
 
     _auth: Auth = PrivateAttr()
 
@@ -106,6 +120,27 @@ class Settings(DatabaseSettings):
     def auth(self) -> Auth:
         """The credentials the model's provider needs; validation guarantees one is set."""
         return self._auth
+
+    @property
+    def langfuse(self) -> LangfuseSettings | None:
+        """The Langfuse project to trace to, or None when either key is missing."""
+        if self.langfuse_public_key is None or self.langfuse_secret_key is None:
+            return None
+        return LangfuseSettings(
+            public_key=self.langfuse_public_key,
+            secret_key=self.langfuse_secret_key,
+            base_url=self.langfuse_base_url,
+        )
+
+    @property
+    def missing_langfuse_key(self) -> str | None:
+        """The Langfuse key left unset when only the other one is set: likely a mistake."""
+        public, secret = self.langfuse_public_key, self.langfuse_secret_key
+        if public is not None and secret is None:
+            return "LANGFUSE_SECRET_KEY"
+        if secret is not None and public is None:
+            return "LANGFUSE_PUBLIC_KEY"
+        return None
 
     @property
     def gemini_model_name(self) -> str:

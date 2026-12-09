@@ -1,10 +1,13 @@
 import json
+import uuid
 
 import psycopg
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from google.auth.exceptions import RefreshError
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import (
     ModelMessage,
@@ -414,3 +417,98 @@ def test_cli_reports_a_malformed_database_url_without_its_password(monkeypatch, 
         "stock-agent: DATABASE_URL is not a valid Postgres connection URL, "
         "e.g. postgresql://stock:stock@localhost:5432/stock\n"
     )
+
+
+# Tracing: spans go to an in-memory exporter in place of Langfuse.
+
+QUESTION = "What was Apple's revenue in FY2025?"
+ANSWER = "Apple's FY2025 revenue was US$416.2 billion (period ended 2025-09-27)."
+
+
+@pytest.fixture
+def langfuse_keys(monkeypatch):
+    """Langfuse keys no real project knows. A fresh public key per test, because the SDK
+    keeps one client per public key for the whole process."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", f"pk-lf-test-{uuid.uuid4()}")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+
+
+def ask(exporter: InMemorySpanExporter | None = None) -> int:
+    llm = scripted_llm({"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025}, ANSWER)
+    with agent.override(model=llm):
+        return main([QUESTION], span_exporter=exporter)
+
+
+def attribute(span: ReadableSpan, name: str) -> object:
+    assert span.attributes is not None
+    return span.attributes.get(name)
+
+
+def test_a_run_sends_one_trace_with_the_model_and_tool_calls(langfuse_keys, monkeypatch, capfd):
+    monkeypatch.setenv("STOCK_AGENT_GIT_COMMIT", "0123abc")
+    exporter = InMemorySpanExporter()
+
+    assert ask(exporter) == 0
+
+    spans = exporter.get_finished_spans()
+    contexts = [span.get_span_context() for span in spans]
+    assert len({context.trace_id for context in contexts if context is not None}) == 1
+    names = [span.name for span in spans]
+    assert names.count("chat function:respond:") == 2
+    [tool_call] = [span for span in spans if span.name == "execute_tool get_financial_fact"]
+    assert json.loads(str(attribute(tool_call, "gen_ai.tool.call.arguments"))) == {
+        "ticker": "AAPL",
+        "metric": "revenue",
+        "fiscal_year": 2025,
+    }
+    assert "416161000000" in str(attribute(tool_call, "gen_ai.tool.call.result"))
+
+    [root] = [span for span in spans if span.parent is None]
+    assert attribute(root, "langfuse.trace.name") == "stock-agent"
+    assert attribute(root, "langfuse.observation.input") == QUESTION
+    assert attribute(root, "langfuse.observation.output") == ANSWER
+    assert "0123abc" in str(attribute(root, "langfuse.trace.metadata.git_commit"))
+    assert ANSWER in capfd.readouterr().out
+
+
+def test_without_langfuse_keys_nothing_is_traced_and_the_output_is_unchanged(monkeypatch, capfd):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    exporter = InMemorySpanExporter()
+
+    assert ask(exporter) == 0
+
+    captured = capfd.readouterr()
+    assert exporter.get_finished_spans() == ()
+    # The MCP server logs its start-up to stderr; the CLI itself adds nothing.
+    assert "stock-agent:" not in captured.err
+    assert captured.out.startswith(ANSWER + "\n\nSources:\n")
+
+
+@pytest.mark.parametrize(
+    ("variable", "missing"),
+    [
+        ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"),
+        ("LANGFUSE_SECRET_KEY", "LANGFUSE_PUBLIC_KEY"),
+    ],
+)
+def test_with_only_one_langfuse_key_the_run_answers_untraced_and_says_why(
+    monkeypatch, capfd, variable, missing
+):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv(variable, "set")
+    exporter = InMemorySpanExporter()
+
+    assert ask(exporter) == 0
+
+    captured = capfd.readouterr()
+    assert exporter.get_finished_spans() == ()
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [
+        f"stock-agent: {missing} is not set, so this run is not traced"
+    ]
+
+
+def _cli_lines(err: str) -> list[str]:
+    """The CLI's own stderr lines, without the MCP server's start-up log."""
+    return [line for line in err.splitlines() if line.startswith("stock-agent:")]
