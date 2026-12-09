@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from google.auth.exceptions import RefreshError
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import (
@@ -438,7 +439,7 @@ def langfuse_keys(monkeypatch):
 
 
 def ask(
-    exporter: InMemorySpanExporter | None = None,
+    exporter: SpanExporter | None = None,
     fetch_prompt: FetchPrompt = lambda: (CUSTOM_INSTRUCTIONS, 3),
     llm: FunctionModel | None = None,
 ) -> int:
@@ -577,3 +578,47 @@ def test_without_langfuse_keys_no_prompt_is_fetched(monkeypatch):
     assert fetches == []
     assert seen[0] is not None
     assert seen[0].startswith("You answer questions about US companies' reported financials.")
+
+
+class RefusingExporter(SpanExporter):
+    """Stands in for a Langfuse that answers every export with an error."""
+
+    def export(self, spans) -> SpanExportResult:
+        return SpanExportResult.FAILURE
+
+
+TRACE_NOT_SENT = "stock-agent: the trace was not sent to Langfuse; the answer is unaffected"
+
+
+def test_when_langfuse_refuses_the_trace_the_answer_is_printed_with_one_warning(
+    langfuse_keys, capfd
+):
+    exit_code = ask(RefusingExporter())
+
+    captured = capfd.readouterr()
+    assert exit_code == 0
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [TRACE_NOT_SENT]
+    assert "Traceback" not in captured.err
+
+
+def test_when_langfuse_is_unreachable_the_answer_is_printed_with_one_warning(
+    langfuse_keys, monkeypatch, capfd, caplog
+):
+    """The real exporter and prompt fetch, against a port nothing listens on."""
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://127.0.0.1:1")
+    llm = scripted_llm({"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025}, ANSWER)
+
+    with agent.override(model=llm):
+        exit_code = main([QUESTION])
+
+    captured = capfd.readouterr()
+    assert exit_code == 0
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [TRACE_NOT_SENT]
+    assert "Traceback" not in captured.err
+    assert "127.0.0.1" not in captured.err
+    # Uncaptured, the SDKs' own log records would reach stderr as several more lines.
+    assert [
+        r.name for r in caplog.records if r.name.startswith(("langfuse", "opentelemetry"))
+    ] == []

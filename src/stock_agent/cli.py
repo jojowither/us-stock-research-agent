@@ -73,12 +73,16 @@ def main(
         )
     except (AgentRunError, GoogleAuthError) as error:
         print(f"stock-agent: {_describe_model_failure(error)}", file=sys.stderr)
-        return 1
-    finally:
-        if tracing is not None:
-            tracing.flush()
-    print(render(result.output))
-    return 0
+        exit_code = 1
+    else:
+        print(render(result.output))
+        exit_code = 0
+    if tracing is not None and not tracing.flush():
+        print(
+            "stock-agent: the trace was not sent to Langfuse; the answer is unaffected",
+            file=sys.stderr,
+        )
+    return exit_code
 
 
 async def _answer(
