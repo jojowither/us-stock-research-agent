@@ -39,3 +39,7 @@
 | 5 | 10-K 文字的 RAG（hybrid search） | pgvector、Gemini embedding | ⬜ |
 | 6 | 股價資料與排程 ingestion | Tiingo、Airflow | ⬜ |
 | 7 | API、前端與部署 | FastAPI、GHCR、Render、Streamlit | ⬜ |
+
+## 之後再排
+
+- **多輪對話**：目前一次 `stock-agent` 呼叫只回答一個問題。之後改成可以追問的 chatbot，同一段對話的每一輪用 Langfuse 的 session 串起來。（切片 3 決定先做單輪）
