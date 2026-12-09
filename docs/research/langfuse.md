@@ -152,8 +152,15 @@ The docs I checked do not mention an `event_mode` option. ([Pydantic AI docs](ht
 Use the module-level `from langfuse import propagate_attributes`. Since SDK v4 this replaces `update_current_trace`. ([integration page](https://langfuse.com/integrations/frameworks/pydantic-ai), [v3 to v4 upgrade guide](https://langfuse.com/docs/observability/sdk/upgrade-path/python-v3-to-v4.md), [`propagation.py`](https://github.com/langfuse/langfuse-python/blob/main/langfuse/_client/propagation.py))
 
 ```python
-with propagate_attributes(trace_name="stock-agent", session_id=..., user_id=...,
-                          tags=[...], metadata={...}, version=..., prompt=prompt):
+with propagate_attributes(
+    trace_name="stock-agent",
+    session_id=...,
+    user_id=...,
+    tags=[...],
+    metadata={...},
+    version=...,
+    prompt=prompt,
+):
     result = await agent.run(question)
 ```
 
@@ -174,7 +181,9 @@ with propagate_attributes(trace_name="stock-agent", session_id=..., user_id=...,
 Signature (keyword-only):
 
 ```python
-create_prompt(name, prompt, labels=[], tags=None, type="text"|"chat", config=None, commit_message=None)
+create_prompt(
+    name, prompt, labels=[], tags=None, type="text" | "chat", config=None, commit_message=None
+)
 ```
 
 - A `text` prompt is a string. A `chat` prompt is a list of messages.
@@ -250,7 +259,9 @@ get_prompt(name, *, version=None, label=None, type="text", cache_ttl_seconds=Non
   exporter = InMemorySpanExporter()
   provider = TracerProvider()
   provider.add_span_processor(SimpleSpanProcessor(exporter))
-  agent = build_agent(..., capabilities=[Instrumentation(settings=InstrumentationSettings(tracer_provider=provider))])
+  agent = build_agent(
+      ..., capabilities=[Instrumentation(settings=InstrumentationSettings(tracer_provider=provider))]
+  )
   # run with pydantic_ai TestModel / FunctionModel, then:
   names = [s.name for s in exporter.get_finished_spans()]
   ```
