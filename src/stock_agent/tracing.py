@@ -33,11 +33,7 @@ class Tracing:
     """
 
     def __init__(self, settings: LangfuseSettings, span_exporter: SpanExporter | None = None):
-        # Both SDKs log export and fetch failures; reaching stderr through Python's
-        # last-resort handler, they would bury the answer under a dozen lines. The CLI
-        # reports a lost trace in one line instead, and a failed fetch falls back silently.
-        for name in ("langfuse", "opentelemetry"):
-            logging.getLogger(name).setLevel(logging.CRITICAL + 1)
+        silence_sdk_logs()
         # None sends spans to Langfuse; tests pass an in-memory exporter instead.
         self._exporter = _OutcomeRecordingExporter(span_exporter or _langfuse_exporter(settings))
         self._provider = TracerProvider()
@@ -129,6 +125,16 @@ def _langfuse_exporter(settings: LangfuseSettings) -> OTLPSpanExporter:
         timeout=LANGFUSE_TIMEOUT,
         compression=Compression.Gzip,
     )
+
+
+def silence_sdk_logs() -> None:
+    """Keep the Langfuse and OpenTelemetry SDKs' failure logs off stderr.
+
+    Reaching stderr through Python's last-resort handler, they would bury the command's
+    output under a dozen lines; the commands report each failure in one line of their own.
+    """
+    for name in ("langfuse", "opentelemetry"):
+        logging.getLogger(name).setLevel(logging.CRITICAL + 1)
 
 
 def git_commit() -> str:

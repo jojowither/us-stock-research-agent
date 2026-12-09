@@ -70,6 +70,38 @@ class IngestSettings(DatabaseSettings):
         return value
 
 
+class PromptPushSettings(BaseSettings):
+    """What pushing the instructions needs: the Langfuse project to push them to."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    langfuse_public_key: str = Field(default="", validate_default=True)
+    langfuse_secret_key: SecretStr = Field(default=SecretStr(""), validate_default=True)
+    langfuse_base_url: str = LANGFUSE_US_BASE_URL
+
+    @field_validator("langfuse_public_key")
+    @classmethod
+    def must_have_the_public_key(cls, value: str) -> str:
+        if not value.strip():
+            raise _missing("LANGFUSE_PUBLIC_KEY")
+        return value
+
+    @field_validator("langfuse_secret_key")
+    @classmethod
+    def must_have_the_secret_key(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise _missing("LANGFUSE_SECRET_KEY")
+        return value
+
+    @property
+    def langfuse(self) -> LangfuseSettings:
+        return LangfuseSettings(
+            public_key=self.langfuse_public_key,
+            secret_key=self.langfuse_secret_key,
+            base_url=self.langfuse_base_url,
+        )
+
+
 class Settings(DatabaseSettings):
     """What the CLI needs: the database plus the model and its credentials."""
 
