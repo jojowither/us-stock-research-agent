@@ -21,6 +21,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from stock_agent.agent import agent
 from stock_agent.cli import build_model, main
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
+from stock_agent.prompt import PROMPT_NAME, FetchPrompt
 from stock_agent.settings import Settings
 
 
@@ -423,6 +424,8 @@ def test_cli_reports_a_malformed_database_url_without_its_password(monkeypatch, 
 
 QUESTION = "What was Apple's revenue in FY2025?"
 ANSWER = "Apple's FY2025 revenue was US$416.2 billion (period ended 2025-09-27)."
+# What a fake Langfuse serves as version 3 of the production prompt.
+CUSTOM_INSTRUCTIONS = "Answer about US companies from get_financial_fact results only."
 
 
 @pytest.fixture
@@ -434,10 +437,14 @@ def langfuse_keys(monkeypatch):
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
 
 
-def ask(exporter: InMemorySpanExporter | None = None) -> int:
-    llm = scripted_llm({"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025}, ANSWER)
+def ask(
+    exporter: InMemorySpanExporter | None = None,
+    fetch_prompt: FetchPrompt = lambda: (CUSTOM_INSTRUCTIONS, 3),
+    llm: FunctionModel | None = None,
+) -> int:
+    llm = llm or scripted_llm({"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025}, ANSWER)
     with agent.override(model=llm):
-        return main([QUESTION], span_exporter=exporter)
+        return main([QUESTION], span_exporter=exporter, fetch_prompt=fetch_prompt)
 
 
 def attribute(span: ReadableSpan, name: str) -> object:
@@ -512,3 +519,61 @@ def test_with_only_one_langfuse_key_the_run_answers_untraced_and_says_why(
 def _cli_lines(err: str) -> list[str]:
     """The CLI's own stderr lines, without the MCP server's start-up log."""
     return [line for line in err.splitlines() if line.startswith("stock-agent:")]
+
+
+def _llm_recording_instructions(seen: list[str | None]) -> FunctionModel:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info.instructions)
+        final = {"text": ANSWER, "facts": []}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    return FunctionModel(respond)
+
+
+def test_the_run_uses_the_production_prompt_and_links_its_version(langfuse_keys):
+    exporter = InMemorySpanExporter()
+    seen: list[str | None] = []
+
+    assert ask(exporter, llm=_llm_recording_instructions(seen)) == 0
+
+    assert seen == [CUSTOM_INSTRUCTIONS]
+    [chat] = [span for span in exporter.get_finished_spans() if span.name.startswith("chat ")]
+    assert attribute(chat, "langfuse.observation.prompt.name") == PROMPT_NAME
+    assert attribute(chat, "langfuse.observation.prompt.version") == 3
+    [root] = [span for span in exporter.get_finished_spans() if span.parent is None]
+    assert attribute(root, "langfuse.trace.metadata.prompt_fallback") is None
+
+
+def test_when_the_prompt_cannot_be_fetched_the_run_uses_the_repository_copy(langfuse_keys, capfd):
+    exporter = InMemorySpanExporter()
+    seen: list[str | None] = []
+
+    def langfuse_down() -> tuple[str, int]:
+        raise ConnectionError("Langfuse is unreachable")
+
+    exit_code = ask(exporter, fetch_prompt=langfuse_down, llm=_llm_recording_instructions(seen))
+
+    assert exit_code == 0
+    assert ANSWER in capfd.readouterr().out
+    assert seen[0] is not None
+    assert seen[0].startswith("You answer questions about US companies' reported financials.")
+    spans = exporter.get_finished_spans()
+    assert all(attribute(span, "langfuse.observation.prompt.name") is None for span in spans)
+    [root] = [span for span in spans if span.parent is None]
+    assert attribute(root, "langfuse.trace.metadata.prompt_fallback") == "true"
+
+
+def test_without_langfuse_keys_no_prompt_is_fetched(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    fetches: list[str] = []
+
+    def fetch() -> tuple[str, int]:
+        fetches.append("fetched")
+        return CUSTOM_INSTRUCTIONS, 3
+
+    seen: list[str | None] = []
+    assert ask(fetch_prompt=fetch, llm=_llm_recording_instructions(seen)) == 0
+
+    assert fetches == []
+    assert seen[0] is not None
+    assert seen[0].startswith("You answer questions about US companies' reported financials.")

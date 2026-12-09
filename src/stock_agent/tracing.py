@@ -10,11 +10,14 @@ from opentelemetry.sdk.trace.export import SpanExporter
 from pydantic_ai.capabilities import Instrumentation
 from pydantic_ai.models.instrumented import InstrumentationSettings
 
+from stock_agent.prompt import PROMPT_NAME, Instructions
 from stock_agent.settings import LangfuseSettings
 
 TRACE_NAME = "stock-agent"
-# Seconds to wait for Langfuse when sending a trace, so an outage barely delays the CLI.
-EXPORT_TIMEOUT = 2
+# Seconds to wait for Langfuse when sending a trace or fetching the prompt, so an outage
+# barely delays the CLI. A fresh process has no prompt cache, so every run fetches.
+LANGFUSE_TIMEOUT = 2
+PROMPT_FETCH_RETRIES = 0
 GIT_COMMIT_VARIABLE = "STOCK_AGENT_GIT_COMMIT"
 
 
@@ -31,7 +34,7 @@ class Tracing:
             public_key=settings.public_key,
             secret_key=settings.secret_key.get_secret_value(),
             base_url=settings.base_url,
-            timeout=EXPORT_TIMEOUT,
+            timeout=LANGFUSE_TIMEOUT,
             tracer_provider=self._provider,
             # None sends spans to Langfuse; tests pass an in-memory exporter instead.
             span_exporter=span_exporter,
@@ -41,12 +44,34 @@ class Tracing:
             settings=InstrumentationSettings(tracer_provider=self._provider)
         )
 
+    def fetch_production_prompt(self) -> tuple[str, int]:
+        """The text and version of the production prompt; raises when Langfuse cannot serve it."""
+        prompt = self._langfuse.get_prompt(
+            PROMPT_NAME,
+            label="production",
+            type="text",
+            fetch_timeout_seconds=LANGFUSE_TIMEOUT,
+            max_retries=PROMPT_FETCH_RETRIES,
+        )
+        return prompt.prompt, prompt.version
+
     @asynccontextmanager
-    async def trace(self, question: str) -> AsyncIterator[Callable[[str], None]]:
+    async def trace(
+        self, question: str, instructions: Instructions
+    ) -> AsyncIterator[Callable[[str], None]]:
         """Wrap one agent run in a trace; call the yielded function with the answer text."""
+        metadata: dict[str, str | bool] = {"git_commit": git_commit()}
+        if instructions.version is None:
+            metadata["prompt_fallback"] = True
+        # Langfuse links only generations to a prompt, never a fallback copy.
+        prompt = (
+            None
+            if instructions.version is None
+            else {"name": PROMPT_NAME, "version": instructions.version}
+        )
         with (
             self._langfuse.start_as_current_observation(name=TRACE_NAME, input=question) as root,
-            propagate_attributes(trace_name=TRACE_NAME, metadata={"git_commit": git_commit()}),
+            propagate_attributes(trace_name=TRACE_NAME, metadata=metadata, prompt=prompt),
         ):
 
             def record_answer(answer: str) -> None:

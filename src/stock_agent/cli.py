@@ -16,7 +16,7 @@ from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 
 from stock_agent import db
 from stock_agent.agent import Answer, agent, data_server
-from stock_agent.prompt import repository_instructions
+from stock_agent.prompt import FetchPrompt, Instructions, instructions_for_run
 from stock_agent.settings import ApiKeyAuth, ServiceAccountAuth, Settings, explain
 from stock_agent.tracing import Tracing
 
@@ -33,7 +33,14 @@ def render(answer: Answer) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    span_exporter: SpanExporter | None = None,
+    fetch_prompt: FetchPrompt | None = None,
+) -> int:
+    """Answer one question. Tests replace Langfuse: `span_exporter` receives the trace and
+    `fetch_prompt` serves the production prompt; both are used only when keys are set."""
     parser = argparse.ArgumentParser(
         prog="stock-agent", description="Ask about US companies' reported financials."
     )
@@ -57,8 +64,13 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
     if (missing := settings.missing_langfuse_key) is not None:
         print(f"stock-agent: {missing} is not set, so this run is not traced", file=sys.stderr)
     tracing = Tracing(lf, span_exporter) if (lf := settings.langfuse) is not None else None
+    instructions = instructions_for_run(
+        None if tracing is None else fetch_prompt or tracing.fetch_production_prompt
+    )
     try:
-        result = asyncio.run(_answer(args.question, model, settings.database_url, tracing))
+        result = asyncio.run(
+            _answer(args.question, instructions, model, settings.database_url, tracing)
+        )
     except (AgentRunError, GoogleAuthError) as error:
         print(f"stock-agent: {_describe_model_failure(error)}", file=sys.stderr)
         return 1
@@ -70,20 +82,24 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
 
 
 async def _answer(
-    question: str, model: GoogleModel, database_url: str, tracing: Tracing | None
+    question: str,
+    instructions: Instructions,
+    model: GoogleModel,
+    database_url: str,
+    tracing: Tracing | None,
 ) -> AgentRunResult[Answer]:
     async def run(capabilities: list) -> AgentRunResult[Answer]:
         return await agent.run(
             question,
             model=model,
-            instructions=repository_instructions(),
+            instructions=instructions.text,
             toolsets=[data_server(database_url)],
             capabilities=capabilities,
         )
 
     if tracing is None:
         return await run([])
-    async with tracing.trace(question) as record_answer:
+    async with tracing.trace(question, instructions) as record_answer:
         result = await run([tracing.capability])
         record_answer(result.output.text)
     return result
