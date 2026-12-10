@@ -67,6 +67,12 @@ def main(
     instructions = instructions_for_run(
         None if tracing is None else fetch_prompt or tracing.fetch_production_prompt
     )
+    if tracing is not None and instructions.version is None:
+        print(
+            "stock-agent: the production prompt could not be fetched from Langfuse, "
+            "so this run uses the repository's instructions",
+            file=sys.stderr,
+        )
     try:
         result = asyncio.run(
             _answer(args.question, instructions, model, settings.database_url, tracing)

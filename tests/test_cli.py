@@ -545,6 +545,12 @@ def test_the_run_uses_the_production_prompt_and_links_its_version(langfuse_keys)
     assert attribute(root, "langfuse.trace.metadata.prompt_fallback") is None
 
 
+PROMPT_NOT_FETCHED = (
+    "stock-agent: the production prompt could not be fetched from Langfuse, "
+    "so this run uses the repository's instructions"
+)
+
+
 def test_when_the_prompt_cannot_be_fetched_the_run_uses_the_repository_copy(langfuse_keys, capfd):
     exporter = InMemorySpanExporter()
     seen: list[str | None] = []
@@ -554,8 +560,10 @@ def test_when_the_prompt_cannot_be_fetched_the_run_uses_the_repository_copy(lang
 
     exit_code = ask(exporter, fetch_prompt=langfuse_down, llm=_llm_recording_instructions(seen))
 
+    captured = capfd.readouterr()
     assert exit_code == 0
-    assert ANSWER in capfd.readouterr().out
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [PROMPT_NOT_FETCHED]
     assert seen[0] is not None
     assert seen[0].startswith("You answer questions about US companies' reported financials.")
     spans = exporter.get_finished_spans()
@@ -615,7 +623,7 @@ def test_when_langfuse_is_unreachable_the_answer_is_printed_with_one_warning(
     captured = capfd.readouterr()
     assert exit_code == 0
     assert ANSWER in captured.out
-    assert _cli_lines(captured.err) == [TRACE_NOT_SENT]
+    assert _cli_lines(captured.err) == [PROMPT_NOT_FETCHED, TRACE_NOT_SENT]
     assert "Traceback" not in captured.err
     assert "127.0.0.1" not in captured.err
     # Uncaptured, the SDKs' own log records would reach stderr as several more lines.

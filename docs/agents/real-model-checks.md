@@ -18,7 +18,7 @@ One question costs 2 to 4 model requests: a tool call, the answer, and a retry f
 
 - With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` set, each run sends one trace; a trace costs no model requests, only Langfuse units (about 5 per run, 50k a month on the free plan).
 - After a run, wait about 30 seconds, then open the trace in Langfuse with the developer. Check: one trace named `stock-agent`, the question as input and the answer as output; each `chat` observation shown as a generation with tokens and linked to the `stock-agent-instructions` prompt version; the `get_financial_fact` call with its arguments and result.
-- A trace marked `prompt_fallback` used the repository's instructions: either no production prompt exists yet (run `uv run stock-prompt push`) or the fetch failed.
+- A trace marked `prompt_fallback` used the repository's instructions, and the run said so on stderr: either no production prompt exists yet (run `uv run stock-prompt push`) or the fetch failed.
 
 ## Standard questions
 

@@ -68,9 +68,10 @@ jobs:
 
   # ADR 0004: main is the live prompt, so every merge pushes the reviewed instructions
   # to Langfuse. Only this job holds Langfuse keys; pull request checks never need them.
+  # It waits for the secret scan too, so a commit that leaks a key publishes nothing.
   push-prompt:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: check
+    needs: [check, secrets]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
