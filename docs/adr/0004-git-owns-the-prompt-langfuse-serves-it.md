@@ -10,6 +10,6 @@ The agent's instructions (its system prompt) are a file in this repository and c
 ## Consequences
 
 - `main` is the live prompt. Rolling back is `git revert`; promoting or relabelling a version in the Langfuse UI is not supported and would be overwritten by the next merge.
-- CI holds a Langfuse secret key, used only by the push on `main`; pull request checks need no Langfuse credentials.
+- CI holds a Langfuse secret key. Only the push on `main` writes prompts. The evaluation job on pull requests holds its own key for the same project, with Langfuse's narrower Developer permission preset, to record its runs (ADR 0005). Langfuse does not document whether that preset can write prompts, so no code outside the push may create a prompt version or move the `production` label.
 - Only the instructions are managed this way. Output-field descriptions and MCP tool descriptions also steer the model but stay in code, traceable through the git commit recorded on each trace.
 - A trace made with the fallback copy has no prompt version link, so comparisons by prompt version leave those runs out.
