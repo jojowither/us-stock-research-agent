@@ -11,12 +11,14 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pydantic-ai-slim[google,mcp]>=2.73.0",
     "pydantic-settings>=2.16.3",
+    "pyyaml>=6.0.4",
 ]
 
 [project.scripts]
 stock-agent = "stock_agent.cli:main"
 stock-ingest = "stock_agent.ingestion:main"
 stock-prompt = "stock_agent.prompt_push:main"
+stock-eval = "stock_agent.evaluation:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
@@ -29,6 +31,7 @@ dev = [
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 
 [tool.ruff]

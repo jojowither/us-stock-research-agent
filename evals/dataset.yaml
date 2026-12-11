@@ -1,0 +1,14 @@
+# The golden dataset: questions stock-eval asks the agent, with the Financial Facts a
+# correct answer must include. Expected values come from evals/snapshot, the SEC data the
+# evaluation loads; update both in the same PR. An empty expected_facts list means the
+# answer must contain no Financial Facts. Never reuse or change an id: Langfuse keeps each
+# question's history under it.
+
+- id: aapl-latest-revenue
+  question: What was Apple's latest revenue?
+  expected_facts:
+    - ticker: AAPL
+      metric: revenue
+      fiscal_year: 2026
+      period_end: 2026-09-26
+      value: 478834000000

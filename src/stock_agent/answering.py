@@ -8,6 +8,7 @@ from google.oauth2 import service_account
 from pydantic_ai.agent import AgentRunResult
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UnexpectedModelBehavior
+from pydantic_ai.models import Model
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.google_cloud import GoogleCloudProvider
@@ -26,7 +27,7 @@ MODEL_FAILURES = (AgentRunError, GoogleAuthError)
 async def answer(
     question: str,
     instructions: Instructions,
-    model: GoogleModel,
+    model: Model,
     database_url: str,
     tracing: Tracing | None = None,
 ) -> AgentRunResult[Answer]:

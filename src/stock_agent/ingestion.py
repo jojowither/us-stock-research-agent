@@ -49,7 +49,10 @@ def main(
     *,
     transport: httpx.BaseTransport | None = None,
     request_gap: float = SEC_REQUEST_GAP,
+    settings: IngestSettings | None = None,
 ) -> int:
+    """Ingest the given Companies. `settings` replaces the environment's, for `stock-eval`,
+    which loads its snapshot into its own database through `transport`."""
     parser = argparse.ArgumentParser(
         prog="stock-ingest", description="Copy Financial Facts from the SEC into Postgres."
     )
@@ -62,7 +65,7 @@ def main(
     args = parser.parse_args(argv)
 
     try:
-        settings = IngestSettings()
+        settings = settings or IngestSettings()
     except ValidationError as error:
         for problem in error.errors():
             print(f"stock-ingest: {explain(problem)}", file=sys.stderr)
