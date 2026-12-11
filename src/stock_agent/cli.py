@@ -2,11 +2,15 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
+from typing import Any
 
 import psycopg
 from google.auth.exceptions import GoogleAuthError
 from google.oauth2 import service_account
+from opentelemetry.sdk.trace.export import SpanExporter
 from pydantic import ValidationError
+from pydantic_ai.agent import AgentRunResult
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
@@ -14,7 +18,9 @@ from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 
 from stock_agent import db
 from stock_agent.agent import Answer, agent, data_server
+from stock_agent.prompt import FetchPrompt, Instructions, instructions_for_run
 from stock_agent.settings import ApiKeyAuth, ServiceAccountAuth, Settings, explain
+from stock_agent.tracing import Tracing
 
 
 def render(answer: Answer) -> str:
@@ -29,7 +35,14 @@ def render(answer: Answer) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    span_exporter: SpanExporter | None = None,
+    fetch_prompt: FetchPrompt | None = None,
+) -> int:
+    """Answer one question. Tests replace Langfuse: `span_exporter` receives the trace and
+    `fetch_prompt` serves the production prompt; both are used only when keys are set."""
     parser = argparse.ArgumentParser(
         prog="stock-agent", description="Ask about US companies' reported financials."
     )
@@ -50,15 +63,59 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         print(f"stock-agent: {error}", file=sys.stderr)
         return 2
+    if (missing := settings.missing_langfuse_key) is not None:
+        print(f"stock-agent: {missing} is not set, so this run is not traced", file=sys.stderr)
+    langfuse = settings.langfuse
+    tracing = None if langfuse is None else Tracing(langfuse, span_exporter)
+    instructions = instructions_for_run(
+        None if tracing is None else fetch_prompt or tracing.fetch_production_prompt
+    )
+    if tracing is not None and instructions.version is None:
+        print(
+            "stock-agent: the production prompt could not be fetched from Langfuse, "
+            "so this run uses the repository's instructions",
+            file=sys.stderr,
+        )
     try:
         result = asyncio.run(
-            agent.run(args.question, model=model, toolsets=[data_server(settings.database_url)])
+            _answer(args.question, instructions, model, settings.database_url, tracing)
         )
     except (AgentRunError, GoogleAuthError) as error:
         print(f"stock-agent: {_describe_model_failure(error)}", file=sys.stderr)
-        return 1
-    print(render(result.output))
-    return 0
+        exit_code = 1
+    else:
+        print(render(result.output))
+        exit_code = 0
+    if tracing is not None and not tracing.flush():
+        print(
+            "stock-agent: the trace was not sent to Langfuse; the answer is unaffected",
+            file=sys.stderr,
+        )
+    return exit_code
+
+
+async def _answer(
+    question: str,
+    instructions: Instructions,
+    model: GoogleModel,
+    database_url: str,
+    tracing: Tracing | None,
+) -> AgentRunResult[Answer]:
+    async def run(capabilities: list[AbstractCapability[Any]]) -> AgentRunResult[Answer]:
+        return await agent.run(
+            question,
+            model=model,
+            instructions=instructions.text,
+            toolsets=[data_server(database_url)],
+            capabilities=capabilities,
+        )
+
+    if tracing is None:
+        return await run([])
+    async with tracing.trace(question, instructions) as record_answer:
+        result = await run([tracing.capability])
+        record_answer(result.output.text)
+    return result
 
 
 def _database_problem(database_url: str) -> str | None:

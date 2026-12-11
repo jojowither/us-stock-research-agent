@@ -34,8 +34,12 @@
 |---|---|---|---|
 | 1 | 寫死一筆財報數字 → MCP tool → Pydantic AI agent → CLI 回答；pytest 與 CI | MCP、Pydantic AI、Pytest、GitHub Actions | ✅ |
 | 2 | 換成真實 SEC 財報資料，存進 Docker 裡的 Postgres | Docker、Postgres、SEC EDGAR | ✅ |
-| 3 | 每次對話都有 trace；prompt 版本管理 | Langfuse | ⬜ |
+| 3 | 每次對話都有 trace；prompt 版本管理 | Langfuse | ✅ |
 | 4 | 第一批 eval 題目，在 CI 中把關 | LLM Evaluation、GitHub Actions | ⬜ |
 | 5 | 10-K 文字的 RAG（hybrid search） | pgvector、Gemini embedding | ⬜ |
 | 6 | 股價資料與排程 ingestion | Tiingo、Airflow | ⬜ |
 | 7 | API、前端與部署 | FastAPI、GHCR、Render、Streamlit | ⬜ |
+
+## 之後再排
+
+- **多輪對話**：目前一次 `stock-agent` 呼叫只回答一個問題。之後改成可以追問的 chatbot，配一個簡單的前端對話介面。每一輪是一條 trace，同一段對話用 `session_id`（加進 `propagate_attributes`）串起來，在 Langfuse 的 Sessions 頁面看整段對話。（切片 3 決定先做單輪）

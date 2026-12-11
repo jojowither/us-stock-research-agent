@@ -1,10 +1,15 @@
 import json
+import time
+import uuid
 
 import psycopg
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from google.auth.exceptions import RefreshError
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import (
     ModelMessage,
@@ -18,6 +23,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from stock_agent.agent import agent
 from stock_agent.cli import build_model, main
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
+from stock_agent.prompt import PROMPT_NAME, FetchPrompt
 from stock_agent.settings import Settings
 
 
@@ -59,6 +65,24 @@ def test_cli_prints_answer_and_the_financial_fact_it_used(monkeypatch, capfd):
     assert "Apple's FY2025 revenue was US$416.2 billion" in out
     assert "AAPL revenue FY2025 (period ended 2025-09-27): 416,161,000,000 USD" in out
     assert "10-K filed 2025-10-31" in out
+
+
+def test_the_model_is_given_the_instructions_reviewed_in_git(monkeypatch, capfd):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    seen: list[str | None] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info.instructions)
+        final = {"text": "No data needed.", "facts": []}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    with agent.override(model=FunctionModel(respond)):
+        assert main(["What was Apple's latest revenue?"]) == 0
+
+    # Written out, not read from the file, so a lost or emptied file fails here.
+    assert seen[0] is not None
+    assert seen[0].startswith("You answer questions about US companies' reported financials.")
+    assert "List every Financial Fact you used in `facts`" in seen[0]
 
 
 def _llm_that_must_not_be_called() -> FunctionModel:
@@ -396,3 +420,273 @@ def test_cli_reports_a_malformed_database_url_without_its_password(monkeypatch, 
         "stock-agent: DATABASE_URL is not a valid Postgres connection URL, "
         "e.g. postgresql://stock:stock@localhost:5432/stock\n"
     )
+
+
+# Tracing: spans go to an in-memory exporter in place of Langfuse.
+
+QUESTION = "What was Apple's revenue in FY2025?"
+ANSWER = "Apple's FY2025 revenue was US$416.2 billion (period ended 2025-09-27)."
+# What a fake Langfuse serves as version 3 of the production prompt.
+CUSTOM_INSTRUCTIONS = "Answer about US companies from get_financial_fact results only."
+
+
+@pytest.fixture
+def langfuse_keys(monkeypatch):
+    """Langfuse keys no real project knows. A fresh public key per test, because the SDK
+    keeps one client per public key for the whole process."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", f"pk-lf-test-{uuid.uuid4()}")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+
+
+def ask(
+    exporter: SpanExporter | None = None,
+    fetch_prompt: FetchPrompt = lambda: (CUSTOM_INSTRUCTIONS, 3),
+    llm: FunctionModel | None = None,
+) -> int:
+    llm = llm or scripted_llm({"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025}, ANSWER)
+    with agent.override(model=llm):
+        return main([QUESTION], span_exporter=exporter, fetch_prompt=fetch_prompt)
+
+
+def attribute(span: ReadableSpan, name: str) -> object:
+    assert span.attributes is not None
+    return span.attributes.get(name)
+
+
+def test_a_run_sends_one_trace_with_the_model_and_tool_calls(langfuse_keys, monkeypatch, capfd):
+    monkeypatch.setenv("STOCK_AGENT_GIT_COMMIT", "0123abc")
+    exporter = InMemorySpanExporter()
+
+    assert ask(exporter) == 0
+
+    spans = exporter.get_finished_spans()
+    contexts = [span.get_span_context() for span in spans]
+    assert len({context.trace_id for context in contexts if context is not None}) == 1
+    names = [span.name for span in spans]
+    assert names.count("chat function:respond:") == 2
+    [tool_call] = [span for span in spans if span.name == "execute_tool get_financial_fact"]
+    assert json.loads(str(attribute(tool_call, "gen_ai.tool.call.arguments"))) == {
+        "ticker": "AAPL",
+        "metric": "revenue",
+        "fiscal_year": 2025,
+    }
+    assert "416161000000" in str(attribute(tool_call, "gen_ai.tool.call.result"))
+
+    [root] = [span for span in spans if span.parent is None]
+    assert attribute(root, "langfuse.trace.name") == "stock-agent"
+    assert attribute(root, "langfuse.observation.input") == QUESTION
+    assert attribute(root, "langfuse.observation.output") == ANSWER
+    assert "0123abc" in str(attribute(root, "langfuse.trace.metadata.git_commit"))
+    captured = capfd.readouterr()
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == []
+
+
+def test_without_langfuse_keys_nothing_is_traced_and_the_output_is_unchanged(monkeypatch, capfd):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    exporter = InMemorySpanExporter()
+
+    assert ask(exporter) == 0
+
+    captured = capfd.readouterr()
+    assert exporter.get_finished_spans() == ()
+    # The MCP server logs its start-up to stderr; the CLI itself adds nothing.
+    assert "stock-agent:" not in captured.err
+    assert captured.out.startswith(ANSWER + "\n\nSources:\n")
+
+
+@pytest.mark.parametrize(
+    ("variable", "missing"),
+    [
+        ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"),
+        ("LANGFUSE_SECRET_KEY", "LANGFUSE_PUBLIC_KEY"),
+    ],
+)
+def test_with_only_one_langfuse_key_the_run_answers_untraced_and_says_why(
+    monkeypatch, capfd, variable, missing
+):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv(variable, "set")
+    exporter = InMemorySpanExporter()
+
+    assert ask(exporter) == 0
+
+    captured = capfd.readouterr()
+    assert exporter.get_finished_spans() == ()
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [
+        f"stock-agent: {missing} is not set, so this run is not traced"
+    ]
+
+
+def test_a_blank_langfuse_key_counts_as_unset(monkeypatch, capfd):
+    """`LANGFUSE_PUBLIC_KEY=` left empty in .env must not send traces with an empty key."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "  ")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+    exporter = InMemorySpanExporter()
+
+    assert ask(exporter) == 0
+
+    captured = capfd.readouterr()
+    assert exporter.get_finished_spans() == ()
+    assert _cli_lines(captured.err) == [
+        "stock-agent: LANGFUSE_PUBLIC_KEY is not set, so this run is not traced"
+    ]
+
+
+@pytest.mark.parametrize(
+    "url", ["jp.cloud.langfuse.com", "ftp://jp.cloud.langfuse.com", "https://"]
+)
+def test_cli_rejects_a_malformed_langfuse_url_before_asking_the_model(
+    langfuse_keys, monkeypatch, capfd, url
+):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", url)
+
+    exit_code = ask(InMemorySpanExporter())
+
+    captured = capfd.readouterr()
+    assert exit_code == 2
+    assert captured.out == ""
+    assert captured.err == (
+        f"stock-agent: LANGFUSE_BASE_URL must be an http(s) URL such as "
+        f"https://jp.cloud.langfuse.com, got {url!r}\n"
+    )
+
+
+def _cli_lines(err: str) -> list[str]:
+    """The CLI's own stderr lines, without the MCP server's start-up log."""
+    return [line for line in err.splitlines() if line.startswith("stock-agent:")]
+
+
+def _llm_recording_instructions(seen: list[str | None]) -> FunctionModel:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info.instructions)
+        final = {"text": ANSWER, "facts": []}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    return FunctionModel(respond)
+
+
+def test_the_run_uses_the_production_prompt_and_links_its_version(langfuse_keys):
+    exporter = InMemorySpanExporter()
+    seen: list[str | None] = []
+
+    assert ask(exporter, llm=_llm_recording_instructions(seen)) == 0
+
+    assert seen == [CUSTOM_INSTRUCTIONS]
+    [chat] = [span for span in exporter.get_finished_spans() if span.name.startswith("chat ")]
+    assert attribute(chat, "langfuse.observation.prompt.name") == PROMPT_NAME
+    assert attribute(chat, "langfuse.observation.prompt.version") == 3
+    [root] = [span for span in exporter.get_finished_spans() if span.parent is None]
+    assert attribute(root, "langfuse.trace.metadata.prompt_fallback") is None
+
+
+PROMPT_NOT_FETCHED = (
+    "stock-agent: the production prompt could not be fetched from Langfuse, "
+    "so this run uses the repository's instructions"
+)
+
+
+def test_when_the_prompt_cannot_be_fetched_the_run_uses_the_repository_copy(langfuse_keys, capfd):
+    exporter = InMemorySpanExporter()
+    seen: list[str | None] = []
+
+    def langfuse_down() -> tuple[str, int]:
+        raise ConnectionError("Langfuse is unreachable")
+
+    exit_code = ask(exporter, fetch_prompt=langfuse_down, llm=_llm_recording_instructions(seen))
+
+    captured = capfd.readouterr()
+    assert exit_code == 0
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [PROMPT_NOT_FETCHED]
+    assert seen[0] is not None
+    assert seen[0].startswith("You answer questions about US companies' reported financials.")
+    spans = exporter.get_finished_spans()
+    assert all(attribute(span, "langfuse.observation.prompt.name") is None for span in spans)
+    [root] = [span for span in spans if span.parent is None]
+    assert attribute(root, "langfuse.trace.metadata.prompt_fallback") == "true"
+
+
+def test_without_langfuse_keys_no_prompt_is_fetched(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    fetches: list[str] = []
+
+    def fetch() -> tuple[str, int]:
+        fetches.append("fetched")
+        return CUSTOM_INSTRUCTIONS, 3
+
+    seen: list[str | None] = []
+    assert ask(fetch_prompt=fetch, llm=_llm_recording_instructions(seen)) == 0
+
+    assert fetches == []
+    assert seen[0] is not None
+    assert seen[0].startswith("You answer questions about US companies' reported financials.")
+
+
+class RefusingExporter(SpanExporter):
+    """Stands in for a Langfuse that answers every export with an error."""
+
+    def export(self, spans) -> SpanExportResult:
+        return SpanExportResult.FAILURE
+
+
+TRACE_NOT_SENT = "stock-agent: the trace was not sent to Langfuse; the answer is unaffected"
+
+
+def test_when_langfuse_refuses_the_trace_the_answer_is_printed_with_one_warning(
+    langfuse_keys, capfd
+):
+    exit_code = ask(RefusingExporter())
+
+    captured = capfd.readouterr()
+    assert exit_code == 0
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [TRACE_NOT_SENT]
+    assert "Traceback" not in captured.err
+
+
+def test_a_silent_langfuse_delays_the_run_by_two_short_timeouts(
+    langfuse_keys, monkeypatch, capfd, silent_server
+):
+    """The real prompt fetch and exporter against a Langfuse that never answers: each
+    gives up after about two seconds instead of the SDKs' defaults (several retries,
+    10 s exports, a 30 s flush)."""
+    monkeypatch.setenv("LANGFUSE_BASE_URL", silent_server)
+    llm = scripted_llm({"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025}, ANSWER)
+
+    started = time.monotonic()
+    with agent.override(model=llm):
+        exit_code = main([QUESTION])
+    elapsed = time.monotonic() - started
+
+    captured = capfd.readouterr()
+    assert exit_code == 0
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [PROMPT_NOT_FETCHED, TRACE_NOT_SENT]
+    # About 2 s for the fetch, 2 s for the flush, and the run itself.
+    assert elapsed < 7
+
+
+def test_when_langfuse_is_unreachable_the_answer_is_printed_with_one_warning(
+    langfuse_keys, monkeypatch, capfd, caplog
+):
+    """The real exporter and prompt fetch, against a port nothing listens on."""
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://127.0.0.1:1")
+    llm = scripted_llm({"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025}, ANSWER)
+
+    with agent.override(model=llm):
+        exit_code = main([QUESTION])
+
+    captured = capfd.readouterr()
+    assert exit_code == 0
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [PROMPT_NOT_FETCHED, TRACE_NOT_SENT]
+    assert "Traceback" not in captured.err
+    assert "127.0.0.1" not in captured.err
+    # Uncaptured, the SDKs' own log records would reach stderr as several more lines.
+    assert [
+        r.name for r in caplog.records if r.name.startswith(("langfuse", "opentelemetry"))
+    ] == []
