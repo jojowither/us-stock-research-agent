@@ -20,6 +20,10 @@ One question costs 2 to 4 model requests: a tool call, the answer, and a retry f
 - After a run, wait about 30 seconds, then open the trace in Langfuse with the developer. Check: one trace named `stock-agent`, the question as input and the answer as output; each `chat` observation shown as a generation with tokens and linked to the `stock-agent-instructions` prompt version; the `get_financial_fact` call with its arguments and result.
 - A trace marked `prompt_fallback` used the repository's instructions, and the run said so on stderr: either no production prompt exists yet (run `uv run stock-prompt push`) or the fetch failed.
 
+## Recording
+
+Save each slice's real-model run to `.learning/runs/slice-NN-real-model.txt` (git-ignored): the date, the model, each question with its full output, and the Langfuse trace URL. The PR's Evidence quotes from that file.
+
 ## Standard questions
 
 Run `uv run stock-ingest` first: the expected values come from the default list.

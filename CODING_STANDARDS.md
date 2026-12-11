@@ -20,8 +20,13 @@ Judgement calls a reviewer checks against the diff. Anything a tool can enforce 
 
 - Every failure a user can cause or meet (bad settings, bad key file, LLM or auth errors) ends in one readable line on stderr, prefixed with the command's name (`stock-agent: ...`, `stock-ingest: ...`), and a deliberate exit code: 2 for setup, 1 for a failed run. A traceback reaching the user is a finding.
 - Every boundary a command reads (HTTP status and body, JSON shape, database calls, settings) has a test for its failure that asserts the one-line message and exit code; a boundary without one is a finding.
-- Error text quotes only what helps the user act: a variable name, a path, the provider's first message line. It never echoes a secret's value or a whole provider response body.
+- Error text quotes only what helps the user act (`error_text.first_line`): a variable name, a path, the provider's first message line. It never echoes a secret's value or a whole provider response body.
 
 ## Language
 
 - Repo text (code, comments, docs, issues, PRs) is in English. Prompt examples that show the model a non-English answer are the exception.
+
+## Tests
+
+- Every acceptance criterion a test can observe has one. A criterion with no test is a finding, even when the code looks right; the PR's Evidence names each criterion's test.
+- Test a timeout or deadline with the real client against a local server that never answers (`silent_server` in `tests/conftest.py`), and check that the test fails when the limit is raised. A fake that returns or blocks on its own skips the very timeout under test.
