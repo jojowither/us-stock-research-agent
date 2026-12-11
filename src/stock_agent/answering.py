@@ -1,5 +1,6 @@
 """Answering one question with the real agent: the path `stock-agent` and `stock-eval` share."""
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -30,17 +31,20 @@ async def answer(
     model: Model,
     database_url: str,
     tracing: Tracing | None = None,
+    capabilities: Sequence[AbstractCapability[Any]] = (),
 ) -> AgentRunResult[Answer]:
-    """Run the agent on `question`, looking up Financial Facts in `database_url`.
-    Raises one of MODEL_FAILURES when the model cannot produce an answer."""
+    """Run the agent on `question`, looking up Financial Facts in `database_url`. `tracing`
+    wraps the run in a trace of its own; `capabilities` are passed to the agent as they are,
+    e.g. instrumentation for a trace someone else opened. Raises one of MODEL_FAILURES when
+    the model cannot produce an answer."""
 
-    async def run(capabilities: list[AbstractCapability[Any]]) -> AgentRunResult[Answer]:
+    async def run(extra: list[AbstractCapability[Any]]) -> AgentRunResult[Answer]:
         return await agent.run(
             question,
             model=model,
             instructions=instructions.text,
             toolsets=[data_server(database_url)],
-            capabilities=capabilities,
+            capabilities=[*capabilities, *extra],
         )
 
     if tracing is None:

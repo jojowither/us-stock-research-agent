@@ -6,17 +6,21 @@ the commit under evaluation.
 """
 
 import argparse
-import asyncio
 import contextlib
+import hashlib
 import io
 import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import httpx
 import psycopg
 import yaml
+from langfuse import Evaluation
+from langfuse.api import DatasetItem
+from opentelemetry.sdk.trace.export import SpanExporter
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -24,8 +28,14 @@ from pydantic_ai.models import Model
 
 from stock_agent import answering, db, ingestion
 from stock_agent.error_text import first_line
+from stock_agent.experiment import (
+    LANGFUSE_FAILURES,
+    DatasetEntry,
+    EvalLangfuse,
+)
 from stock_agent.facts import FinancialFact, FinancialMetric, Ticker
 from stock_agent.prompt import Instructions, repository_instructions
+from stock_agent.revision import git_commit
 from stock_agent.settings import IngestSettings, Settings, explain
 
 # Relative to the working directory: the evaluation runs from a checkout's root.
@@ -71,13 +81,17 @@ GOLDEN_DATASET = TypeAdapter(list[GoldenQuestion])
 
 @dataclass(frozen=True)
 class Result:
+    """How the agent answered one golden question."""
+
     question: GoldenQuestion
+    text: str
     facts: list[FinancialFact]
-    model_error: str | None = None
+    # Why there is no answer to check, e.g. a model error; counts as a failure.
+    error: str | None = None
 
     @property
     def passed(self) -> bool:
-        if self.model_error is not None:
+        if self.error is not None:
             return False
         if not self.question.expected_facts:
             return not self.facts
@@ -86,8 +100,30 @@ class Result:
             for expected in self.question.expected_facts
         )
 
+    def explanation(self) -> str:
+        if self.error is not None:
+            return self.error
+        if self.passed:
+            return "every expected Financial Fact is in the answer"
+        return f"expected {self.expected()}; answered {self.answered()}"
 
-def main(argv: list[str] | None = None, *, evals_dir: Path = DEFAULT_EVALS_DIR) -> int:
+    def expected(self) -> str:
+        expected = [fact.describe() for fact in self.question.expected_facts]
+        return "; ".join(expected) or "no Financial Facts"
+
+    def answered(self) -> str:
+        return "; ".join(_describe_fact(fact) for fact in self.facts) or "no Financial Facts"
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    evals_dir: Path = DEFAULT_EVALS_DIR,
+    langfuse_transport: httpx.BaseTransport | None = None,
+    span_exporter: SpanExporter | None = None,
+) -> int:
+    """Run the golden dataset. Tests replace Langfuse's REST API with `langfuse_transport`
+    and its trace endpoint with `span_exporter`."""
     parser = argparse.ArgumentParser(
         prog="stock-eval",
         description="Run the golden dataset through the agent and check its Financial Facts.",
@@ -100,6 +136,14 @@ def main(argv: list[str] | None = None, *, evals_dir: Path = DEFAULT_EVALS_DIR) 
         for problem in error.errors():
             print(f"stock-eval: {explain(problem)}", file=sys.stderr)
         return 2
+    langfuse = settings.langfuse
+    if langfuse is None:
+        for key in settings.missing_langfuse_keys:
+            print(
+                f"stock-eval: {key} is not set; every evaluation run is recorded in Langfuse",
+                file=sys.stderr,
+            )
+        return 2
     try:
         model = answering.build_model(settings)
         dataset = load_dataset(evals_dir / DATASET_FILE)
@@ -111,9 +155,21 @@ def main(argv: list[str] | None = None, *, evals_dir: Path = DEFAULT_EVALS_DIR) 
         print(f"stock-eval: {problem}", file=sys.stderr)
         return 2
 
+    recording = EvalLangfuse(langfuse, span_exporter, langfuse_transport)
+    try:
+        items = recording.sync_dataset([_dataset_entry(question) for question in dataset])
+    except LANGFUSE_FAILURES as error:
+        print(
+            f"stock-eval: cannot sync the golden dataset to Langfuse ({first_line(error)})",
+            file=sys.stderr,
+        )
+        return 2
+
     instructions = Instructions(repository_instructions(), version=None)
-    results = asyncio.run(_run_all(dataset, instructions, model, database_url))
-    print(report(results))
+    results, experiment_url = _run_experiment(
+        recording, items, dataset, instructions, model, database_url
+    )
+    print(report(results, experiment_url))
     return 0 if all(result.passed for result in results) else 1
 
 
@@ -211,36 +267,101 @@ def _snapshot_transport(snapshot: Path) -> httpx.MockTransport:
     return httpx.MockTransport(respond)
 
 
-async def _run_all(
-    dataset: list[GoldenQuestion], instructions: Instructions, model: Model, database_url: str
-) -> list[Result]:
-    results = []
-    for question in dataset:
+def _dataset_entry(question: GoldenQuestion) -> DatasetEntry:
+    return DatasetEntry(
+        id=question.id,
+        input={"question": question.question},
+        expected_output={
+            "facts": [fact.model_dump(mode="json") for fact in question.expected_facts]
+        },
+    )
+
+
+def _run_experiment(
+    recording: EvalLangfuse,
+    items: list[DatasetItem],
+    dataset: list[GoldenQuestion],
+    instructions: Instructions,
+    model: Model,
+    database_url: str,
+) -> tuple[list[Result], str | None]:
+    """Answer every question as a Langfuse experiment. Returns the results in the dataset's
+    order and the experiment's link."""
+    by_id = {question.id: question for question in dataset}
+    results: dict[str, Result] = {}
+
+    async def task(*, item: Any, **_: Any) -> dict[str, Any]:
+        question = by_id[item.id]
         try:
-            run = await answering.answer(question.question, instructions, model, database_url)
+            run = await answering.answer(
+                question.question,
+                instructions,
+                model,
+                database_url,
+                capabilities=[recording.capability],
+            )
         except answering.MODEL_FAILURES as error:
-            results.append(Result(question, [], answering.describe_model_failure(error)))
+            # Returned, not raised: the SDK leaves a raising task out of the experiment.
+            failure = f"model error: {answering.describe_model_failure(error)}"
+            result = Result(question, "", [], failure)
         else:
-            results.append(Result(question, run.output.facts))
-    return results
+            result = Result(question, run.output.text, run.output.facts)
+        results[question.id] = result
+        return {
+            "question_id": question.id,
+            "text": result.text,
+            "facts": [fact.model_dump(mode="json") for fact in result.facts],
+            "error": result.error,
+        }
+
+    def facts_correct(*, output: dict[str, Any], **_: Any) -> Evaluation:
+        result = results[output["question_id"]]
+        return Evaluation(
+            name="facts_correct", value=1.0 if result.passed else 0.0, comment=result.explanation()
+        )
+
+    def facts_pass_rate(**_: Any) -> Evaluation:
+        # Over the whole dataset: a question the SDK dropped still counts against the run.
+        passed = sum(result.passed for result in results.values())
+        return Evaluation(
+            name="facts_pass_rate",
+            value=passed / len(dataset),
+            comment=f"{passed}/{len(dataset)} questions passed",
+        )
+
+    experiment = recording.run_experiment(
+        items,
+        task,
+        evaluators=[facts_correct],
+        run_evaluators=[facts_pass_rate],
+        metadata={
+            "git_commit": git_commit(),
+            "instructions_sha256": hashlib.sha256(instructions.text.encode()).hexdigest(),
+        },
+    )
+    ordered = [
+        results.get(question.id)
+        or Result(question, "", [], "no result: the run raised an error the log above shows")
+        for question in dataset
+    ]
+    return ordered, experiment.experiment_url
 
 
-def report(results: list[Result]) -> str:
+def report(results: list[Result], experiment_url: str | None) -> str:
     lines = []
     for result in results:
         if result.passed:
             lines.append(f"PASS {result.question.id}")
             continue
         lines.append(f"FAIL {result.question.id}: {result.question.question}")
-        if result.model_error is not None:
-            lines.append(f"  model error: {result.model_error}")
+        if result.error is not None:
+            lines.append(f"  {result.error}")
             continue
-        expected = [fact.describe() for fact in result.question.expected_facts]
-        answered = [_describe_fact(fact) for fact in result.facts]
-        lines.append(f"  expected: {'; '.join(expected) or 'no Financial Facts'}")
-        lines.append(f"  answered: {'; '.join(answered) or 'no Financial Facts'}")
+        lines.append(f"  expected: {result.expected()}")
+        lines.append(f"  answered: {result.answered()}")
     passed = sum(result.passed for result in results)
     lines.append(f"Facts pass rate: {passed}/{len(results)}")
+    lines.append(f"Langfuse experiment: {experiment_url or 'link unavailable'}")
     return "\n".join(lines)
 
 
