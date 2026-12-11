@@ -1,10 +1,6 @@
 import base64
-import logging
-import os
-import subprocess
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from langfuse import Langfuse, propagate_attributes
 from opentelemetry.exporter.otlp.proto.http import Compression
@@ -14,7 +10,9 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from pydantic_ai.capabilities import Instrumentation
 from pydantic_ai.models.instrumented import InstrumentationSettings
 
-from stock_agent.prompt import PROMPT_NAME, Instructions
+from stock_agent.prompt import PRODUCTION_LABEL, PROMPT_NAME, Instructions
+from stock_agent.revision import git_commit
+from stock_agent.sdk_logs import silence_sdk_logs
 from stock_agent.settings import LangfuseSettings
 
 TRACE_NAME = "stock-agent"
@@ -22,7 +20,6 @@ TRACE_NAME = "stock-agent"
 # barely delays the CLI. A fresh process has no prompt cache, so every run fetches.
 LANGFUSE_TIMEOUT = 2
 PROMPT_FETCH_RETRIES = 0
-GIT_COMMIT_VARIABLE = "STOCK_AGENT_GIT_COMMIT"
 
 
 class Tracing:
@@ -54,7 +51,7 @@ class Tracing:
         """The text and version of the production prompt; raises when Langfuse cannot serve it."""
         prompt = self._langfuse.get_prompt(
             PROMPT_NAME,
-            label="production",
+            label=PRODUCTION_LABEL,
             type="text",
             fetch_timeout_seconds=LANGFUSE_TIMEOUT,
             max_retries=PROMPT_FETCH_RETRIES,
@@ -87,9 +84,14 @@ class Tracing:
 
     def flush(self) -> bool:
         """Send buffered spans now, as the CLI exits right after a run; False if any span
-        failed to reach Langfuse (the SDK's own flush does not say)."""
-        self._langfuse.flush()
-        return not self._exporter.failed
+        failed to reach Langfuse or the deadline passed first.
+
+        The exporter's LANGFUSE_TIMEOUT is what bounds the wait: OpenTelemetry's batch
+        processor ignores the deadline given here and blocks until the export returns. The
+        deadline still makes the provider report an overrun as False, which the SDK's own
+        flush would not."""
+        flushed = self._provider.force_flush(timeout_millis=LANGFUSE_TIMEOUT * 1000)
+        return flushed and not self._exporter.failed
 
 
 class _OutcomeRecordingExporter(SpanExporter):
@@ -125,32 +127,3 @@ def _langfuse_exporter(settings: LangfuseSettings) -> OTLPSpanExporter:
         timeout=LANGFUSE_TIMEOUT,
         compression=Compression.Gzip,
     )
-
-
-def silence_sdk_logs() -> None:
-    """Keep the Langfuse and OpenTelemetry SDKs' failure logs off stderr.
-
-    Reaching stderr through Python's last-resort handler, they would bury the command's
-    output under a dozen lines; the commands report each failure in one line of their own.
-    """
-    for name in ("langfuse", "opentelemetry"):
-        logging.getLogger(name).setLevel(logging.CRITICAL + 1)
-
-
-def git_commit() -> str:
-    """The commit this code runs from: set at build time when deployed, read from git in a
-    checkout, or "unknown"."""
-    if commit := os.environ.get(GIT_COMMIT_VARIABLE):
-        return commit
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).parent,
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=True,
-        )
-    except OSError, subprocess.SubprocessError:
-        return "unknown"
-    return result.stdout.strip() or "unknown"

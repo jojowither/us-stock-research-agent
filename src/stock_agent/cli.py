@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
+from typing import Any
 
 import psycopg
 from google.auth.exceptions import GoogleAuthError
@@ -9,6 +10,7 @@ from google.oauth2 import service_account
 from opentelemetry.sdk.trace.export import SpanExporter
 from pydantic import ValidationError
 from pydantic_ai.agent import AgentRunResult
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
@@ -63,7 +65,8 @@ def main(
         return 2
     if (missing := settings.missing_langfuse_key) is not None:
         print(f"stock-agent: {missing} is not set, so this run is not traced", file=sys.stderr)
-    tracing = Tracing(lf, span_exporter) if (lf := settings.langfuse) is not None else None
+    langfuse = settings.langfuse
+    tracing = None if langfuse is None else Tracing(langfuse, span_exporter)
     instructions = instructions_for_run(
         None if tracing is None else fetch_prompt or tracing.fetch_production_prompt
     )
@@ -98,7 +101,7 @@ async def _answer(
     database_url: str,
     tracing: Tracing | None,
 ) -> AgentRunResult[Answer]:
-    async def run(capabilities: list) -> AgentRunResult[Answer]:
+    async def run(capabilities: list[AbstractCapability[Any]]) -> AgentRunResult[Answer]:
         return await agent.run(
             question,
             model=model,

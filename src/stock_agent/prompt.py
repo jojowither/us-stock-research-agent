@@ -4,6 +4,8 @@ from importlib.resources import files
 
 # The Langfuse text prompt holding the agent's instructions.
 PROMPT_NAME = "stock-agent-instructions"
+# The label `main` owns (ADR 0004): pushed by CI, fetched by every run.
+PRODUCTION_LABEL = "production"
 
 # Returns the text and version of the production prompt; raises when it cannot.
 type FetchPrompt = Callable[[], tuple[str, int]]

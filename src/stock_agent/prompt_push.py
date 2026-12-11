@@ -8,11 +8,10 @@ from langfuse.api import NotFoundError
 from langfuse.api.core.api_error import ApiError
 from pydantic import ValidationError
 
-from stock_agent.prompt import PROMPT_NAME, repository_instructions
+from stock_agent.prompt import PRODUCTION_LABEL, PROMPT_NAME, repository_instructions
+from stock_agent.revision import git_commit
+from stock_agent.sdk_logs import silence_sdk_logs
 from stock_agent.settings import PromptPushSettings, explain
-from stock_agent.tracing import git_commit, silence_sdk_logs
-
-PRODUCTION = "production"
 
 
 class PromptVersion(Protocol):
@@ -86,16 +85,18 @@ def push(store: PromptStore) -> str:
     created = store.create_prompt(
         name=PROMPT_NAME,
         prompt=text,
-        labels=[PRODUCTION],
+        labels=[PRODUCTION_LABEL],
         type="text",
         commit_message=f"git {git_commit()}",
     )
-    return f"Pushed {PROMPT_NAME} version {created.version} and labelled it {PRODUCTION}."
+    return f"Pushed {PROMPT_NAME} version {created.version} and labelled it {PRODUCTION_LABEL}."
 
 
 def _production(store: PromptStore) -> PromptVersion | None:
     try:
-        return store.get_prompt(PROMPT_NAME, label=PRODUCTION, type="text", cache_ttl_seconds=0)
+        return store.get_prompt(
+            PROMPT_NAME, label=PRODUCTION_LABEL, type="text", cache_ttl_seconds=0
+        )
     except NotFoundError:
         return None
 
