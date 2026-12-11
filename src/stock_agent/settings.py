@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
 from pydantic_core import ErrorDetails
@@ -71,31 +72,46 @@ class IngestSettings(DatabaseSettings):
         return value
 
 
-class PromptPushSettings(BaseSettings):
-    """What pushing the instructions needs: the Langfuse project to push them to."""
+class LangfuseKeys(BaseSettings):
+    """The Langfuse variables every command reads; a key left blank counts as unset."""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    langfuse_public_key: str = Field(default="", validate_default=True)
-    langfuse_secret_key: SecretStr = Field(default=SecretStr(""), validate_default=True)
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
     langfuse_base_url: str = LANGFUSE_DEFAULT_BASE_URL
 
-    @field_validator("langfuse_public_key")
+    @field_validator("langfuse_public_key", "langfuse_secret_key", mode="before")
     @classmethod
-    def must_have_the_public_key(cls, value: str) -> str:
-        if not value.strip():
-            raise _missing("LANGFUSE_PUBLIC_KEY")
+    def blank_is_unset(cls, value: object) -> object:
+        # `LANGFUSE_PUBLIC_KEY=` copied from .env.example must not authenticate as "".
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
-    @field_validator("langfuse_secret_key")
+    @field_validator("langfuse_base_url")
     @classmethod
-    def must_have_the_secret_key(cls, value: SecretStr) -> SecretStr:
-        if not value.get_secret_value().strip():
-            raise _missing("LANGFUSE_SECRET_KEY")
+    def must_be_a_web_url(cls, value: str) -> str:
+        url = urlsplit(value)
+        if url.scheme not in ("http", "https") or not url.hostname:
+            raise ValueError(
+                "LANGFUSE_BASE_URL must be an http(s) URL such as "
+                f"{LANGFUSE_DEFAULT_BASE_URL}, got {value!r}"
+            )
         return value
 
     @property
-    def langfuse(self) -> LangfuseSettings:
+    def missing_langfuse_keys(self) -> list[str]:
+        missing = []
+        if self.langfuse_public_key is None:
+            missing.append("LANGFUSE_PUBLIC_KEY")
+        if self.langfuse_secret_key is None:
+            missing.append("LANGFUSE_SECRET_KEY")
+        return missing
+
+    def _langfuse_settings(self) -> LangfuseSettings | None:
+        if self.langfuse_public_key is None or self.langfuse_secret_key is None:
+            return None
         return LangfuseSettings(
             public_key=self.langfuse_public_key,
             secret_key=self.langfuse_secret_key,
@@ -103,17 +119,36 @@ class PromptPushSettings(BaseSettings):
         )
 
 
-class Settings(DatabaseSettings):
+class PromptPushSettings(LangfuseKeys):
+    """What pushing the instructions needs: the Langfuse project to push them to."""
+
+    _langfuse: LangfuseSettings = PrivateAttr()
+
+    @model_validator(mode="after")
+    def must_have_both_keys(self) -> PromptPushSettings:
+        langfuse = self._langfuse_settings()
+        if langfuse is None:
+            missing = self.missing_langfuse_keys
+            verb = "is" if len(missing) == 1 else "are"
+            raise ValueError(
+                f"{' and '.join(missing)} {verb} not set. Copy .env.example to .env and fill it in."
+            )
+        self._langfuse = langfuse
+        return self
+
+    @property
+    def langfuse(self) -> LangfuseSettings:
+        """The Langfuse project to push to; validation guarantees both keys are set."""
+        return self._langfuse
+
+
+class Settings(DatabaseSettings, LangfuseKeys):
     """What the CLI needs: the database plus the model and its credentials."""
 
     stock_agent_model: str = "google:gemini-3.8-flash"
     google_api_key: SecretStr | None = None
     google_application_credentials: Path | None = None
     google_cloud_location: str = "global"
-    # Tracing is optional: with neither key set, runs are simply not traced.
-    langfuse_public_key: str | None = None
-    langfuse_secret_key: SecretStr | None = None
-    langfuse_base_url: str = LANGFUSE_DEFAULT_BASE_URL
 
     _auth: Auth = PrivateAttr()
 
@@ -157,23 +192,13 @@ class Settings(DatabaseSettings):
     @property
     def langfuse(self) -> LangfuseSettings | None:
         """The Langfuse project to trace to, or None when either key is missing."""
-        if self.langfuse_public_key is None or self.langfuse_secret_key is None:
-            return None
-        return LangfuseSettings(
-            public_key=self.langfuse_public_key,
-            secret_key=self.langfuse_secret_key,
-            base_url=self.langfuse_base_url,
-        )
+        return self._langfuse_settings()
 
     @property
     def missing_langfuse_key(self) -> str | None:
         """The Langfuse key left unset when only the other one is set: likely a mistake."""
-        public, secret = self.langfuse_public_key, self.langfuse_secret_key
-        if public is not None and secret is None:
-            return "LANGFUSE_SECRET_KEY"
-        if secret is not None and public is None:
-            return "LANGFUSE_PUBLIC_KEY"
-        return None
+        missing = self.missing_langfuse_keys
+        return missing[0] if len(missing) == 1 else None
 
     @property
     def gemini_model_name(self) -> str:

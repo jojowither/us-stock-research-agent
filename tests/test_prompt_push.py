@@ -99,6 +99,8 @@ def test_unchanged_instructions_create_no_version(langfuse_keys, capfd):
 )
 def test_push_needs_both_langfuse_keys(monkeypatch, capfd, variable, missing):
     monkeypatch.setenv(variable, "set")
+    # Left empty in .env, the other key is as good as unset.
+    monkeypatch.setenv(missing, " ")
     langfuse = FakeLangfuse(error=AssertionError("Langfuse must not be called"))
 
     exit_code = main(["push"], langfuse=langfuse)
@@ -130,3 +132,26 @@ def test_a_failed_push_explains_itself_in_one_line(langfuse_keys, capfd, error, 
     assert exit_code == 1
     assert err == expected + "\n"
     assert "sk-lf-test" not in err
+
+
+def test_push_rejects_a_malformed_langfuse_url(langfuse_keys, monkeypatch, capfd):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "jp.cloud.langfuse.com")
+    langfuse = FakeLangfuse(error=AssertionError("Langfuse must not be called"))
+
+    exit_code = main(["push"], langfuse=langfuse)
+
+    assert exit_code == 2
+    assert capfd.readouterr().err == (
+        "stock-prompt: LANGFUSE_BASE_URL must be an http(s) URL such as "
+        "https://jp.cloud.langfuse.com, got 'jp.cloud.langfuse.com'\n"
+    )
+
+
+def test_push_with_both_keys_missing_names_both(capfd):
+    exit_code = main(["push"], langfuse=FakeLangfuse(error=AssertionError("not called")))
+
+    assert exit_code == 2
+    assert capfd.readouterr().err == (
+        "stock-prompt: LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY are not set. "
+        "Copy .env.example to .env and fill it in.\n"
+    )

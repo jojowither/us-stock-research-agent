@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 
 import psycopg
@@ -477,7 +478,9 @@ def test_a_run_sends_one_trace_with_the_model_and_tool_calls(langfuse_keys, monk
     assert attribute(root, "langfuse.observation.input") == QUESTION
     assert attribute(root, "langfuse.observation.output") == ANSWER
     assert "0123abc" in str(attribute(root, "langfuse.trace.metadata.git_commit"))
-    assert ANSWER in capfd.readouterr().out
+    captured = capfd.readouterr()
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == []
 
 
 def test_without_langfuse_keys_nothing_is_traced_and_the_output_is_unchanged(monkeypatch, capfd):
@@ -515,6 +518,41 @@ def test_with_only_one_langfuse_key_the_run_answers_untraced_and_says_why(
     assert _cli_lines(captured.err) == [
         f"stock-agent: {missing} is not set, so this run is not traced"
     ]
+
+
+def test_a_blank_langfuse_key_counts_as_unset(monkeypatch, capfd):
+    """`LANGFUSE_PUBLIC_KEY=` left empty in .env must not send traces with an empty key."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "  ")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+    exporter = InMemorySpanExporter()
+
+    assert ask(exporter) == 0
+
+    captured = capfd.readouterr()
+    assert exporter.get_finished_spans() == ()
+    assert _cli_lines(captured.err) == [
+        "stock-agent: LANGFUSE_PUBLIC_KEY is not set, so this run is not traced"
+    ]
+
+
+@pytest.mark.parametrize(
+    "url", ["jp.cloud.langfuse.com", "ftp://jp.cloud.langfuse.com", "https://"]
+)
+def test_cli_rejects_a_malformed_langfuse_url_before_asking_the_model(
+    langfuse_keys, monkeypatch, capfd, url
+):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", url)
+
+    exit_code = ask(InMemorySpanExporter())
+
+    captured = capfd.readouterr()
+    assert exit_code == 2
+    assert captured.out == ""
+    assert captured.err == (
+        f"stock-agent: LANGFUSE_BASE_URL must be an http(s) URL such as "
+        f"https://jp.cloud.langfuse.com, got {url!r}\n"
+    )
 
 
 def _cli_lines(err: str) -> list[str]:
@@ -608,6 +646,28 @@ def test_when_langfuse_refuses_the_trace_the_answer_is_printed_with_one_warning(
     assert ANSWER in captured.out
     assert _cli_lines(captured.err) == [TRACE_NOT_SENT]
     assert "Traceback" not in captured.err
+
+
+def test_a_silent_langfuse_delays_the_run_by_two_short_timeouts(
+    langfuse_keys, monkeypatch, capfd, silent_server
+):
+    """The real prompt fetch and exporter against a Langfuse that never answers: each
+    gives up after about two seconds instead of the SDKs' defaults (several retries,
+    10 s exports, a 30 s flush)."""
+    monkeypatch.setenv("LANGFUSE_BASE_URL", silent_server)
+    llm = scripted_llm({"ticker": "AAPL", "metric": "revenue", "fiscal_year": 2025}, ANSWER)
+
+    started = time.monotonic()
+    with agent.override(model=llm):
+        exit_code = main([QUESTION])
+    elapsed = time.monotonic() - started
+
+    captured = capfd.readouterr()
+    assert exit_code == 0
+    assert ANSWER in captured.out
+    assert _cli_lines(captured.err) == [PROMPT_NOT_FETCHED, TRACE_NOT_SENT]
+    # About 2 s for the fetch, 2 s for the flush, and the run itself.
+    assert elapsed < 7
 
 
 def test_when_langfuse_is_unreachable_the_answer_is_printed_with_one_warning(
