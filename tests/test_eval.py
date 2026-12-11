@@ -21,9 +21,16 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from stock_agent import db
 from stock_agent.agent import agent
-from stock_agent.evaluation import eval_database_url, load_dataset, load_snapshot, main
+from stock_agent.evaluation import (
+    eval_database_url,
+    load_dataset,
+    load_judge_instructions,
+    load_snapshot,
+    main,
+)
 from stock_agent.experiment import DATASET_NAME
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
+from stock_agent.judge import judge
 from stock_agent.prompt import repository_instructions
 
 SAMPLES = Path(__file__).parent / "samples"
@@ -39,6 +46,8 @@ APPLE_FY2025_QUESTION = """\
       value: 416161000000
 """
 
+JUDGE_INSTRUCTIONS = "Test judge: check the answer against the answer rules."
+
 
 @pytest.fixture
 def evals_dir(tmp_path) -> Path:
@@ -47,6 +56,7 @@ def evals_dir(tmp_path) -> Path:
     snapshot = evals / "snapshot"
     snapshot.mkdir(parents=True)
     (evals / "dataset.yaml").write_text(APPLE_FY2025_QUESTION)
+    (evals / "judge.txt").write_text(JUDGE_INSTRUCTIONS)
     shutil.copy(SAMPLES / "company_tickers.json", snapshot / "company_tickers.json")
     shutil.copy(SAMPLES / "companyfacts-AAPL.json", snapshot / "CIK0000320193.json")
     return evals
@@ -72,6 +82,26 @@ def langfuse(monkeypatch) -> Langfuse:
 @pytest.fixture
 def model_key(monkeypatch) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+
+
+def judge_answering(passed: bool, reason: str, seen: list | None = None) -> FunctionModel:
+    """Stand-in judge LLM: give the same verdict on every answer. Appends the instructions and
+    the messages it was given to `seen`."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if seen is not None:
+            seen.append((info.instructions, messages))
+        verdict = {"passed": passed, "reason": reason}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, verdict)])
+
+    return FunctionModel(respond)
+
+
+@pytest.fixture(autouse=True)
+def passing_judge():
+    """A judge that passes every answer; a test overrides it again to script another."""
+    with judge.override(model=judge_answering(True, "Follows every answer rule.")):
+        yield
 
 
 def run_eval(evals_dir: Path, langfuse: Langfuse) -> int:
@@ -243,7 +273,7 @@ def test_each_question_gets_a_trace_with_its_facts_score_and_the_run_its_pass_ra
     assert run_score["datasetRunId"]
 
 
-def test_the_run_records_the_git_commit_and_a_hash_of_the_instructions(
+def test_the_run_records_the_git_commit_and_a_hash_of_the_agent_and_judge_instructions(
     model_key, capfd, evals_dir, langfuse, test_database
 ):
     with agent.override(model=llm_answering(APPLE_FY2025_REVENUE)):
@@ -257,6 +287,7 @@ def test_the_run_records_the_git_commit_and_a_hash_of_the_instructions(
     # sha256 of the instructions file, recomputed independently of the code under test.
     digest = hashlib.sha256(repository_instructions().encode()).hexdigest()
     assert digest in metadata
+    assert hashlib.sha256(JUDGE_INSTRUCTIONS.encode()).hexdigest() in metadata
 
 
 def test_the_report_ends_with_the_langfuse_experiment_link(
@@ -427,3 +458,121 @@ def test_a_model_error_fails_the_question_as_a_model_error_without_a_retry(
     score = next(s for s in langfuse.server.scores if s["name"] == "facts_correct")
     assert score["value"] == 0
     assert score["comment"].startswith("model error:")
+
+
+def test_a_judge_fail_is_reported_but_does_not_change_the_exit_code(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    with (
+        agent.override(model=llm_answering(APPLE_FY2025_REVENUE)),
+        judge.override(model=judge_answering(False, "The answer does not state the period end.")),
+    ):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 0
+    assert "PASS aapl-fy2025-revenue" in out
+    assert "  judge: fail (The answer does not state the period end.)" in out
+    assert "Judge pass rate: 0/1" in out
+
+
+def test_the_judge_reads_its_instructions_file_and_sees_the_question_answer_and_facts(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    seen: list = []
+
+    with (
+        agent.override(model=llm_answering(APPLE_FY2025_REVENUE)),
+        judge.override(model=judge_answering(True, "Follows every rule.", seen)),
+    ):
+        assert run_eval(evals_dir, langfuse) == 0
+
+    instructions, messages = seen[0]
+    assert instructions == JUDGE_INSTRUCTIONS
+    prompt = "".join(
+        str(part.content) for part in messages[0].parts if isinstance(part, UserPromptPart)
+    )
+    assert "What was Apple's revenue in FY2025?" in prompt
+    assert "Apple's FY2025 revenue." in prompt
+    assert "AAPL revenue FY2025 (period ended 2025-09-27): 416,161,000,000" in prompt
+
+
+def test_the_judge_verdict_is_a_score_on_the_trace_and_its_pass_rate_one_on_the_run(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    with (
+        agent.override(model=llm_answering(APPLE_FY2025_REVENUE)),
+        judge.override(model=judge_answering(False, "The answer is in the wrong language.")),
+    ):
+        assert run_eval(evals_dir, langfuse) == 0
+
+    spans = langfuse.spans.get_finished_spans()
+    item_run = next(span for span in spans if span.name == "experiment-item-run")
+    trace_id = format(item_run.context.trace_id, "032x")
+    # The judge's model call is in the question's trace, so its reasoning can be read there.
+    in_trace = [span for span in spans if span.context.trace_id == item_run.context.trace_id]
+    assert "invoke_agent judge" in [span.name for span in in_trace]
+
+    item_score = next(s for s in langfuse.server.scores if s["name"] == "judge_pass")
+    assert item_score["traceId"] == trace_id
+    assert item_score["value"] == 0
+    assert item_score["comment"] == "The answer is in the wrong language."
+    run_score = next(s for s in langfuse.server.scores if s["name"] == "judge_pass_rate")
+    assert run_score["value"] == 0
+    assert run_score["datasetRunId"]
+
+
+def test_a_judge_model_error_is_reported_and_leaves_the_facts_result_alone(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    def overloaded(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(503, "gemini-test", {"error": {"message": "The model is overloaded."}})
+
+    with (
+        agent.override(model=llm_answering(APPLE_FY2025_REVENUE)),
+        judge.override(model=FunctionModel(overloaded)),
+    ):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 0
+    assert "PASS aapl-fy2025-revenue" in out
+    assert "  judge error: the model request failed (HTTP 503: The model is overloaded.)" in out
+    assert "Judge pass rate: 0/0 (1 answer not judged)" in out
+    assert "facts_correct" in [s["name"] for s in langfuse.server.scores]
+    assert "judge_pass" not in [s["name"] for s in langfuse.server.scores]
+
+
+def test_the_judge_is_not_asked_about_a_question_the_agent_failed_to_answer(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    def overloaded(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(503, "gemini-test", {"error": {"message": "The model is overloaded."}})
+
+    with (
+        agent.override(model=FunctionModel(overloaded)),
+        judge.override(model=_llm_that_must_not_be_called()),
+    ):
+        assert run_eval(evals_dir, langfuse) == 1
+
+    out = capfd.readouterr().out
+    assert "judge" not in out.split("Facts pass rate")[0]
+    assert "Judge pass rate: 0/0 (1 answer not judged)" in out
+
+
+def test_a_missing_judge_instructions_file_fails_before_any_model_request(
+    model_key, capfd, evals_dir, langfuse
+):
+    (evals_dir / "judge.txt").unlink()
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    assert f"cannot read the judge's instructions {evals_dir / 'judge.txt'}" in err
+    assert "Traceback" not in err
+
+
+def test_the_repositorys_judge_instructions_can_be_read():
+    assert load_judge_instructions(REPOSITORY_EVALS / "judge.txt").strip()

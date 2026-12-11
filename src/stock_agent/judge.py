@@ -1,0 +1,48 @@
+"""The LLM judge: checks an answer's text against the answer rules, which the Financial Facts
+check cannot see (language, Fiscal Year and period end stated, readable currency, plain
+"unavailable"). `stock-eval` records its verdicts; they never gate."""
+
+from collections.abc import Sequence
+from typing import Any
+
+from pydantic import BaseModel, Field
+from pydantic_ai import Agent
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.models import Model
+
+
+class Verdict(BaseModel):
+    """The judge's verdict on one answer."""
+
+    passed: bool = Field(description="True only if the answer follows every rule.")
+    reason: str = Field(
+        description="One or two sentences: the rule the answer breaks, or that it follows all."
+    )
+
+
+# No model or instructions here, as in `stock_agent.agent`: stock-eval passes both at run time.
+# Named, so its spans read "invoke_agent judge" whatever the variable is called.
+judge = Agent(None, name="judge", output_type=Verdict)
+
+
+async def judge_answer(
+    question: str,
+    answer_text: str,
+    facts: Sequence[str],
+    instructions: str,
+    model: Model,
+    capabilities: Sequence[AbstractCapability[Any]] = (),
+) -> Verdict:
+    """The judge's verdict on `answer_text`, the answer to `question` that relied on `facts`
+    (each described in one line). Raises one of `answering.MODEL_FAILURES` when the model
+    cannot give a verdict."""
+    listed = "\n".join(f"- {fact}" for fact in facts) or "none"
+    prompt = (
+        f"Question:\n{question}\n\n"
+        f"Answer:\n{answer_text}\n\n"
+        f"Financial Facts the answer relied on:\n{listed}"
+    )
+    result = await judge.run(
+        prompt, model=model, instructions=instructions, capabilities=list(capabilities)
+    )
+    return result.output

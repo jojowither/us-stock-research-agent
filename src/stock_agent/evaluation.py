@@ -10,7 +10,7 @@ import contextlib
 import hashlib
 import io
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ from stock_agent.experiment import (
     EvalLangfuse,
 )
 from stock_agent.facts import FinancialFact, FinancialMetric, Ticker
+from stock_agent.judge import Verdict, judge_answer
 from stock_agent.prompt import Instructions, repository_instructions
 from stock_agent.revision import git_commit
 from stock_agent.settings import IngestSettings, Settings, explain
@@ -41,6 +42,8 @@ from stock_agent.settings import IngestSettings, Settings, explain
 # Relative to the working directory: the evaluation runs from a checkout's root.
 DEFAULT_EVALS_DIR = Path("evals")
 DATASET_FILE = "dataset.yaml"
+# The judge's instructions, reviewed in git like the agent's (ADR 0005).
+JUDGE_FILE = "judge.txt"
 SNAPSHOT_DIR = "snapshot"
 # Ingestion requires a User-Agent; the snapshot transport never sends a request anywhere.
 SNAPSHOT_USER_AGENT = "stock-eval snapshot loader (sends no requests)"
@@ -88,6 +91,10 @@ class Result:
     facts: list[FinancialFact]
     # Why there is no answer to check, e.g. a model error; counts as a failure.
     error: str | None = None
+    # The judge's verdict on the text; None when the judge did not give one. Never gates.
+    verdict: Verdict | None = None
+    # Why the judge gave no verdict on an answer, e.g. its own model error.
+    judge_error: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -147,6 +154,7 @@ def main(
     try:
         model = answering.build_model(settings)
         dataset = load_dataset(evals_dir / DATASET_FILE)
+        judge_instructions = load_judge_instructions(evals_dir / JUDGE_FILE)
     except ValueError as error:
         print(f"stock-eval: {error}", file=sys.stderr)
         return 2
@@ -167,7 +175,7 @@ def main(
 
     instructions = Instructions(repository_instructions(), version=None)
     results, experiment_url = _run_experiment(
-        recording, items, dataset, instructions, model, database_url
+        recording, items, dataset, instructions, judge_instructions, model, database_url
     )
     print(report(results, experiment_url))
     return 0 if all(result.passed for result in results) else 1
@@ -190,6 +198,17 @@ def load_dataset(path: Path) -> list[GoldenQuestion]:
         return GOLDEN_DATASET.validate_python(raw)
     except ValidationError as error:
         raise ValueError(f"the golden dataset {path} is malformed ({first_line(error)})") from error
+
+
+def load_judge_instructions(path: Path) -> str:
+    """The judge's instructions at `path`. Raises ValueError when they cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError(
+            f"cannot read the judge's instructions {path} ({error.strerror}); "
+            "run stock-eval from the repository root"
+        ) from error
 
 
 def eval_database_url(database_url: str) -> str:
@@ -282,6 +301,7 @@ def _run_experiment(
     items: list[DatasetItem],
     dataset: list[GoldenQuestion],
     instructions: Instructions,
+    judge_instructions: str,
     model: Model,
     database_url: str,
 ) -> tuple[list[Result], str | None]:
@@ -306,6 +326,21 @@ def _run_experiment(
             result = Result(question, "", [], failure)
         else:
             result = Result(question, run.output.text, run.output.facts)
+            try:
+                verdict = await judge_answer(
+                    question.question,
+                    result.text,
+                    [_describe_fact(fact) for fact in result.facts],
+                    judge_instructions,
+                    model,
+                    capabilities=[recording.capability],
+                )
+            except answering.MODEL_FAILURES as error:
+                # Not retried, as for the agent: the judge never gates, so the run goes on.
+                judge_error = f"judge error: {answering.describe_model_failure(error)}"
+                result = replace(result, judge_error=judge_error)
+            else:
+                result = replace(result, verdict=verdict)
         results[question.id] = result
         return {
             "question_id": question.id,
@@ -320,6 +355,16 @@ def _run_experiment(
             name="facts_correct", value=1.0 if result.passed else 0.0, comment=result.explanation()
         )
 
+    def judge_pass(*, output: dict[str, Any], **_: Any) -> list[Evaluation]:
+        verdict = results[output["question_id"]].verdict
+        if verdict is None:
+            return []
+        return [
+            Evaluation(
+                name="judge_pass", value=1.0 if verdict.passed else 0.0, comment=verdict.reason
+            )
+        ]
+
     def facts_pass_rate(**_: Any) -> Evaluation:
         # Over the whole dataset: a question the SDK dropped still counts against the run.
         passed = sum(result.passed for result in results.values())
@@ -329,14 +374,29 @@ def _run_experiment(
             comment=f"{passed}/{len(dataset)} questions passed",
         )
 
+    def judge_pass_rate(**_: Any) -> list[Evaluation]:
+        # Over the answers the judge gave a verdict on: it never judges a missing answer.
+        verdicts = [result.verdict for result in results.values() if result.verdict is not None]
+        if not verdicts:
+            return []
+        passed = sum(verdict.passed for verdict in verdicts)
+        return [
+            Evaluation(
+                name="judge_pass_rate",
+                value=passed / len(verdicts),
+                comment=f"{passed}/{len(verdicts)} judged answers passed",
+            )
+        ]
+
     experiment = recording.run_experiment(
         items,
         task,
-        evaluators=[facts_correct],
-        run_evaluators=[facts_pass_rate],
+        evaluators=[facts_correct, judge_pass],
+        run_evaluators=[facts_pass_rate, judge_pass_rate],
         metadata={
             "git_commit": git_commit(),
-            "instructions_sha256": hashlib.sha256(instructions.text.encode()).hexdigest(),
+            "instructions_sha256": _sha256(instructions.text),
+            "judge_instructions_sha256": _sha256(judge_instructions),
         },
     )
     ordered = [
@@ -352,17 +412,35 @@ def report(results: list[Result], experiment_url: str | None) -> str:
     for result in results:
         if result.passed:
             lines.append(f"PASS {result.question.id}")
-            continue
-        lines.append(f"FAIL {result.question.id}: {result.question.question}")
-        if result.error is not None:
-            lines.append(f"  {result.error}")
-            continue
-        lines.append(f"  expected: {result.expected()}")
-        lines.append(f"  answered: {result.answered()}")
+        else:
+            lines.append(f"FAIL {result.question.id}: {result.question.question}")
+            if result.error is not None:
+                lines.append(f"  {result.error}")
+            else:
+                lines.append(f"  expected: {result.expected()}")
+                lines.append(f"  answered: {result.answered()}")
+        if result.verdict is not None:
+            outcome = "pass" if result.verdict.passed else "fail"
+            lines.append(f"  judge: {outcome} ({result.verdict.reason})")
+        elif result.judge_error is not None:
+            lines.append(f"  {result.judge_error}")
     passed = sum(result.passed for result in results)
     lines.append(f"Facts pass rate: {passed}/{len(results)}")
+    lines.append(_judge_pass_rate(results))
     lines.append(f"Langfuse experiment: {experiment_url or 'link unavailable'}")
     return "\n".join(lines)
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _judge_pass_rate(results: list[Result]) -> str:
+    verdicts = [result.verdict for result in results if result.verdict is not None]
+    line = f"Judge pass rate: {sum(verdict.passed for verdict in verdicts)}/{len(verdicts)}"
+    if (unjudged := len(results) - len(verdicts)) > 0:
+        line += f" ({unjudged} answer{'s' if unjudged > 1 else ''} not judged)"
+    return line
 
 
 def _describe_fact(fact: FinancialFact) -> str:
