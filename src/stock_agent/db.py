@@ -5,6 +5,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
+from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
 
 
@@ -52,8 +53,7 @@ def connect(database_url: str) -> psycopg.Connection:
 
 def _reason(error: psycopg.OperationalError) -> str:
     """The server's or the network's reason, without psycopg's per-address repeats."""
-    first_line = str(error).splitlines()[0]
-    return first_line.rsplit(" failed: ", 1)[-1].removeprefix("FATAL:").strip()
+    return first_line(error).rsplit(" failed: ", 1)[-1].removeprefix("FATAL:").strip()
 
 
 def apply_schema(conn: psycopg.Connection) -> None:

@@ -8,7 +8,7 @@ Work advances in **tracer-bullet slices**: each slice is a thin end-to-end path 
 
 Per slice: `/grill-with-docs` → `/to-spec` → `/to-tickets` → slice branch (`slice-NN-<name>`) → `/implement` → `/code-review` → `/pr` → merge after CI is green → `/retro`.
 
-The developer makes every design decision; present options with their trade-offs and implement the chosen one.
+The developer makes every design decision; present options with their trade-offs and implement the chosen one. When a chosen change departs from the spec, update the spec issue in the same step, with a dated line under a Revisions heading.
 
 ## Code standards
 

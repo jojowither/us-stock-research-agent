@@ -8,6 +8,7 @@ from langfuse.api import NotFoundError
 from langfuse.api.core.api_error import ApiError
 from pydantic import ValidationError
 
+from stock_agent.error_text import first_line
 from stock_agent.prompt import PRODUCTION_LABEL, PROMPT_NAME, repository_instructions
 from stock_agent.revision import git_commit
 from stock_agent.sdk_logs import silence_sdk_logs
@@ -68,7 +69,7 @@ def main(argv: list[str] | None = None, *, langfuse: PromptStore | None = None) 
     except httpx.HTTPError as error:
         print(
             f"stock-prompt: cannot reach Langfuse at {settings.langfuse_base_url} "
-            f"({_first_line(error)})",
+            f"({first_line(error)})",
             file=sys.stderr,
         )
         return 1
@@ -115,9 +116,4 @@ def _langfuse_client(settings: PromptPushSettings) -> Langfuse:
 def _api_message(body: object) -> str:
     if isinstance(body, dict) and "message" in body:
         body = body["message"]
-    return _first_line(body if body is not None else "")
-
-
-def _first_line(text: object) -> str:
-    lines = str(text).strip().splitlines()
-    return lines[0] if lines else "no details"
+    return first_line(body if body is not None else "")

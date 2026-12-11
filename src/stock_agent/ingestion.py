@@ -12,6 +12,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from stock_agent import db
 from stock_agent.db import Company, ReportedFact
+from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric, Ticker
 from stock_agent.settings import IngestSettings, explain
 
@@ -87,7 +88,7 @@ def main(
             db.apply_schema(conn)
         except psycopg.Error as error:
             print(
-                f"stock-ingest: the database refused the schema ({_first_line(error)})",
+                f"stock-ingest: the database refused the schema ({first_line(error)})",
                 file=sys.stderr,
             )
             return 2
@@ -122,7 +123,7 @@ def main(
             except psycopg.Error as error:
                 print(
                     f"stock-ingest: {company.ticker}: the database refused its Financial Facts "
-                    f"({_first_line(error)}), so nothing was stored for it",
+                    f"({first_line(error)}), so nothing was stored for it",
                     file=sys.stderr,
                 )
                 failed = True
@@ -366,10 +367,6 @@ def _find(companies: dict[str, Company], ticker: str) -> Company | None:
         return companies.get(TICKER.validate_python(ticker))
     except ValidationError:
         return None
-
-
-def _first_line(error: Exception) -> str:
-    return str(error).splitlines()[0]
 
 
 def _get_json(sec: httpx.Client, url: str) -> Any:
