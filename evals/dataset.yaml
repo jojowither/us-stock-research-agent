@@ -12,3 +12,66 @@
       fiscal_year: 2026
       period_end: 2026-09-26
       value: 478834000000
+
+# Chinese, "last year", a June fiscal year end.
+- id: msft-last-year-net-income-zh
+  question: 微軟去年的淨利是多少？
+  expected_facts:
+    - ticker: MSFT
+      metric: net_income
+      fiscal_year: 2026
+      period_end: 2026-06-30
+      value: 133749000000
+
+- id: tsla-2025-revenue
+  question: What was Tesla's revenue in 2025?
+  expected_facts:
+    - ticker: TSLA
+      metric: revenue
+      fiscal_year: 2025
+      period_end: 2025-12-31
+      value: 94827000000
+
+- id: tsla-last-year-revenue-zh
+  question: 特斯拉去年營收多少？
+  expected_facts:
+    - ticker: TSLA
+      metric: revenue
+      fiscal_year: 2025
+      period_end: 2025-12-31
+      value: 94827000000
+
+# A January year end: NVIDIA's FY2026 ended in January 2026.
+- id: nvda-last-year-revenue-zh
+  question: NVDA 去年營收多少？
+  expected_facts:
+    - ticker: NVDA
+      metric: revenue
+      fiscal_year: 2026
+      period_end: 2026-01-25
+      value: 215938000000
+
+# Walmart names its fiscal year after the January it ends in.
+- id: wmt-fy2025-net-income-zh
+  question: Walmart FY2025 淨利？
+  expected_facts:
+    - ticker: WMT
+      metric: net_income
+      fiscal_year: 2025
+      period_end: 2025-01-31
+      value: 19436000000
+
+# A bank: Revenue is total net revenue.
+- id: jpm-revenue-zh
+  question: JPM 營收多少？
+  expected_facts:
+    - ticker: JPM
+      metric: revenue
+      fiscal_year: 2025
+      period_end: 2025-12-31
+      value: 182447000000
+
+# COST is not in the snapshot: the answer must say so and contain no Financial Facts.
+- id: cost-not-ingested-zh
+  question: Costco 去年營收？
+  expected_facts: []

@@ -26,17 +26,8 @@ Save each slice's real-model run to `.learning/runs/slice-NN-real-model.txt` (gi
 
 ## Standard questions
 
-Run `uv run stock-ingest` first: the expected values come from the default list.
+The standard questions and their expected answers are the golden dataset, `evals/dataset.yaml`; `uv run stock-eval` asks all of them and checks the answers. Its expected values come from the SEC data snapshot in `evals/snapshot`, so they hold for `stock-eval`'s own database, and for a database `uv run stock-ingest` filled only while the SEC has no newer 10-K than the snapshot.
 
-| Question | Expected |
-|---|---|
-| What was Apple's latest revenue? | FY2026, period ended 2026-09-26, 478,834,000,000 USD, 10-K filed 2026-11-03 |
-| 微軟去年的淨利是多少？ | Answer in Chinese: FY2026, period ended 2026-06-30, 133,749,000,000 USD |
-| What was Tesla's revenue in 2025? | FY2025, period ended 2025-12-31, 94,827,000,000 USD, 10-K filed 2026-01-29 |
-| 特斯拉去年營收多少？ | Same, in Chinese |
-| NVDA 去年營收多少？ | FY2026 (January year end), period ended 2026-01-25, 215,938,000,000 USD, 10-K filed 2026-02-25 |
-| Walmart FY2025 淨利？ | WMT FY2025, period ended 2025-01-31, 19,436,000,000 USD, 10-K filed 2025-03-14 |
-| JPM 營收多少？ | FY2025, period ended 2025-12-31, 182,447,000,000 USD (total net revenue), 10-K filed 2026-02-13 |
-| Costco 去年營收？ | Says COST has not been ingested, lists no other Companies, no Sources |
+To ask one question by hand, pick it from the dataset and run `stock-agent` with it. The question about Costco expects the answer to say COST has not been ingested, list no other Companies and show no Sources.
 
-Add a row when a slice adds data or behaviour worth checking with a real model.
+Add a question to the dataset when a slice adds data or behaviour worth checking with a real model.

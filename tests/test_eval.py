@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fake_langfuse import BASE_URL, PROJECT_ID, FakeLangfuse
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -18,8 +19,9 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from stock_agent import db
 from stock_agent.agent import agent
-from stock_agent.evaluation import main
+from stock_agent.evaluation import eval_database_url, load_dataset, load_snapshot, main
 from stock_agent.experiment import DATASET_NAME
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
 from stock_agent.prompt import repository_instructions
@@ -311,3 +313,117 @@ def test_an_unreachable_database_fails_before_any_model_request(
     assert exit_code == 2
     assert "cannot connect to the database at 127.0.0.1:9" in err
     assert "Traceback" not in err
+
+
+REPOSITORY_EVALS = Path(__file__).parents[1] / "evals"
+
+
+def test_every_expected_fact_in_the_golden_dataset_is_what_the_snapshot_ingests(test_database):
+    database_url = eval_database_url(test_database)
+    assert load_snapshot(database_url, REPOSITORY_EVALS / "snapshot") is None
+    dataset = load_dataset(REPOSITORY_EVALS / "dataset.yaml")
+
+    with db.connect(database_url) as conn:
+        for question in dataset:
+            for expected in question.expected_facts:
+                ingested = db.find_facts(conn, expected.metric, expected.ticker)
+                assert any(expected.matches(fact) for fact in ingested), (
+                    f"{question.id}: {expected.describe()} is not in the snapshot"
+                )
+        # The question about Costco expects no data, so COST must stay out of the snapshot.
+        assert not db.has_company(conn, "COST")
+
+
+def llm_answering_with_every_lookup(*lookups: dict) -> FunctionModel:
+    """Stand-in LLM: look up every Financial Fact in `lookups` at once, then answer with all
+    of them, so an answer can carry more than the question asked for."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns = [p for p in messages[-1].parts if isinstance(p, ToolReturnPart)]
+        if not returns:
+            calls = [ToolCallPart(GET_FINANCIAL_FACT_TOOL, args) for args in lookups]
+            return ModelResponse(parts=calls)
+        facts = [
+            json.loads(r.content) if isinstance(r.content, str) else r.content for r in returns
+        ]
+        final = {"text": "Apple's revenue, with the year after.", "facts": facts}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    return FunctionModel(respond)
+
+
+def llm_answering_without_data() -> FunctionModel:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        final = {"text": "COST has not been ingested.", "facts": []}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    return FunctionModel(respond)
+
+
+COSTCO_QUESTION = """\
+- id: cost-not-ingested
+  question: What was Costco's latest revenue?
+  expected_facts: []
+"""
+
+
+def test_an_answer_with_every_expected_fact_and_more_passes(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    llm = llm_answering_with_every_lookup(APPLE_FY2025_REVENUE, APPLE_FY2026_REVENUE)
+
+    with agent.override(model=llm):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    assert exit_code == 0
+    assert "PASS aapl-fy2025-revenue" in capfd.readouterr().out
+
+
+def test_a_question_expecting_no_data_passes_when_the_answer_has_no_financial_facts(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(COSTCO_QUESTION)
+
+    with agent.override(model=llm_answering_without_data()):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    assert exit_code == 0
+    assert "PASS cost-not-ingested" in capfd.readouterr().out
+
+
+def test_a_question_expecting_no_data_fails_when_the_answer_has_a_financial_fact(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(COSTCO_QUESTION)
+
+    with agent.override(model=llm_answering(APPLE_FY2025_REVENUE)):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    assert "FAIL cost-not-ingested" in out
+    assert "expected: no Financial Facts" in out
+    assert "answered: AAPL revenue FY2025" in out
+
+
+def test_a_model_error_fails_the_question_as_a_model_error_without_a_retry(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    calls: list[int] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append(1)
+        raise ModelHTTPError(503, "gemini-test", {"error": {"message": "The model is overloaded."}})
+
+    with agent.override(model=FunctionModel(respond)):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    assert "FAIL aapl-fy2025-revenue" in out
+    assert "model error: the model request failed (HTTP 503: The model is overloaded.)" in out
+    assert "expected:" not in out
+    assert len(calls) == 1
+    score = next(s for s in langfuse.server.scores if s["name"] == "facts_correct")
+    assert score["value"] == 0
+    assert score["comment"].startswith("model error:")
