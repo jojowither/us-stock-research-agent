@@ -40,3 +40,13 @@ class FinancialFact(BaseModel):
     value: int = Field(description="Raw value in `unit`, not scaled (no thousands or millions).")
     unit: str = Field(description="Unit of `value`, e.g. USD.")
     filing: Filing = Field(description="The Filing the value was reported in.")
+
+    def describe(self) -> str:
+        return describe_value(
+            self.ticker, self.metric, self.fiscal_year, self.period_end, self.value
+        )
+
+
+def describe_value(ticker: str, metric: str, fiscal_year: int, period_end: date, value: int) -> str:
+    """One line naming a Financial Fact's value, as stock-eval's report and judge show it."""
+    return f"{ticker} {metric} FY{fiscal_year} (period ended {period_end}): {value:,}"

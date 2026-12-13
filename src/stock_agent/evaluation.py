@@ -27,14 +27,15 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_ai.models import Model
 
 from stock_agent import answering, db, ingestion
+from stock_agent.calibration import CalibrationAnswer, write_calibration_set
 from stock_agent.error_text import first_line
 from stock_agent.experiment import (
     LANGFUSE_FAILURES,
     DatasetEntry,
     EvalLangfuse,
 )
-from stock_agent.facts import FinancialFact, FinancialMetric, Ticker
-from stock_agent.judge import Verdict, judge_answer
+from stock_agent.facts import FinancialFact, FinancialMetric, Ticker, describe_value
+from stock_agent.judge import Verdict, judge_answer, load_judge_instructions
 from stock_agent.prompt import Instructions, repository_instructions
 from stock_agent.revision import git_commit
 from stock_agent.settings import IngestSettings, Settings, explain
@@ -68,7 +69,9 @@ class ExpectedFact(BaseModel):
         )
 
     def describe(self) -> str:
-        return _describe(self.ticker, self.metric, self.fiscal_year, self.period_end, self.value)
+        return describe_value(
+            self.ticker, self.metric, self.fiscal_year, self.period_end, self.value
+        )
 
 
 class GoldenQuestion(BaseModel):
@@ -119,7 +122,7 @@ class Result:
         return "; ".join(expected) or "no Financial Facts"
 
     def answered(self) -> str:
-        return "; ".join(_describe_fact(fact) for fact in self.facts) or "no Financial Facts"
+        return "; ".join(fact.describe() for fact in self.facts) or "no Financial Facts"
 
 
 def main(
@@ -135,7 +138,13 @@ def main(
         prog="stock-eval",
         description="Run the golden dataset through the agent and check its Financial Facts.",
     )
-    parser.parse_args(argv)
+    parser.add_argument(
+        "--save-answers",
+        type=Path,
+        metavar="FILE",
+        help="also write every answer to FILE, unlabelled, in the judge calibration set's format",
+    )
+    args = parser.parse_args(argv)
 
     try:
         settings = Settings()
@@ -178,6 +187,8 @@ def main(
         recording, items, dataset, instructions, judge_instructions, model, database_url
     )
     print(report(results, experiment_url))
+    if args.save_answers is not None:
+        save_answers(results, args.save_answers)
     return 0 if all(result.passed for result in results) else 1
 
 
@@ -198,17 +209,6 @@ def load_dataset(path: Path) -> list[GoldenQuestion]:
         return GOLDEN_DATASET.validate_python(raw)
     except ValidationError as error:
         raise ValueError(f"the golden dataset {path} is malformed ({first_line(error)})") from error
-
-
-def load_judge_instructions(path: Path) -> str:
-    """The judge's instructions at `path`. Raises ValueError when they cannot be read."""
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise ValueError(
-            f"cannot read the judge's instructions {path} ({error.strerror}); "
-            "run stock-eval from the repository root"
-        ) from error
 
 
 def eval_database_url(database_url: str) -> str:
@@ -330,7 +330,7 @@ def _run_experiment(
                 verdict = await judge_answer(
                     question.question,
                     result.text,
-                    [_describe_fact(fact) for fact in result.facts],
+                    result.facts,
                     judge_instructions,
                     model,
                     capabilities=[recording.capability],
@@ -407,6 +407,22 @@ def _run_experiment(
     return ordered, experiment.experiment_url
 
 
+def save_answers(results: list[Result], path: Path) -> None:
+    """Write each answer the agent gave to `path` as an unlabelled calibration entry."""
+    entries = [
+        CalibrationAnswer(
+            id=result.question.id,
+            question=result.question.question,
+            answer=result.text,
+            facts=result.facts,
+            label=None,
+        )
+        for result in results
+        if result.error is None
+    ]
+    write_calibration_set(entries, path)
+
+
 def report(results: list[Result], experiment_url: str | None) -> str:
     lines = []
     for result in results:
@@ -441,11 +457,3 @@ def _judge_pass_rate(results: list[Result]) -> str:
     if (unjudged := len(results) - len(verdicts)) > 0:
         line += f" ({unjudged} answer{'s' if unjudged > 1 else ''} not judged)"
     return line
-
-
-def _describe_fact(fact: FinancialFact) -> str:
-    return _describe(fact.ticker, fact.metric, fact.fiscal_year, fact.period_end, fact.value)
-
-
-def _describe(ticker: str, metric: str, fiscal_year: int, period_end: date, value: int) -> str:
-    return f"{ticker} {metric} FY{fiscal_year} (period ended {period_end}): {value:,}"

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from fake_langfuse import BASE_URL, PROJECT_ID, FakeLangfuse
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai.exceptions import ModelHTTPError
@@ -24,13 +25,12 @@ from stock_agent.agent import agent
 from stock_agent.evaluation import (
     eval_database_url,
     load_dataset,
-    load_judge_instructions,
     load_snapshot,
     main,
 )
 from stock_agent.experiment import DATASET_NAME
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
-from stock_agent.judge import judge
+from stock_agent.judge import judge, load_judge_instructions
 from stock_agent.prompt import repository_instructions
 
 SAMPLES = Path(__file__).parent / "samples"
@@ -104,9 +104,9 @@ def passing_judge():
         yield
 
 
-def run_eval(evals_dir: Path, langfuse: Langfuse) -> int:
+def run_eval(evals_dir: Path, langfuse: Langfuse, *args: str) -> int:
     return main(
-        [],
+        list(args),
         evals_dir=evals_dir,
         langfuse_transport=langfuse.server.transport,
         span_exporter=langfuse.spans,
@@ -576,3 +576,25 @@ def test_a_missing_judge_instructions_file_fails_before_any_model_request(
 
 def test_the_repositorys_judge_instructions_can_be_read():
     assert load_judge_instructions(REPOSITORY_EVALS / "judge.txt").strip()
+
+
+def test_save_answers_writes_each_answer_unlabelled_for_the_calibration_set(
+    model_key, capfd, evals_dir, langfuse, test_database, tmp_path
+):
+    saved = tmp_path / "answers.yaml"
+
+    with agent.override(model=llm_answering(APPLE_FY2025_REVENUE)):
+        assert run_eval(evals_dir, langfuse, "--save-answers", str(saved)) == 0
+
+    [entry] = yaml.safe_load(saved.read_text())
+    assert entry["id"] == "aapl-fy2025-revenue"
+    assert entry["question"] == "What was Apple's revenue in FY2025?"
+    assert entry["answer"] == "Apple's FY2025 revenue."
+    assert entry["label"] is None
+    [fact] = entry["facts"]
+    assert (fact["ticker"], fact["fiscal_year"], fact["period_end"], fact["value"]) == (
+        "AAPL",
+        2025,
+        "2025-09-27",
+        416161000000,
+    )

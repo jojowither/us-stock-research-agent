@@ -3,12 +3,15 @@ check cannot see (language, Fiscal Year and period end stated, readable currency
 "unavailable"). `stock-eval` records its verdicts; they never gate."""
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.models import Model
+
+from stock_agent.facts import FinancialFact
 
 
 class Verdict(BaseModel):
@@ -25,18 +28,29 @@ class Verdict(BaseModel):
 judge = Agent(None, name="judge", output_type=Verdict)
 
 
+def load_judge_instructions(path: Path) -> str:
+    """The judge's instructions at `path`. Raises ValueError when they cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError(
+            f"cannot read the judge's instructions {path} ({error.strerror}); "
+            "run stock-eval from the repository root"
+        ) from error
+
+
 async def judge_answer(
     question: str,
     answer_text: str,
-    facts: Sequence[str],
+    facts: Sequence[FinancialFact],
     instructions: str,
     model: Model,
     capabilities: Sequence[AbstractCapability[Any]] = (),
 ) -> Verdict:
-    """The judge's verdict on `answer_text`, the answer to `question` that relied on `facts`
-    (each described in one line). Raises one of `answering.MODEL_FAILURES` when the model
+    """The judge's verdict on `answer_text`, the answer to `question` that relied on `facts`.
+    Raises one of `answering.MODEL_FAILURES` when the model
     cannot give a verdict."""
-    listed = "\n".join(f"- {fact}" for fact in facts) or "none"
+    listed = "\n".join(f"- {fact.describe()}" for fact in facts) or "none"
     prompt = (
         f"Question:\n{question}\n\n"
         f"Answer:\n{answer_text}\n\n"

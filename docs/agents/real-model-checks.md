@@ -11,7 +11,7 @@ One question costs 2 to 4 model requests: a tool call, the answer, and a retry f
 
 ## Running
 
-- Ask each question once, at least 20 seconds apart. A 503 or 429 is a result to report, not a reason to loop: stop and tell the developer.
+- Ask each question once. With an API key, ask at least 20 seconds apart to stay inside the free tier's 5 requests a minute; with the service account, `stock-eval` and `stock-judge-calibrate` ask one after another without a gap. A 503 or 429 is a result to report, not a reason to loop: stop and tell the developer.
 - Set `PYDANTIC_AI_NO_BANNER=1` to keep the output readable.
 
 ## Langfuse
@@ -31,3 +31,9 @@ The standard questions and their expected answers are the golden dataset, `evals
 To ask one question by hand, pick it from the dataset and run `stock-agent` with it. The question about Costco expects the answer to say COST has not been ingested, list no other Companies and show no Sources.
 
 Add a question to the dataset when a slice adds data or behaviour worth checking with a real model.
+
+## Judge calibration
+
+The LLM judge in `stock-eval` is only as useful as its agreement with a person. `evals/calibration.yaml` holds answers the developer labelled pass or fail: real answers to the standard questions and deliberately broken copies. After changing `evals/judge.txt`, run `uv run stock-judge-calibrate` (one model request per answer) and read every disagreement before trusting the judge's new scores.
+
+To refresh the real answers, run `uv run stock-eval --save-answers <file>`: it writes each answer unlabelled; copy the ones worth keeping into the set and label them.
