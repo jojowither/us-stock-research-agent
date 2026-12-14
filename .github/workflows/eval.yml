@@ -5,21 +5,29 @@ name: Eval
 # that change what the answers depend on, or by hand. Never on main (ADR 0005).
 on:
   pull_request:
+    # Every file stock-eval imports or reads; only cli.py and prompt_push.py are left out.
     paths:
-      - src/stock_agent/instructions.txt
+      - src/stock_agent/__init__.py
       - src/stock_agent/agent.py
       - src/stock_agent/answering.py
-      - src/stock_agent/mcp_server.py
+      - src/stock_agent/calibration.py
       - src/stock_agent/db.py
-      - src/stock_agent/schema.sql
-      - src/stock_agent/facts.py
-      - src/stock_agent/prompt.py
-      - src/stock_agent/ingestion.py
-      - src/stock_agent/settings.py
+      - src/stock_agent/error_text.py
       - src/stock_agent/evaluation.py
       - src/stock_agent/experiment.py
+      - src/stock_agent/facts.py
+      - src/stock_agent/ingestion.py
+      - src/stock_agent/instructions.txt
       - src/stock_agent/judge.py
+      - src/stock_agent/mcp_server.py
+      - src/stock_agent/prompt.py
+      - src/stock_agent/revision.py
+      - src/stock_agent/schema.sql
+      - src/stock_agent/sdk_logs.py
+      - src/stock_agent/settings.py
+      - src/stock_agent/tracing.py
       - evals/**
+      - pyproject.toml
       - uv.lock
       - .github/workflows/eval.yml
   workflow_dispatch:

@@ -1,7 +1,7 @@
 """`stock-eval`: run the golden dataset through the real agent and gate on its Financial Facts.
 
 The agent answers with the instructions in this checkout, never Langfuse's production prompt
-(ADR 0005), from a database loaded with the SEC data snapshot, so a result depends only on
+(ADR 0005), from a database holding the SEC data snapshot, so a result depends only on
 the commit under evaluation.
 """
 
@@ -24,6 +24,7 @@ from opentelemetry.sdk.trace.export import SpanExporter
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 
 from stock_agent import answering, db, ingestion
@@ -47,7 +48,7 @@ DATASET_FILE = "dataset.yaml"
 JUDGE_FILE = "judge.txt"
 SNAPSHOT_DIR = "snapshot"
 # Ingestion requires a User-Agent; the snapshot transport never sends a request anywhere.
-SNAPSHOT_USER_AGENT = "stock-eval snapshot loader (sends no requests)"
+SNAPSHOT_USER_AGENT = "stock-eval snapshot ingestion (sends no requests)"
 
 
 class ExpectedFact(BaseModel):
@@ -145,6 +146,13 @@ def main(
         help="also write every answer to FILE, unlabelled, in the judge calibration set's format",
     )
     args = parser.parse_args(argv)
+    # Checked before any model request: a run is paid for before its answers are written.
+    if args.save_answers is not None and not args.save_answers.parent.is_dir():
+        print(
+            f"stock-eval: --save-answers: the folder {args.save_answers.parent} does not exist",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         settings = Settings()
@@ -168,7 +176,7 @@ def main(
         print(f"stock-eval: {error}", file=sys.stderr)
         return 2
     database_url = eval_database_url(settings.database_url)
-    if (problem := load_snapshot(database_url, evals_dir / SNAPSHOT_DIR)) is not None:
+    if (problem := ingest_snapshot(database_url, evals_dir / SNAPSHOT_DIR)) is not None:
         print(f"stock-eval: {problem}", file=sys.stderr)
         return 2
 
@@ -188,7 +196,14 @@ def main(
     )
     print(report(results, experiment_url))
     if args.save_answers is not None:
-        save_answers(results, args.save_answers)
+        try:
+            save_answers(results, args.save_answers)
+        except OSError as error:
+            print(
+                f"stock-eval: cannot write the answers to {args.save_answers} ({error.strerror})",
+                file=sys.stderr,
+            )
+            return 2
     return 0 if all(result.passed for result in results) else 1
 
 
@@ -212,13 +227,13 @@ def load_dataset(path: Path) -> list[GoldenQuestion]:
 
 
 def eval_database_url(database_url: str) -> str:
-    """The evaluation's own database next to DATABASE_URL's, so loading the snapshot never
+    """The evaluation's own database next to DATABASE_URL's, so ingesting the snapshot never
     touches data a developer ingested, and data they ingested never changes a result."""
     name = conninfo_to_dict(database_url).get("dbname") or "postgres"
     return make_conninfo(database_url, dbname=f"{name}_eval")
 
 
-def load_snapshot(database_url: str, snapshot: Path) -> str | None:
+def ingest_snapshot(database_url: str, snapshot: Path) -> str | None:
     """Empty the evaluation database and ingest every Company in the snapshot into it.
     Returns why that failed, or None."""
     try:
@@ -240,8 +255,16 @@ def load_snapshot(database_url: str, snapshot: Path) -> str | None:
             settings=IngestSettings(database_url=database_url, sec_user_agent=SNAPSHOT_USER_AGENT),
         )
     if exit_code != 0:
-        return f"loading the SEC data snapshot failed:\n{output.getvalue().rstrip()}"
+        return f"ingesting the SEC data snapshot failed ({_first_problem(output.getvalue())})"
     return None
+
+
+def _first_problem(ingestion_output: str) -> str:
+    """The first problem Ingestion reported, without its program name; its other lines say
+    which Companies it ingested."""
+    prefix = "stock-ingest: "
+    problems = [line for line in ingestion_output.splitlines() if line.startswith(prefix)]
+    return problems[0].removeprefix(prefix) if problems else first_line(ingestion_output)
 
 
 def _create_empty_database(database_url: str) -> None:
@@ -322,7 +345,7 @@ def _run_experiment(
             )
         except answering.MODEL_FAILURES as error:
             # Returned, not raised: the SDK leaves a raising task out of the experiment.
-            failure = f"model error: {answering.describe_model_failure(error)}"
+            failure = f"{_failure_kind(error)}: {answering.describe_model_failure(error)}"
             result = Result(question, "", [], failure)
         else:
             result = Result(question, run.output.text, run.output.facts)
@@ -405,6 +428,12 @@ def _run_experiment(
         for question in dataset
     ]
     return ordered, experiment.experiment_url
+
+
+def _failure_kind(error: answering.ModelFailure) -> str:
+    """'agent error' when the model answered but never passed the agent's checks, which only
+    a change to the agent or its instructions fixes; 'model error' when running again may."""
+    return "agent error" if isinstance(error, UnexpectedModelBehavior) else "model error"
 
 
 def save_answers(results: list[Result], path: Path) -> None:

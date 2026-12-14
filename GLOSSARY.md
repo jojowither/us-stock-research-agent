@@ -45,3 +45,21 @@ _Avoid_: Profit, earnings, bottom line
 **Ingestion**:
 Copying Financial Facts for chosen Companies from the SEC into the project's own store, ahead of any question.
 _Avoid_: Sync, import, load, crawl
+
+## Evaluation
+
+**Golden Dataset**:
+The questions the agent is evaluated on, each with the Financial Facts a correct answer must carry (none, for a question the store cannot answer). Kept in git with the SEC data snapshot its expected values come from.
+_Avoid_: Test set, benchmark, eval data
+
+**Judge**:
+An LLM that checks an answer against the answer rules (language, Fiscal Year and Period End, readable currency, saying plainly when data is unavailable). Its Verdict is recorded but never decides whether an evaluation passes; only the Financial Facts do.
+_Avoid_: Grader, scorer, evaluator
+
+**Verdict**:
+The Judge's pass or fail on one answer, with its reason.
+_Avoid_: Grade, judgement (a Langfuse score is how a Verdict is recorded, not the Verdict itself)
+
+**Calibration Set**:
+Answers the developer labelled pass or fail by hand, some of them deliberately broken, used to measure how often the Judge agrees with those labels before its Verdicts are trusted.
+_Avoid_: Labelled set, judge test set, gold labels

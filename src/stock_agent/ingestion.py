@@ -52,7 +52,7 @@ def main(
     settings: IngestSettings | None = None,
 ) -> int:
     """Ingest the given Companies. `settings` replaces the environment's, for `stock-eval`,
-    which loads its snapshot into its own database through `transport`."""
+    which ingests its snapshot into its own database through `transport`."""
     parser = argparse.ArgumentParser(
         prog="stock-ingest", description="Copy Financial Facts from the SEC into Postgres."
     )

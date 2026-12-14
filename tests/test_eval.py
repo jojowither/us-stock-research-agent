@@ -1,6 +1,8 @@
 import hashlib
 import json
 import shutil
+import subprocess
+import sys
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,8 +26,8 @@ from stock_agent import db
 from stock_agent.agent import agent
 from stock_agent.evaluation import (
     eval_database_url,
+    ingest_snapshot,
     load_dataset,
-    load_snapshot,
     main,
 )
 from stock_agent.experiment import DATASET_NAME
@@ -186,7 +188,7 @@ def test_the_agent_answers_with_the_repositorys_instructions_and_writes_no_promp
     assert not [r for r in langfuse.server.requests if "prompts" in r.url.path]
 
 
-def test_loading_the_snapshot_sends_no_request_to_the_sec(
+def test_ingesting_the_snapshot_sends_no_request_to_the_sec(
     monkeypatch, model_key, capfd, evals_dir, langfuse, test_database
 ):
     requested: list[str] = []
@@ -346,12 +348,13 @@ def test_an_unreachable_database_fails_before_any_model_request(
     assert "Traceback" not in err
 
 
-REPOSITORY_EVALS = Path(__file__).parents[1] / "evals"
+REPOSITORY_ROOT = Path(__file__).parents[1]
+REPOSITORY_EVALS = REPOSITORY_ROOT / "evals"
 
 
 def test_every_expected_fact_in_the_golden_dataset_is_what_the_snapshot_ingests(test_database):
     database_url = eval_database_url(test_database)
-    assert load_snapshot(database_url, REPOSITORY_EVALS / "snapshot") is None
+    assert ingest_snapshot(database_url, REPOSITORY_EVALS / "snapshot") is None
     dataset = load_dataset(REPOSITORY_EVALS / "dataset.yaml")
 
     with db.connect(database_url) as conn:
@@ -458,6 +461,37 @@ def test_a_model_error_fails_the_question_as_a_model_error_without_a_retry(
     score = next(s for s in langfuse.server.scores if s["name"] == "facts_correct")
     assert score["value"] == 0
     assert score["comment"].startswith("model error:")
+
+
+def llm_answering_with_unchecked_facts() -> FunctionModel:
+    """Stand-in LLM: answer with a Financial Fact it never looked up, every time it is asked,
+    so the output validator's retries run out."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        fact = {
+            **APPLE_FY2025_REVENUE,
+            "period_end": "2025-09-27",
+            "value": 1,
+            "unit": "USD",
+            "filing": {"form": "10-K", "filed_on": "2025-10-31"},
+        }
+        final = {"text": "Apple's FY2025 revenue.", "facts": [fact]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    return FunctionModel(respond)
+
+
+def test_an_answer_that_never_passes_the_output_validator_is_an_agent_error(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    with agent.override(model=llm_answering_with_unchecked_facts()):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    # The agent or its instructions need fixing; running again would not help.
+    assert "  agent error: the model did not produce a valid answer" in out
+    assert "model error" not in out
 
 
 def test_a_judge_fail_is_reported_but_does_not_change_the_exit_code(
@@ -598,3 +632,129 @@ def test_save_answers_writes_each_answer_unlabelled_for_the_calibration_set(
         "2025-09-27",
         416161000000,
     )
+
+
+def test_save_answers_into_a_missing_folder_fails_before_any_model_request(
+    model_key, capfd, evals_dir, langfuse, tmp_path
+):
+    saved = tmp_path / "no-such-folder" / "answers.yaml"
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = run_eval(evals_dir, langfuse, "--save-answers", str(saved))
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    assert f"--save-answers: the folder {saved.parent} does not exist" in err
+    assert "Traceback" not in err
+
+
+def test_save_answers_that_cannot_be_written_says_so_in_one_line_after_the_report(
+    model_key, capfd, evals_dir, langfuse, test_database, tmp_path
+):
+    # A folder stands where the file should go, so only the write itself fails.
+    saved = tmp_path / "answers.yaml"
+    saved.mkdir()
+
+    with agent.override(model=llm_answering(APPLE_FY2025_REVENUE)):
+        exit_code = run_eval(evals_dir, langfuse, "--save-answers", str(saved))
+
+    out, err = capfd.readouterr()
+    assert exit_code == 2
+    assert "PASS aapl-fy2025-revenue" in out
+    # The data server logs its start to stderr too; stock-eval's own message is one line.
+    [line] = [line for line in err.splitlines() if line.startswith("stock-eval:")]
+    assert line.startswith(f"stock-eval: cannot write the answers to {saved} (")
+
+
+def test_a_snapshot_whose_ingestion_fails_is_reported_in_one_line(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "snapshot" / "CIK0000320193.json").write_text("not json")
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    [line] = [line for line in err.splitlines() if line.startswith("stock-eval:")]
+    assert line.startswith("stock-eval: ingesting the SEC data snapshot failed (AAPL")
+    assert len(err.strip().splitlines()) == 1
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize(
+    ("dataset", "problem"),
+    [
+        (None, "cannot read the golden dataset"),
+        ("- id: [unclosed", "is not valid YAML"),
+        ("- id: no-question\n", "is malformed"),
+    ],
+    ids=["missing", "invalid-yaml", "malformed"],
+)
+def test_a_golden_dataset_that_cannot_be_used_fails_before_any_model_request(
+    dataset, problem, model_key, capfd, evals_dir, langfuse
+):
+    path = evals_dir / "dataset.yaml"
+    if dataset is None:
+        path.unlink()
+    else:
+        path.write_text(dataset)
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    [line] = [line for line in err.splitlines() if line.startswith("stock-eval:")]
+    assert problem in line
+    assert str(path) in line
+    assert "Traceback" not in err
+
+
+def test_a_snapshot_with_no_company_fails_before_any_model_request(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "snapshot" / "CIK0000320193.json").unlink()
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    assert f"stock-eval: the SEC data snapshot {evals_dir / 'snapshot'} holds no Company" in err
+
+
+def test_a_langfuse_that_cannot_be_reached_fails_before_any_model_request(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"message": "Langfuse is down"})
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = main(
+            [],
+            evals_dir=evals_dir,
+            langfuse_transport=httpx.MockTransport(unavailable),
+            span_exporter=langfuse.spans,
+        )
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    assert "stock-eval: cannot sync the golden dataset to Langfuse (" in err
+    assert "Traceback" not in err
+
+
+def test_the_eval_workflow_runs_when_any_module_stock_eval_imports_changes():
+    workflow = yaml.safe_load((REPOSITORY_ROOT / ".github/workflows/eval.yml").read_text())
+    # PyYAML reads the key `on` as True.
+    paths = set(workflow[True]["pull_request"]["paths"])
+    script = "import sys, stock_agent.evaluation; print(*sorted(sys.modules))"
+    imported = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    ).stdout.split()
+    modules = [name for name in imported if name.split(".")[0] == "stock_agent"]
+    files = {
+        "src/" + name.replace(".", "/") + ("/__init__.py" if name == "stock_agent" else ".py")
+        for name in modules
+    }
+    assert files - paths == set()

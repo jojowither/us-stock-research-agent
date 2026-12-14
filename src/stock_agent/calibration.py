@@ -49,15 +49,26 @@ CALIBRATION_SET = TypeAdapter(list[CalibrationAnswer])
 
 @dataclass(frozen=True)
 class Judged:
-    """The judge's verdict on one calibration answer, or why it gave none."""
+    """The judge's verdict on one calibration answer."""
 
     entry: CalibrationAnswer
-    verdict: Verdict | None
-    error: str | None = None
+    verdict: Verdict
+
+    @property
+    def given(self) -> Label:
+        return Label.PASS if self.verdict.passed else Label.FAIL
 
     @property
     def agrees(self) -> bool:
-        return self.verdict is not None and self.verdict.passed == (self.entry.label == Label.PASS)
+        return self.given == self.entry.label
+
+
+@dataclass(frozen=True)
+class NotJudged:
+    """Why the judge gave no verdict on one calibration answer, e.g. its model's error."""
+
+    entry: CalibrationAnswer
+    error: str
 
 
 def main(
@@ -140,8 +151,8 @@ _BlockDumper.add_representer(str, _represent_str)
 
 async def _judge_all(
     entries: Sequence[CalibrationAnswer], instructions: str, model: Model
-) -> list[Judged]:
-    judged = []
+) -> list[Judged | NotJudged]:
+    judged: list[Judged | NotJudged] = []
     # One at a time, as stock-eval asks its questions: the quota is shared.
     for entry in entries:
         try:
@@ -151,26 +162,25 @@ async def _judge_all(
         except answering.MODEL_FAILURES as error:
             # Not retried: a model error is a result to report.
             judged.append(
-                Judged(entry, None, f"judge error: {answering.describe_model_failure(error)}")
+                NotJudged(entry, f"judge error: {answering.describe_model_failure(error)}")
             )
         else:
             judged.append(Judged(entry, verdict))
     return judged
 
 
-def report(judged: list[Judged]) -> str:
+def report(judged: list[Judged | NotJudged]) -> str:
     lines = []
     for item in judged:
-        if item.verdict is None:
-            lines.append(f"NOT JUDGED {item.entry.id}: {item.error}")
+        entry = item.entry
+        if isinstance(item, NotJudged):
+            lines.append(f"NOT JUDGED {entry.id}: {item.error}")
         elif not item.agrees:
-            label = item.entry.label
-            given = "pass" if item.verdict.passed else "fail"
-            lines.append(f"DISAGREE {item.entry.id}: labelled {label}, judge said {given}")
+            lines.append(f"DISAGREE {entry.id}: labelled {entry.label}, judge said {item.given}")
             lines.append(f"  judge's reason: {item.verdict.reason}")
-            if item.entry.note:
-                lines.append(f"  note: {item.entry.note}")
-    verdicts = [item for item in judged if item.verdict is not None]
+            if entry.note:
+                lines.append(f"  note: {entry.note}")
+    verdicts = [item for item in judged if isinstance(item, Judged)]
     agreed = sum(item.agrees for item in verdicts)
     line = f"Agreement: {agreed}/{len(verdicts)}"
     if verdicts:

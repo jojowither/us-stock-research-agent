@@ -85,11 +85,12 @@ def test_prints_the_agreement_rate_and_each_disagreement_with_the_judges_reason(
     assert out.rstrip().splitlines()[-1] == "Agreement: 1/2 (50%)"
 
 
+def must_not_be_called(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    raise AssertionError("the judge was asked despite a setup problem")
+
+
 def test_an_unlabelled_answer_stops_the_run_before_any_model_request(files, capfd):
     write_calibration_set([GOOD, answer("aapl-unread", "Apple's revenue...", None)], files[0])
-
-    def must_not_be_called(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        raise AssertionError("the judge was asked before every answer was labelled")
 
     with judge.override(model=FunctionModel(must_not_be_called)):
         exit_code = calibrate(files)
@@ -112,3 +113,54 @@ def test_a_judge_model_error_is_reported_and_left_out_of_the_agreement_rate(file
     assert exit_code == 0
     assert "NOT JUDGED aapl-good: judge error: the model request failed (HTTP 503" in out
     assert out.rstrip().splitlines()[-1] == "Agreement: 0/0, 1 not judged"
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        (None, "cannot read the calibration set"),
+        ("- id: [unclosed", "is not valid YAML"),
+        ("- id: no-answer\n", "is malformed"),
+    ],
+    ids=["missing", "invalid-yaml", "malformed"],
+)
+def test_a_calibration_set_that_cannot_be_used_fails_before_any_model_request(
+    content, problem, files, capfd
+):
+    if content is not None:
+        files[0].write_text(content)
+
+    with judge.override(model=FunctionModel(must_not_be_called)):
+        exit_code = calibrate(files)
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    [line] = err.strip().splitlines()
+    assert line.startswith("stock-judge-calibrate: ")
+    assert problem in line
+    assert str(files[0]) in line
+
+
+def test_a_missing_judge_instructions_file_fails_before_any_model_request(files, capfd):
+    write_calibration_set([GOOD], files[0])
+    files[1].unlink()
+
+    with judge.override(model=FunctionModel(must_not_be_called)):
+        exit_code = calibrate(files)
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    assert f"stock-judge-calibrate: cannot read the judge's instructions {files[1]}" in err
+
+
+def test_missing_model_credentials_fail_before_any_model_request(files, capfd, monkeypatch):
+    write_calibration_set([GOOD], files[0])
+    monkeypatch.delenv("GOOGLE_API_KEY")
+
+    with judge.override(model=FunctionModel(must_not_be_called)):
+        exit_code = calibrate(files)
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    assert "stock-judge-calibrate: GOOGLE_API_KEY is not set" in err
+    assert "Traceback" not in err
