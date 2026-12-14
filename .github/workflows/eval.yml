@@ -1,0 +1,94 @@
+name: Eval
+
+# A workflow of its own because path filters apply to a whole workflow, not to one job.
+# Runs the golden dataset against the real model, which costs money: only on pull requests
+# that change what the answers depend on, or by hand. Never on main (ADR 0005).
+on:
+  pull_request:
+    paths:
+      - src/stock_agent/instructions.txt
+      - src/stock_agent/agent.py
+      - src/stock_agent/answering.py
+      - src/stock_agent/mcp_server.py
+      - src/stock_agent/db.py
+      - src/stock_agent/schema.sql
+      - src/stock_agent/facts.py
+      - src/stock_agent/prompt.py
+      - src/stock_agent/ingestion.py
+      - src/stock_agent/settings.py
+      - src/stock_agent/evaluation.py
+      - src/stock_agent/experiment.py
+      - src/stock_agent/judge.py
+      - evals/**
+      - uv.lock
+      - .github/workflows/eval.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request makes the running evaluation moot: stop paying for it.
+concurrency:
+  group: eval-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    # Holds the only copies of the service account key and the eval Langfuse key; no other
+    # job names this environment, so no other job can read them.
+    environment: eval
+    # Eight questions take a few minutes; a hung model call must not bill for hours.
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: stock
+          POSTGRES_PASSWORD: stock
+          POSTGRES_DB: stock
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U stock -d stock"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # The SDK reads the key from a file; keep it in the runner's temp directory, outside the
+      # checkout, readable by this user only.
+      - name: Write the service account key
+        env:
+          GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$GOOGLE_SERVICE_ACCOUNT_KEY" > "$RUNNER_TEMP/service-account.json"
+
+      - name: Run the golden dataset
+        run: uv run stock-eval
+        env:
+          DATABASE_URL: postgresql://stock:stock@localhost:5432/stock
+          # In the workflow, not a variable: a model change is reviewed like any other.
+          STOCK_AGENT_MODEL: google-cloud:gemini-3.6-flash
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/service-account.json
+          # Not LANGFUSE_*: the repository secrets of that name are push-prompt's full-access
+          # key, and a missing environment secret must fail, not fall back to them.
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.EVAL_LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.EVAL_LANGFUSE_SECRET_KEY }}
+          # The pull request's head, not the merge commit GitHub builds: the commit a
+          # developer can check out.
+          STOCK_AGENT_GIT_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYDANTIC_AI_NO_BANNER: "1"
+
+      - name: Remove the service account key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/service-account.json"
