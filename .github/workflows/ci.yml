@@ -67,7 +67,8 @@ jobs:
           GITLEAKS_ENABLE_COMMENTS: false
 
   # ADR 0004: main is the live prompt, so every merge pushes the reviewed instructions
-  # to Langfuse. Only this job holds Langfuse keys; pull request checks never need them.
+  # to Langfuse. Only this job holds the full-access Langfuse key; the evaluation in
+  # eval.yml has its own, narrower one.
   # It waits for the secret scan too, so a commit that leaks a key publishes nothing.
   push-prompt:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

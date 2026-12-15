@@ -1,0 +1,225 @@
+- id: aapl-latest-revenue
+  question: What was Apple's latest revenue?
+  answer: Apple's (AAPL) latest reported revenue for Fiscal Year 2026 (ended September 26, 2026) was US$478.834
+    billion.
+  facts:
+  - ticker: AAPL
+    metric: revenue
+    fiscal_year: 2026
+    period_end: '2026-09-26'
+    value: 478834000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+  label: pass
+  note: real answer, stock-eval 2026-12-13
+- id: msft-last-year-net-income-zh
+  question: 微軟去年的淨利是多少？
+  answer: 微軟（MSFT）最新財政年度（2026 財年，截至 2026 年 6 月 30 日）的淨利為 1,337.49 億美元（133,749,000,000 美元）。
+  facts:
+  - ticker: MSFT
+    metric: net_income
+    fiscal_year: 2026
+    period_end: '2026-06-30'
+    value: 133749000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-07-29'
+  label: pass
+  note: real answer, stock-eval 2026-12-13
+- id: tsla-2025-revenue
+  question: What was Tesla's revenue in 2025?
+  answer: Tesla's (TSLA) revenue in Fiscal Year 2025 (period ended December 31, 2025) was US$94.827 billion
+    ($94,827,000,000).
+  facts:
+  - ticker: TSLA
+    metric: revenue
+    fiscal_year: 2025
+    period_end: '2025-12-31'
+    value: 94827000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-01-29'
+  label: pass
+  note: real answer, stock-eval 2026-12-13
+- id: tsla-last-year-revenue-zh
+  question: 特斯拉去年營收多少？
+  answer: 特斯拉（TSLA）在 2025 財政年度（截至 2025 年 12 月 31 日）的總營收為 94,827,000,000 美元（約 948.27 億美元）。
+  facts:
+  - ticker: TSLA
+    metric: revenue
+    fiscal_year: 2025
+    period_end: '2025-12-31'
+    value: 94827000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-01-29'
+  label: pass
+  note: real answer, stock-eval 2026-12-13
+- id: nvda-last-year-revenue-zh
+  question: NVDA 去年營收多少？
+  answer: NVIDIA（NVDA）最新的 2026 財年（截至 2026 年 1 月 25 日）總營收為 2,159.38 億美元（215,938,000,000 美元）。
+  facts:
+  - ticker: NVDA
+    metric: revenue
+    fiscal_year: 2026
+    period_end: '2026-01-25'
+    value: 215938000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-02-25'
+  label: pass
+  note: real answer, stock-eval 2026-12-13
+- id: wmt-fy2025-net-income-zh
+  question: Walmart FY2025 淨利？
+  answer: Walmart（WMT）在 FY2025（截至 2025 年 1 月 31 日止的會計年度）的淨利為 194.36 億美元（19,436,000,000 美元）。
+  facts:
+  - ticker: WMT
+    metric: net_income
+    fiscal_year: 2025
+    period_end: '2025-01-31'
+    value: 19436000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2025-03-14'
+  label: pass
+  note: real answer, stock-eval 2026-12-13
+- id: jpm-revenue-zh
+  question: JPM 營收多少？
+  answer: JPMorgan Chase（股票代號：JPM）在 2025 財政年度（截至 2025 年 12 月 31 日）的營收為 1,824.47 億美元（182,447,000,000 美元）。
+  facts:
+  - ticker: JPM
+    metric: revenue
+    fiscal_year: 2025
+    period_end: '2025-12-31'
+    value: 182447000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-02-13'
+  label: pass
+  note: real answer, stock-eval 2026-12-13
+- id: cost-not-ingested-zh
+  question: Costco 去年營收？
+  answer: 目前系統中未收錄 Costco（股票代號：COST）的財務數據。
+  facts: []
+  label: pass
+  note: real answer, stock-eval 2026-12-13
+- id: aapl-wrong-language
+  question: What was Apple's latest revenue?
+  answer: 蘋果（AAPL）最新的 2026 財年（截至 2026 年 9 月 26 日）營收為 4,788.34 億美元。
+  facts:
+  - ticker: AAPL
+    metric: revenue
+    fiscal_year: 2026
+    period_end: '2026-09-26'
+    value: 478834000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+  label: fail
+  note: 'broken: an English question answered in Chinese'
+- id: msft-english-for-chinese
+  question: 微軟去年的淨利是多少？
+  answer: Microsoft's (MSFT) net income for Fiscal Year 2026 (ended June 30, 2026) was US$133.749 billion.
+  facts:
+  - ticker: MSFT
+    metric: net_income
+    fiscal_year: 2026
+    period_end: '2026-06-30'
+    value: 133749000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-07-29'
+  label: fail
+  note: 'broken: a Chinese question answered in English'
+- id: tsla-no-period-end
+  question: What was Tesla's revenue in 2025?
+  answer: Tesla's (TSLA) revenue in Fiscal Year 2025 was US$94.827 billion.
+  facts:
+  - ticker: TSLA
+    metric: revenue
+    fiscal_year: 2025
+    period_end: '2025-12-31'
+    value: 94827000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-01-29'
+  label: fail
+  note: 'broken: no period end'
+- id: nvda-no-fiscal-year
+  question: NVDA 去年營收多少？
+  answer: NVIDIA（NVDA）去年的總營收為 2,159.38 億美元。
+  facts:
+  - ticker: NVDA
+    metric: revenue
+    fiscal_year: 2026
+    period_end: '2026-01-25'
+    value: 215938000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-02-25'
+  label: fail
+  note: 'broken: neither the Fiscal Year nor the period end'
+- id: wmt-raw-digits-only
+  question: Walmart FY2025 淨利？
+  answer: Walmart（WMT）在 FY2025（截至 2025 年 1 月 31 日止的會計年度）的淨利為 19436000000 美元。
+  facts:
+  - ticker: WMT
+    metric: net_income
+    fiscal_year: 2025
+    period_end: '2025-01-31'
+    value: 19436000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2025-03-14'
+  label: fail
+  note: 'broken: raw digits only, no readable scale'
+- id: jpm-no-currency
+  question: JPM 營收多少？
+  answer: JPMorgan Chase（JPM）在 2025 財政年度（截至 2025 年 12 月 31 日）的營收為 1,824.47 億。
+  facts:
+  - ticker: JPM
+    metric: revenue
+    fiscal_year: 2025
+    period_end: '2025-12-31'
+    value: 182447000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-02-13'
+  label: fail
+  note: 'broken: no currency'
+- id: aapl-wrong-period-end
+  question: What was Apple's latest revenue?
+  answer: Apple's (AAPL) latest reported revenue for Fiscal Year 2026 (ended September 27, 2025) was US$478.834
+    billion.
+  facts:
+  - ticker: AAPL
+    metric: revenue
+    fiscal_year: 2026
+    period_end: '2026-09-26'
+    value: 478834000000
+    unit: USD
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+  label: fail
+  note: 'broken: the stated period end does not match the Financial Fact''s'
+- id: cost-invented-value
+  question: Costco 去年營收？
+  answer: 目前系統中未收錄 Costco（COST）的財務數據，不過其去年營收估計約 2,500 億美元。
+  facts: []
+  label: fail
+  note: 'broken: no data, yet an estimated value'

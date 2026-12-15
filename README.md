@@ -66,6 +66,18 @@ uv run stock-agent "NVDA 去年營收多少？"
 
 The answer comes back in the question's language. If the data isn't available, the agent says what is missing. If Postgres is stopped or holds no Companies, `stock-agent` says so before asking the model. With Langfuse configured, the run's trace appears in the project's Tracing page within about 30 seconds; if Langfuse is unreachable, the answer is printed anyway with a one-line warning.
 
+## Evaluate
+
+```bash
+uv run stock-eval
+```
+
+`stock-eval` asks every question of the golden dataset, `evals/dataset.yaml`, with the instructions in this checkout, and checks each answer's Financial Facts against the expected ones. It ingests the SEC data snapshot in `evals/snapshot/` into a database of its own (`stock_eval` next to `stock`), so it never touches the data you ingested and never calls the SEC. An LLM judge also checks each answer against the answer rules in `evals/judge.txt` (language, Fiscal Year and period end, readable currency, plain "unavailable"); its verdicts are reported but never change the result. The exit code is 0 when every question's Financial Facts are right, 1 when any is wrong, and 2 when the evaluation could not run.
+
+It needs the model settings and both Langfuse keys: each run is recorded as a Langfuse experiment on the `stock-agent-golden` dataset, and the report's last line links to it. It calls the real model, about 2 to 4 requests per question plus one for the judge: read [the real-model checks](docs/agents/real-model-checks.md) first.
+
+After changing `evals/judge.txt`, run `uv run stock-judge-calibrate`: it runs the judge over `evals/calibration.yaml`, answers labelled pass or fail by hand, and prints the agreement rate and every disagreement.
+
 ## Develop
 
 ```bash
@@ -77,3 +89,5 @@ uv run pyright
 ```
 
 Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history. On `main` it also runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
+
+A pull request that changes the instructions, the agent, the data server, the facts model, prompt handling, the evaluation, `evals/` or `uv.lock` also runs `stock-eval` against the real model (`.github/workflows/eval.yml`); it can be started by hand from the Actions tab, and never runs on `main`. That job runs in the GitHub Environment `eval`, which holds its secrets: `GOOGLE_SERVICE_ACCOUNT_KEY` (the service account's JSON key), and `EVAL_LANGFUSE_PUBLIC_KEY` and `EVAL_LANGFUSE_SECRET_KEY` (a Langfuse key with the Developer permission preset).

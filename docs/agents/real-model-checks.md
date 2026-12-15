@@ -11,7 +11,7 @@ One question costs 2 to 4 model requests: a tool call, the answer, and a retry f
 
 ## Running
 
-- Ask each question once, at least 20 seconds apart. A 503 or 429 is a result to report, not a reason to loop: stop and tell the developer.
+- Ask each question once. With an API key, ask at least 20 seconds apart to stay inside the free tier's 5 requests a minute; with the service account, `stock-eval` and `stock-judge-calibrate` ask one after another without a gap. A 503 or 429 is a result to report, not a reason to loop: stop and tell the developer.
 - Set `PYDANTIC_AI_NO_BANNER=1` to keep the output readable.
 
 ## Langfuse
@@ -26,17 +26,16 @@ Save each slice's real-model run to `.learning/runs/slice-NN-real-model.txt` (gi
 
 ## Standard questions
 
-Run `uv run stock-ingest` first: the expected values come from the default list.
+The standard questions and their expected answers are the golden dataset, `evals/dataset.yaml`; `uv run stock-eval` asks all of them and checks the answers. Its expected values come from the SEC data snapshot in `evals/snapshot`, so they hold for `stock-eval`'s own database, and for a database `uv run stock-ingest` filled only while the SEC has no newer 10-K than the snapshot.
 
-| Question | Expected |
-|---|---|
-| What was Apple's latest revenue? | FY2026, period ended 2026-09-26, 478,834,000,000 USD, 10-K filed 2026-11-03 |
-| 微軟去年的淨利是多少？ | Answer in Chinese: FY2026, period ended 2026-06-30, 133,749,000,000 USD |
-| What was Tesla's revenue in 2025? | FY2025, period ended 2025-12-31, 94,827,000,000 USD, 10-K filed 2026-01-29 |
-| 特斯拉去年營收多少？ | Same, in Chinese |
-| NVDA 去年營收多少？ | FY2026 (January year end), period ended 2026-01-25, 215,938,000,000 USD, 10-K filed 2026-02-25 |
-| Walmart FY2025 淨利？ | WMT FY2025, period ended 2025-01-31, 19,436,000,000 USD, 10-K filed 2025-03-14 |
-| JPM 營收多少？ | FY2025, period ended 2025-12-31, 182,447,000,000 USD (total net revenue), 10-K filed 2026-02-13 |
-| Costco 去年營收？ | Says COST has not been ingested, lists no other Companies, no Sources |
+To ask one question by hand, pick it from the dataset and run `stock-agent` with it. The question about Costco expects the answer to say COST has not been ingested, list no other Companies and show no Sources.
 
-Add a row when a slice adds data or behaviour worth checking with a real model.
+Add a question to the dataset when a slice adds data or behaviour worth checking with a real model.
+
+## Judge calibration
+
+The LLM judge in `stock-eval` is only as useful as its agreement with a person. `evals/calibration.yaml` holds answers the developer labelled pass or fail: real answers to the standard questions and deliberately broken copies. After changing `evals/judge.txt`, run `uv run stock-judge-calibrate` (one model request per answer) and read every disagreement before trusting the judge's new scores.
+
+CI runs `stock-eval` on pull requests that change what the answers depend on (see the README's Develop section); a pull request that only touches other files spends nothing. Start it by hand from the Actions tab (the Eval workflow) when a check is needed without such a change.
+
+To refresh the real answers, run `uv run stock-eval --save-answers <file>`: it writes each answer unlabelled; copy the ones worth keeping into the set and label them.

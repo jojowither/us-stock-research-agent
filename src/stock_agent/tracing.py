@@ -32,7 +32,7 @@ class Tracing:
     def __init__(self, settings: LangfuseSettings, span_exporter: SpanExporter | None = None):
         silence_sdk_logs()
         # None sends spans to Langfuse; tests pass an in-memory exporter instead.
-        self._exporter = _OutcomeRecordingExporter(span_exporter or _langfuse_exporter(settings))
+        self._exporter = _OutcomeRecordingExporter(span_exporter or langfuse_exporter(settings))
         self._provider = TracerProvider()
         self._langfuse = Langfuse(
             public_key=settings.public_key,
@@ -114,7 +114,9 @@ class _OutcomeRecordingExporter(SpanExporter):
         return self._exporter.force_flush(timeout_millis)
 
 
-def _langfuse_exporter(settings: LangfuseSettings) -> OTLPSpanExporter:
+def langfuse_exporter(
+    settings: LangfuseSettings, timeout: float = LANGFUSE_TIMEOUT
+) -> OTLPSpanExporter:
     """Langfuse's OpenTelemetry endpoint, as its docs describe it for any OTel client.
     Built here rather than by the SDK so its export results can be observed."""
     credentials = f"{settings.public_key}:{settings.secret_key.get_secret_value()}"
@@ -124,6 +126,6 @@ def _langfuse_exporter(settings: LangfuseSettings) -> OTLPSpanExporter:
             "Authorization": "Basic " + base64.b64encode(credentials.encode()).decode(),
             "x-langfuse-ingestion-version": "4",
         },
-        timeout=LANGFUSE_TIMEOUT,
+        timeout=timeout,
         compression=Compression.Gzip,
     )
