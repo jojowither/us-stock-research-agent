@@ -30,3 +30,7 @@ Judgement calls a reviewer checks against the diff. Anything a tool can enforce 
 
 - Every acceptance criterion a test can observe has one. A criterion with no test is a finding, even when the code looks right; the PR's Evidence names each criterion's test.
 - Test a timeout or deadline with the real client against a local server that never answers (`silent_server` in `tests/conftest.py`), and check that the test fails when the limit is raised. A fake that returns or blocks on its own skips the very timeout under test.
+
+## Spec
+
+- Each way the diff departs from its spec issue, including behaviour the spec did not ask for, has a dated line under the issue's Revisions heading. A departure without one is a finding.
