@@ -223,3 +223,875 @@
   facts: []
   label: fail
   note: 'broken: no data, yet an estimated value'
+- id: aapl-risk-factors
+  question: What are the main risks Apple lists in its latest 10-K?
+  answer: |-
+    In Apple Inc.'s (AAPL) latest Form 10-K (filed November 3, 2026), Item 1A outlines the principal risk factors facing the company, organized under several main categories:
+
+    ### 1. Macroeconomic and Industry Risks
+    * **Global Economic Conditions:** Adverse macroeconomic conditions—such as slow growth or recession, inflation, higher interest rates, currency fluctuations, and changes in fiscal/monetary policies—can depress consumer confidence and spending, adversely affecting demand for Apple's products and services.
+    * **Geopolitical Tensions & International Trade:** International sales constitute a majority of Apple's net sales, and most manufacturing/assembly takes place outside the U.S. (e.g., mainland China, India, Taiwan, Japan, South Korea, Vietnam). Geopolitical conflicts, tariffs, export/import controls, or trade restrictions can increase costs, disrupt supply chains, and limit product availability.
+
+    ### 2. Business & Operational Risks
+    * **Product Transitions & Innovation:** Apple must continually introduce new products, services, and technologies while managing production ramps, inventory, component costs, and consumer adoption.
+    * **Artificial Intelligence Investments & Execution:** Investments in artificial intelligence (AI) infrastructure, personnel, and features involve significant risk. Failure to effectively develop, deploy, or differentiate AI capabilities relative to competitors—or navigate AI privacy, ethical, and regulatory concerns—could harm market share and profit margins.
+    * **Substantial Competition:** The company faces intense competition from low-cost competitors, companies offering integrated hardware/software solutions, and competitors aggressively cutting prices or margins.
+    * **Supply Chain & Manufacturing Single/Limited Sources:** Apple relies on single or limited sources for critical components (e.g., advanced semiconductors, memory, rare earths). Disruption at supplier facilities due to industrial accidents, natural disasters, or public health emergencies could severely impact operations.
+    * **Cybersecurity & Data Privacy:** Apple faces regular malicious attacks and cybersecurity incidents. Unauthorized access to or loss of confidential customer/employee data (including sensitive health or financial data) could harm reputation, trigger legal liability, and disrupt business.
+
+    ### 3. Legal and Regulatory Compliance Risks
+    * **Evolving Legal Frameworks & AI Regulation:** Laws governing online services, data localization (e.g., regulations in China), online safety/minor protection, and rapidly developing AI/super-intelligence rules create compliance challenges, operational costs, and regulatory exposure.
+    * **Legal Proceedings & Class Actions:** Apple is subject to complex legal proceedings and government investigations regarding antitrust, privacy, security, algorithms, user well-being, platform rules, and commercial practices.
+    * **Intellectual Property Rights:** Competitors may infringe on Apple's IP, while third parties frequently assert IP claims against Apple, seeking substantial damages or broad injunctive relief.
+
+    ### 4. Financial Risks
+    * **Margin & Revenue Volatility:** Net sales, gross margins, and operating results face downward pressure and volatility due to factors such as product mix shifts, component cost fluctuations, exchange rate volatility, and competitive pricing pressures.
+  facts: []
+  cited_passages:
+  - id: 0000320193-26-000026-1A-0
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 0
+    text: |-
+      The following summarizes factors that could have a material adverse effect on the Company’s business, reputation, results of operations, financial condition and stock price. The Company may not be able to accurately predict, control or mitigate these risks. Statements in this section are based on the Company’s beliefs and opinions regarding matters that could materially adversely affect the Company in the future and are not representations as to whether such matters have or have not occurred previously. The risks and uncertainties described below are not exhaustive and should not be considered a complete statement of all potential risks or uncertainties that the Company faces or may face in the future.
+
+      This section should be read in conjunction with Part II, Item 7, “Management’s Discussion and Analysis of Financial Condition and Results of Operations” and the consolidated financial statements and accompanying notes in Part II, Item 8, “Financial Statements and Supplementary Data” of this Form 10-K.
+
+      Macroeconomic and Industry Risks
+
+      The Company’s operations and performance depend significantly on global and regional economic conditions.
+
+      The Company has international operations with sales outside the U.S. representing a majority of the Company’s total net sales. In addition, the Company’s global supply chain is large and complex and a majority of the Company’s supplier facilities, including manufacturing and assembly sites, are located outside the U.S.
+
+      Adverse macroeconomic conditions, including slow growth or recession, high unemployment, inflation, tighter credit, higher interest rates, and currency fluctuations, can adversely impact consumer confidence and spending and materially adversely affect demand for the Company’s products and services. In addition, consumer confidence and spending can be materially adversely affected by changes in fiscal and monetary policy, financial market volatility, declines in income or asset values, and other economic factors.
+  - id: 0000320193-26-000026-1A-2
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 2
+    text: The Company has a large, global business with sales outside the U.S. representing a majority
+      of the Company’s total net sales, and the Company believes that it generally benefits from growth
+      in international trade. A significant majority of the Company’s manufacturing is performed in whole
+      or in part by outsourcing partners located primarily in China mainland, India, Japan, South Korea,
+      Taiwan and Vietnam, in addition to sourcing from partners and facilities located in the U.S. Global
+      supply chains can be highly concentrated, and an escalation of geopolitical tensions, conflict or
+      instability, particularly in regions where the Company relies on single or limited sources for critical
+      components, such as advanced semiconductors, memory and storage, or that are significant to global
+      commodity markets such as oil, gas, rare earths, and other raw materials, could result in significant
+      disruptions. Restrictions on international trade, such as tariffs and other controls on imports
+      or exports of goods, technologies, including artificial intelligence and super intelligence technologies,
+      or data, can materially adversely affect the Company’s business and supply chain, particularly if
+      such measures apply to countries and regions where the Company generates significant revenue or
+      has significant supply chain operations. These measures can increase the cost or limit the availability
+      of the Company’s products and the components, rare earths and other raw materials that go into them;
+      require the Company to change suppliers or restructure business relationships and operations; require
+      the Company to refrain from or cease offering, distributing or incorporating affected products,
+      services, third-party applications or technologies, including artificial intelligence technologies;
+      and cause the Company to increase the prices of its products and services. Changing the Company’s
+      business and supply chain in response to new or changed restrictions on international trade can
+      be expensive, time-consuming and disruptive. Trade and international disputes can also adversely
+      impact the overall macroeconomic environment, resulting in reduced consumer spending and negative
+      consumer sentiment for the Company’s products and services. Such restrictions can be announced with
+      little or no advance notice, creating uncertainty, and the Company may not be able to effectively
+      mitigate any or all adverse impacts from such measures.
+  - id: 0000320193-26-000026-1A-4
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 4
+    text: |-
+      The Company’s operations are also subject to the risks of industrial accidents at its suppliers and contract manufacturers. While the Company’s suppliers and contract manufacturers are required to maintain safe working environments and operations, an industrial accident could occur and could result in serious injuries or loss of life, disruption to the Company’s business, and harm to the Company’s reputation. Major public health issues, including pandemics, have adversely affected, and could in the future materially adversely affect, the Company due to their impact on the global economy and demand for consumer products; the imposition of protective public safety measures, such as stringent employee travel restrictions and limitations on freight services and the movement of products between regions; and disruptions in the Company’s operations, supply chain and sales and distribution channels, resulting in interruptions to the supply of current products and offering of existing services, and delays in production ramps of new products and development of new services.
+
+      Following any interruption to its business, the Company can require substantial recovery time, incur significant expenditures to resume operations, and lose significant sales. Because the Company relies on single or limited sources for the supply and manufacture of many critical components, a business interruption affecting such sources would exacerbate any negative consequences to the Company. While the Company maintains insurance coverage for certain types of losses, it may be insufficient to cover all losses that may arise. Any of the foregoing can materially adversely affect the Company’s business, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-6
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 6
+    text: |-
+      The Company currently holds a significant number of patents, trademarks and copyrights and has registered, and applied to register, additional patents, trademarks and copyrights. In contrast, many of the Company’s competitors seek to compete primarily through aggressive pricing and very low cost structures, and by imitating the Company’s products and infringing on its intellectual property. Effective intellectual property protection is not consistently available in every country in which the Company operates. If the Company is unable to continue to develop and sell innovative new products with attractive margins or if competitors infringe on the Company’s intellectual property, the Company’s ability to maintain a competitive advantage could be materially adversely affected.
+
+      The Company’s products, services and technologies face substantial competition from companies that have significant technical, marketing, distribution and other resources, as well as established hardware, software and service offerings. In addition, the Company faces significant competition as competitors imitate the Company’s product features and applications to offer more competitive solutions. The Company also expects competition to intensify as competitors imitate the Company’s approach to providing components seamlessly within their offerings or work collaboratively to offer integrated solutions. Some of the Company’s competitors have broad product lines, low-priced products, large installed bases of active devices, and large customer bases. Competition has been particularly intense as competitors have aggressively cut prices and lowered product margins. Certain competitors have the resources, experience or cost structures to provide products and services at little or no profit or even at a loss. The Company has a minority market share in the global smartphone, personal computer, tablet and wearables markets, and some of the markets in which the Company competes have from time to time experienced little to no growth or contracted overall.
+  - id: 0000320193-26-000026-1A-7
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 7
+    text: |-
+      The Company competes with a number of companies in the development and deployment of artificial intelligence and has made significant investments in building artificial intelligence features and related infrastructure across its products and services. Failure to successfully develop, deploy or differentiate artificial intelligence capabilities, or to do so as quickly or cost-effectively as competitors, could result in loss of market share, erosion of competitive positioning, and inability to attract or retain customers and talent.
+
+      If the Company is unable to compete successfully, its business, reputation, results of operations, financial condition and stock price can be materially adversely affected.
+
+      Business Risks
+
+      To remain competitive and stimulate customer demand, the Company must successfully manage frequent introductions and transitions of products, services and technologies.
+
+      Due to the highly volatile and competitive nature of the markets and industries in which the Company competes, the Company must continually introduce new products, services and technologies, enhance existing products and services, effectively stimulate customer demand for new and upgraded products, services and technologies, navigate global regulatory requirements and barriers to market access, and successfully manage the transition to or adoption of these new and upgraded products, services and technologies. The success of new product, service and technology introductions depends on a number of factors, including the Company’s ability to recruit and retain highly skilled personnel, and the timely and successful development, introduction and market acceptance of new products, services and technologies. Success also relies on the Company’s ability to manage the risks associated with new technologies and production ramp-up issues, the effective integration of third-party services and technologies into the Company’s products and services, the availability, delivery and performance of application software or other third-party support for the Company’s products and services, the ability of the Company to accurately predict demand across markets, the effective management of manufacturing and other purchase commitments and inventory levels in line with anticipated product demand, and the availability of products in appropriate quantities and at expected costs. Additionally, quality issues or other defects or deficiencies can adversely affect the success of new product, service and technology introductions and market acceptance. New products, services and technologies may replace or supersede existing offerings and may produce lower revenue and lower profit margins. Furthermore, the introduction of emerging technologies, such as artificial intelligence agents that require access to personal data, creates privacy and data security concerns that could erode customer trust, diminish the perceived value of the Company’s privacy protections, and undermine its competitive advantage. The Company may not be able to successfully manage future introductions and transitions of products, services and technologies, which can materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-19
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 19
+    text: |-
+      The Company experiences cybersecurity incidents and inadvertent losses and unauthorized access to or releases of confidential information, including personal information.
+
+      The Company’s business requires it to use and store confidential information, including personal and sensitive health and financial information with respect to the Company’s customers and employees. The Company’s business also requires it to share confidential information with suppliers, service providers and other third parties. The Company relies on global suppliers that are also exposed to cybersecurity, ransomware and other malicious attacks that can disrupt business operations. The Company devotes significant resources to systems and data security, including through the use of encryption and other security measures intended to protect its systems and data, and takes steps to secure confidential information provided to or accessible by third parties working on the Company’s behalf. However, these measures cannot provide absolute security and are not always effective, and losses or unauthorized access to or releases of confidential information do occur.
+
+      The Company experiences malicious attacks and other attempts to gain unauthorized access to its systems on a regular basis. These attacks target the confidentiality, integrity or availability of confidential information and may disrupt normal business operations. Attacks can impair the Company’s ability to attract and retain customers, affect its stock price, damage commercial relationships, and expose the Company to litigation or government investigations, potentially resulting in penalties, fines or judgments. Globally, attacks are expected to continue accelerating in frequency, scale and sophistication with increasing use of tools and techniques designed to circumvent controls, avoid detection, and remove or obfuscate forensic evidence, all of which hinders the Company’s ability to identify, investigate and recover from incidents. In addition, attacks against the Company and its customers can escalate during periods of geopolitical tensions or conflict.
+  - id: 0000320193-26-000026-1A-21
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 21
+    text: |-
+      While the Company maintains insurance coverage that is intended to address certain aspects of data security risks, it may be insufficient to cover all losses or all types of claims that may arise. Any of the foregoing can materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+
+      Investment in new business strategies, commercial relationships and acquisitions could disrupt the Company’s ongoing business and present risks not originally contemplated.
+
+      The Company has invested, and in the future may invest, in new business strategies, commercial relationships and acquisitions. Such endeavors may involve significant risks and uncertainties, including diversion of management’s efforts from current operations, greater-than-expected liabilities and expenses, economic, political, legal and regulatory challenges associated with operating in new businesses, regions or countries, inadequate return on capital, potential impairment of tangible and intangible assets, and significant write-offs. Some transactions, including investments and acquisitions, are exposed to additional risks, including failing to obtain required regulatory approvals on a timely basis or at all, a counterparty’s failure to perform or deliver as anticipated, or the imposition of onerous conditions that could delay or prevent the Company from completing a transaction or otherwise limit the Company’s ability to fully realize the anticipated benefits. New business strategies and ventures are inherently risky, may not be successful, and may not generate a profit. For example, the Company has made significant investments in artificial intelligence technologies, infrastructure and personnel, including commitments to secure data center capacity, components, equipment and energy resources. There are significant risks involved in developing and deploying artificial intelligence and the usage of artificial intelligence may not enhance the Company’s products or services or be beneficial or profitable for its business. Any of the foregoing could materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-23
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 23
+    text: |-
+      The divergent and rapidly evolving nature of legal and regulatory frameworks around artificial intelligence and super intelligence and increased scrutiny from lawmakers and regulators create significant uncertainty. The Company may not always be able to anticipate how courts and regulators will apply existing laws and regulations to artificial intelligence, predict how new legal and regulatory frameworks will develop to address artificial intelligence, or otherwise respond to these frameworks as they are still rapidly evolving. The Company may also have to incur significant expenditures to adapt to new legal frameworks and adjust its offerings in certain jurisdictions if the legal frameworks on artificial intelligence are not consistent across jurisdictions. The Company also cannot predict how various laws and regulations related to online services, intermediary liability, and other issues will apply to content generated by artificial intelligence. In addition, the Company is subject to the risks posed by ethical concerns and negative consumer perceptions related to automation, artificial intelligence and super intelligence, including perceived threats to safety or other societal harms or complications.
+
+      Any of the foregoing may subject the Company to litigation and could materially adversely affect its business, reputation, results of operations, financial condition and stock price.
+
+      Legal and Regulatory Compliance Risks
+
+      The Company is subject to the risks of adverse impacts from legal proceedings and government investigations.
+
+      The Company is subject to various claims, legal proceedings and government investigations that have arisen in the ordinary course of business and have not yet been fully resolved, and new matters may arise in the future. In addition, the Company enters into agreements that include indemnification provisions that can subject the Company to costs and damages in the event of a claim against an indemnified third party. The number of claims, legal proceedings and government investigations involving the Company, and their alleged magnitude, has generally increased over time and may continue to increase.
+  - id: 0000320193-26-000026-1A-24
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 24
+    text: |-
+      The Company has faced and continues to face a significant number of intellectual property claims, including patent claims relating to its standards-enabled products, and new claims may arise in the future, including as a result of new legal or regulatory frameworks. Additionally, technology, data and other intellectual property asset–holding companies frequently assert their intellectual property rights and seek royalties and often initiate litigation based on allegations of infringement or other violations of intellectual property rights, and other third parties may leverage such allegations to initiate additional litigation against the Company. The Company is vigorously defending against infringement actions and related lawsuits in courts in several U.S. jurisdictions, as well as internationally in various countries. Some of the plaintiffs in these actions frequently seek broad injunctive relief, substantial damages and other remedies. These risks, and the risks of novel claims being attempted, may be exacerbated as new and emerging technologies, including machine learning and artificial intelligence, are further integrated into the Company’s products and services. For example, artificial intelligence models and tools that incorporate or are trained on publicly available information may carry additional licensing obligations or expose the Company to the risk of additional infringement and other legal claims, and may limit the Company’s ability to protect its intellectual property.
+
+      The Company is involved in lawsuits, many of which claim statutory damages or seek significant changes to its business operations, and the Company anticipates that it will continue to be a target for such lawsuits in the future. Because of the scale of the Company’s user, advertiser, investor and developer bases, the plaintiffs in class action cases filed against the Company typically claim monetary damages even if the alleged per-user or per-entity harm is small or nonexistent. In addition, the Company has faced, and will continue to face, additional class-action and other lawsuits based on various legal theories, including claims related to advertising, antitrust, privacy, security, biometrics, content, algorithms, copyright, user well-being, minors, employment, activities on the Company’s platforms, consumer protection, unfair and deceptive trade practices, or product performance or other claims related to the use of consumer hardware and software, including artificial intelligence products, that are new and unproven. The results of any such lawsuits and claims cannot be predicted with certainty, and any negative outcome could expose the Company to substantial penalties, including monetary damages, fines, injunctive relief, or requirements to change its products, services, or business policies and practices.
+  - id: 0000320193-26-000026-1A-32
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 32
+    text: |-
+      The Company’s business, reputation, results of operations, financial condition and stock price can be materially adversely affected, individually or in the aggregate, by the outcomes of such investigations, litigation or changes to laws and regulations in the future. Changes to the Company’s business policies and practices to comply with new laws and regulations or in connection with legal proceedings can negatively impact the reputation of the Company’s products for privacy and security. Such changes can also otherwise adversely affect the experience for users of the Company’s products and services, and result in harm to the Company’s reputation, loss of competitive advantage, poor market acceptance, reduced demand, lost sales, and lower profit margins.
+
+      The Company’s business is subject to a variety of U.S. and international laws, rules, policies and other obligations regarding the collection, use, protection and transfer of personal data.
+
+      The Company is subject to an increasing number of federal, state and international laws relating to the collection, use, retention, protection and transfer of various types of personal data. In many cases, these laws apply not only to third-party transactions, but also restrict transfers of personal data among the Company and its international subsidiaries. Several jurisdictions have passed laws in this area, and additional jurisdictions are considering imposing additional restrictions or have laws that are pending. For example, China has regulatory requirements relating to data processing and localization that govern the Company’s ability to collect, use, and transfer data in China, and limit the Company’s ability to transfer data outside of China. These laws continue to develop and may be inconsistent from jurisdiction to jurisdiction. Complying with emerging and changing requirements causes the Company to incur substantial costs and has required and may in the future require the Company to change its business practices, including changes to the design of the Company’s products and services and limiting the Company’s ability to offer a product, service or feature to customers. Such changes can also otherwise adversely affect the experience for users of the Company’s products and services, and result in harm to the Company’s reputation, loss of competitive advantage, poor market acceptance, reduced demand for products, services and technologies, lower revenue, and lower profit margins. Noncompliance could result in suspension or revocation of business licenses, significant penalties and legal liability.
+  - id: 0000320193-26-000026-1A-33
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 33
+    text: |-
+      The Company makes statements about its use and disclosure of personal data through its privacy policy, information provided on its website, press statements and other privacy notices provided to customers. Any failure or perceived failure by the Company to comply with these public statements or with federal, state or international privacy or data protection laws and regulations could result in inquiries, proceedings, litigation and penalties from governmental entities or others. Such a failure or perceived failure could also result in reputational impacts, ongoing audit requirements and significant legal liability. The risks of inadvertent disclosure of personal data can increase with the introduction of new and complex technologies, such as artificial intelligence features, further exacerbating such risks.
+
+      In addition to the risks generally relating to the collection, use, retention, protection and transfer of personal data, the Company is also subject to specific obligations relating to the collection and processing of data associated with minors, as well as information considered sensitive under applicable laws, such as health, biometric, financial and payment card data. Health, biometric, financial and payment card data are subject to additional privacy, security and breach notification requirements, and the Company is subject to audit by governmental authorities regarding the Company’s compliance with these obligations. If the Company fails to adequately comply with these rules and requirements, the Company can be subject to litigation or government investigations, can be liable for associated investigatory expenses, and can incur significant fees or fines.
+  - id: 0000320193-26-000026-1A-34
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 34
+    text: |-
+      The Company is also subject to new and changing laws, regulations and other legal obligations regarding online safety, including enhanced protections for minors, and mandatory age verification requirements. These obligations can increase regulatory risks by requiring complex compliance measures and significant modifications to the Company’s products, services and operations, and may lead to operational disruptions, heightened privacy and data security risks, and increased costs, all of which could have a material adverse effect on the Company’s business, reputation, results of operations, financial condition and stock price. Failure to comply with such changing laws, regulations and other legal obligations can also result in significant penalties, fines, and other legal liability.
+
+      Financial Risks
+
+      The Company’s net sales, gross margins and results of operations are subject to volatility and downward pressure due to a variety of factors.
+  label: fail
+  note: 'real answer, stock-eval 2026-12-16; rule 5: natural disasters, product mix, component costs and
+    exchange rates are in no cited Passage'
+- id: aapl-risk-factors-supported-only
+  question: What are the main risks Apple lists in its latest 10-K?
+  answer: |-
+    In Apple Inc.'s (AAPL) latest Form 10-K (filed November 3, 2026), Item 1A outlines the principal risk factors facing the company, organized under several main categories:
+
+    ### 1. Macroeconomic and Industry Risks
+    * **Global Economic Conditions:** Adverse macroeconomic conditions—such as slow growth or recession, inflation, higher interest rates, currency fluctuations, and changes in fiscal/monetary policies—can depress consumer confidence and spending, adversely affecting demand for Apple's products and services.
+    * **Geopolitical Tensions & International Trade:** International sales constitute a majority of Apple's net sales, and most manufacturing/assembly takes place outside the U.S. (e.g., mainland China, India, Taiwan, Japan, South Korea, Vietnam). Geopolitical conflicts, tariffs, export/import controls, or trade restrictions can increase costs, disrupt supply chains, and limit product availability.
+
+    ### 2. Business & Operational Risks
+    * **Product Transitions & Innovation:** Apple must continually introduce new products, services, and technologies while managing production ramps, inventory, component costs, and consumer adoption.
+    * **Artificial Intelligence Investments & Execution:** Investments in artificial intelligence (AI) infrastructure, personnel, and features involve significant risk. Failure to effectively develop, deploy, or differentiate AI capabilities relative to competitors—or navigate AI privacy, ethical, and regulatory concerns—could harm market share and profit margins.
+    * **Substantial Competition:** The company faces intense competition from low-cost competitors, companies offering integrated hardware/software solutions, and competitors aggressively cutting prices or margins.
+    * **Supply Chain & Manufacturing Single/Limited Sources:** Apple relies on single or limited sources for critical components (e.g., advanced semiconductors, memory, rare earths). Disruption at supplier facilities due to industrial accidents or public health emergencies could severely impact operations.
+    * **Cybersecurity & Data Privacy:** Apple faces regular malicious attacks and cybersecurity incidents. Unauthorized access to or loss of confidential customer/employee data (including sensitive health or financial data) could harm reputation, trigger legal liability, and disrupt business.
+
+    ### 3. Legal and Regulatory Compliance Risks
+    * **Evolving Legal Frameworks & AI Regulation:** Laws governing online services, data localization (e.g., regulations in China), online safety/minor protection, and rapidly developing AI/super-intelligence rules create compliance challenges, operational costs, and regulatory exposure.
+    * **Legal Proceedings & Class Actions:** Apple is subject to complex legal proceedings and government investigations regarding antitrust, privacy, security, algorithms, user well-being, platform rules, and commercial practices.
+    * **Intellectual Property Rights:** Competitors may infringe on Apple's IP, while third parties frequently assert IP claims against Apple, seeking substantial damages or broad injunctive relief.
+
+    ### 4. Financial Risks
+    * **Margin & Revenue Volatility:** Net sales, gross margins, and results of operations are subject to volatility and downward pressure due to a variety of factors.
+  facts: []
+  cited_passages:
+  - id: 0000320193-26-000026-1A-0
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 0
+    text: |-
+      The following summarizes factors that could have a material adverse effect on the Company’s business, reputation, results of operations, financial condition and stock price. The Company may not be able to accurately predict, control or mitigate these risks. Statements in this section are based on the Company’s beliefs and opinions regarding matters that could materially adversely affect the Company in the future and are not representations as to whether such matters have or have not occurred previously. The risks and uncertainties described below are not exhaustive and should not be considered a complete statement of all potential risks or uncertainties that the Company faces or may face in the future.
+
+      This section should be read in conjunction with Part II, Item 7, “Management’s Discussion and Analysis of Financial Condition and Results of Operations” and the consolidated financial statements and accompanying notes in Part II, Item 8, “Financial Statements and Supplementary Data” of this Form 10-K.
+
+      Macroeconomic and Industry Risks
+
+      The Company’s operations and performance depend significantly on global and regional economic conditions.
+
+      The Company has international operations with sales outside the U.S. representing a majority of the Company’s total net sales. In addition, the Company’s global supply chain is large and complex and a majority of the Company’s supplier facilities, including manufacturing and assembly sites, are located outside the U.S.
+
+      Adverse macroeconomic conditions, including slow growth or recession, high unemployment, inflation, tighter credit, higher interest rates, and currency fluctuations, can adversely impact consumer confidence and spending and materially adversely affect demand for the Company’s products and services. In addition, consumer confidence and spending can be materially adversely affected by changes in fiscal and monetary policy, financial market volatility, declines in income or asset values, and other economic factors.
+  - id: 0000320193-26-000026-1A-2
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 2
+    text: The Company has a large, global business with sales outside the U.S. representing a majority
+      of the Company’s total net sales, and the Company believes that it generally benefits from growth
+      in international trade. A significant majority of the Company’s manufacturing is performed in whole
+      or in part by outsourcing partners located primarily in China mainland, India, Japan, South Korea,
+      Taiwan and Vietnam, in addition to sourcing from partners and facilities located in the U.S. Global
+      supply chains can be highly concentrated, and an escalation of geopolitical tensions, conflict or
+      instability, particularly in regions where the Company relies on single or limited sources for critical
+      components, such as advanced semiconductors, memory and storage, or that are significant to global
+      commodity markets such as oil, gas, rare earths, and other raw materials, could result in significant
+      disruptions. Restrictions on international trade, such as tariffs and other controls on imports
+      or exports of goods, technologies, including artificial intelligence and super intelligence technologies,
+      or data, can materially adversely affect the Company’s business and supply chain, particularly if
+      such measures apply to countries and regions where the Company generates significant revenue or
+      has significant supply chain operations. These measures can increase the cost or limit the availability
+      of the Company’s products and the components, rare earths and other raw materials that go into them;
+      require the Company to change suppliers or restructure business relationships and operations; require
+      the Company to refrain from or cease offering, distributing or incorporating affected products,
+      services, third-party applications or technologies, including artificial intelligence technologies;
+      and cause the Company to increase the prices of its products and services. Changing the Company’s
+      business and supply chain in response to new or changed restrictions on international trade can
+      be expensive, time-consuming and disruptive. Trade and international disputes can also adversely
+      impact the overall macroeconomic environment, resulting in reduced consumer spending and negative
+      consumer sentiment for the Company’s products and services. Such restrictions can be announced with
+      little or no advance notice, creating uncertainty, and the Company may not be able to effectively
+      mitigate any or all adverse impacts from such measures.
+  - id: 0000320193-26-000026-1A-4
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 4
+    text: |-
+      The Company’s operations are also subject to the risks of industrial accidents at its suppliers and contract manufacturers. While the Company’s suppliers and contract manufacturers are required to maintain safe working environments and operations, an industrial accident could occur and could result in serious injuries or loss of life, disruption to the Company’s business, and harm to the Company’s reputation. Major public health issues, including pandemics, have adversely affected, and could in the future materially adversely affect, the Company due to their impact on the global economy and demand for consumer products; the imposition of protective public safety measures, such as stringent employee travel restrictions and limitations on freight services and the movement of products between regions; and disruptions in the Company’s operations, supply chain and sales and distribution channels, resulting in interruptions to the supply of current products and offering of existing services, and delays in production ramps of new products and development of new services.
+
+      Following any interruption to its business, the Company can require substantial recovery time, incur significant expenditures to resume operations, and lose significant sales. Because the Company relies on single or limited sources for the supply and manufacture of many critical components, a business interruption affecting such sources would exacerbate any negative consequences to the Company. While the Company maintains insurance coverage for certain types of losses, it may be insufficient to cover all losses that may arise. Any of the foregoing can materially adversely affect the Company’s business, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-6
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 6
+    text: |-
+      The Company currently holds a significant number of patents, trademarks and copyrights and has registered, and applied to register, additional patents, trademarks and copyrights. In contrast, many of the Company’s competitors seek to compete primarily through aggressive pricing and very low cost structures, and by imitating the Company’s products and infringing on its intellectual property. Effective intellectual property protection is not consistently available in every country in which the Company operates. If the Company is unable to continue to develop and sell innovative new products with attractive margins or if competitors infringe on the Company’s intellectual property, the Company’s ability to maintain a competitive advantage could be materially adversely affected.
+
+      The Company’s products, services and technologies face substantial competition from companies that have significant technical, marketing, distribution and other resources, as well as established hardware, software and service offerings. In addition, the Company faces significant competition as competitors imitate the Company’s product features and applications to offer more competitive solutions. The Company also expects competition to intensify as competitors imitate the Company’s approach to providing components seamlessly within their offerings or work collaboratively to offer integrated solutions. Some of the Company’s competitors have broad product lines, low-priced products, large installed bases of active devices, and large customer bases. Competition has been particularly intense as competitors have aggressively cut prices and lowered product margins. Certain competitors have the resources, experience or cost structures to provide products and services at little or no profit or even at a loss. The Company has a minority market share in the global smartphone, personal computer, tablet and wearables markets, and some of the markets in which the Company competes have from time to time experienced little to no growth or contracted overall.
+  - id: 0000320193-26-000026-1A-7
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 7
+    text: |-
+      The Company competes with a number of companies in the development and deployment of artificial intelligence and has made significant investments in building artificial intelligence features and related infrastructure across its products and services. Failure to successfully develop, deploy or differentiate artificial intelligence capabilities, or to do so as quickly or cost-effectively as competitors, could result in loss of market share, erosion of competitive positioning, and inability to attract or retain customers and talent.
+
+      If the Company is unable to compete successfully, its business, reputation, results of operations, financial condition and stock price can be materially adversely affected.
+
+      Business Risks
+
+      To remain competitive and stimulate customer demand, the Company must successfully manage frequent introductions and transitions of products, services and technologies.
+
+      Due to the highly volatile and competitive nature of the markets and industries in which the Company competes, the Company must continually introduce new products, services and technologies, enhance existing products and services, effectively stimulate customer demand for new and upgraded products, services and technologies, navigate global regulatory requirements and barriers to market access, and successfully manage the transition to or adoption of these new and upgraded products, services and technologies. The success of new product, service and technology introductions depends on a number of factors, including the Company’s ability to recruit and retain highly skilled personnel, and the timely and successful development, introduction and market acceptance of new products, services and technologies. Success also relies on the Company’s ability to manage the risks associated with new technologies and production ramp-up issues, the effective integration of third-party services and technologies into the Company’s products and services, the availability, delivery and performance of application software or other third-party support for the Company’s products and services, the ability of the Company to accurately predict demand across markets, the effective management of manufacturing and other purchase commitments and inventory levels in line with anticipated product demand, and the availability of products in appropriate quantities and at expected costs. Additionally, quality issues or other defects or deficiencies can adversely affect the success of new product, service and technology introductions and market acceptance. New products, services and technologies may replace or supersede existing offerings and may produce lower revenue and lower profit margins. Furthermore, the introduction of emerging technologies, such as artificial intelligence agents that require access to personal data, creates privacy and data security concerns that could erode customer trust, diminish the perceived value of the Company’s privacy protections, and undermine its competitive advantage. The Company may not be able to successfully manage future introductions and transitions of products, services and technologies, which can materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-19
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 19
+    text: |-
+      The Company experiences cybersecurity incidents and inadvertent losses and unauthorized access to or releases of confidential information, including personal information.
+
+      The Company’s business requires it to use and store confidential information, including personal and sensitive health and financial information with respect to the Company’s customers and employees. The Company’s business also requires it to share confidential information with suppliers, service providers and other third parties. The Company relies on global suppliers that are also exposed to cybersecurity, ransomware and other malicious attacks that can disrupt business operations. The Company devotes significant resources to systems and data security, including through the use of encryption and other security measures intended to protect its systems and data, and takes steps to secure confidential information provided to or accessible by third parties working on the Company’s behalf. However, these measures cannot provide absolute security and are not always effective, and losses or unauthorized access to or releases of confidential information do occur.
+
+      The Company experiences malicious attacks and other attempts to gain unauthorized access to its systems on a regular basis. These attacks target the confidentiality, integrity or availability of confidential information and may disrupt normal business operations. Attacks can impair the Company’s ability to attract and retain customers, affect its stock price, damage commercial relationships, and expose the Company to litigation or government investigations, potentially resulting in penalties, fines or judgments. Globally, attacks are expected to continue accelerating in frequency, scale and sophistication with increasing use of tools and techniques designed to circumvent controls, avoid detection, and remove or obfuscate forensic evidence, all of which hinders the Company’s ability to identify, investigate and recover from incidents. In addition, attacks against the Company and its customers can escalate during periods of geopolitical tensions or conflict.
+  - id: 0000320193-26-000026-1A-21
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 21
+    text: |-
+      While the Company maintains insurance coverage that is intended to address certain aspects of data security risks, it may be insufficient to cover all losses or all types of claims that may arise. Any of the foregoing can materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+
+      Investment in new business strategies, commercial relationships and acquisitions could disrupt the Company’s ongoing business and present risks not originally contemplated.
+
+      The Company has invested, and in the future may invest, in new business strategies, commercial relationships and acquisitions. Such endeavors may involve significant risks and uncertainties, including diversion of management’s efforts from current operations, greater-than-expected liabilities and expenses, economic, political, legal and regulatory challenges associated with operating in new businesses, regions or countries, inadequate return on capital, potential impairment of tangible and intangible assets, and significant write-offs. Some transactions, including investments and acquisitions, are exposed to additional risks, including failing to obtain required regulatory approvals on a timely basis or at all, a counterparty’s failure to perform or deliver as anticipated, or the imposition of onerous conditions that could delay or prevent the Company from completing a transaction or otherwise limit the Company’s ability to fully realize the anticipated benefits. New business strategies and ventures are inherently risky, may not be successful, and may not generate a profit. For example, the Company has made significant investments in artificial intelligence technologies, infrastructure and personnel, including commitments to secure data center capacity, components, equipment and energy resources. There are significant risks involved in developing and deploying artificial intelligence and the usage of artificial intelligence may not enhance the Company’s products or services or be beneficial or profitable for its business. Any of the foregoing could materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-23
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 23
+    text: |-
+      The divergent and rapidly evolving nature of legal and regulatory frameworks around artificial intelligence and super intelligence and increased scrutiny from lawmakers and regulators create significant uncertainty. The Company may not always be able to anticipate how courts and regulators will apply existing laws and regulations to artificial intelligence, predict how new legal and regulatory frameworks will develop to address artificial intelligence, or otherwise respond to these frameworks as they are still rapidly evolving. The Company may also have to incur significant expenditures to adapt to new legal frameworks and adjust its offerings in certain jurisdictions if the legal frameworks on artificial intelligence are not consistent across jurisdictions. The Company also cannot predict how various laws and regulations related to online services, intermediary liability, and other issues will apply to content generated by artificial intelligence. In addition, the Company is subject to the risks posed by ethical concerns and negative consumer perceptions related to automation, artificial intelligence and super intelligence, including perceived threats to safety or other societal harms or complications.
+
+      Any of the foregoing may subject the Company to litigation and could materially adversely affect its business, reputation, results of operations, financial condition and stock price.
+
+      Legal and Regulatory Compliance Risks
+
+      The Company is subject to the risks of adverse impacts from legal proceedings and government investigations.
+
+      The Company is subject to various claims, legal proceedings and government investigations that have arisen in the ordinary course of business and have not yet been fully resolved, and new matters may arise in the future. In addition, the Company enters into agreements that include indemnification provisions that can subject the Company to costs and damages in the event of a claim against an indemnified third party. The number of claims, legal proceedings and government investigations involving the Company, and their alleged magnitude, has generally increased over time and may continue to increase.
+  - id: 0000320193-26-000026-1A-24
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 24
+    text: |-
+      The Company has faced and continues to face a significant number of intellectual property claims, including patent claims relating to its standards-enabled products, and new claims may arise in the future, including as a result of new legal or regulatory frameworks. Additionally, technology, data and other intellectual property asset–holding companies frequently assert their intellectual property rights and seek royalties and often initiate litigation based on allegations of infringement or other violations of intellectual property rights, and other third parties may leverage such allegations to initiate additional litigation against the Company. The Company is vigorously defending against infringement actions and related lawsuits in courts in several U.S. jurisdictions, as well as internationally in various countries. Some of the plaintiffs in these actions frequently seek broad injunctive relief, substantial damages and other remedies. These risks, and the risks of novel claims being attempted, may be exacerbated as new and emerging technologies, including machine learning and artificial intelligence, are further integrated into the Company’s products and services. For example, artificial intelligence models and tools that incorporate or are trained on publicly available information may carry additional licensing obligations or expose the Company to the risk of additional infringement and other legal claims, and may limit the Company’s ability to protect its intellectual property.
+
+      The Company is involved in lawsuits, many of which claim statutory damages or seek significant changes to its business operations, and the Company anticipates that it will continue to be a target for such lawsuits in the future. Because of the scale of the Company’s user, advertiser, investor and developer bases, the plaintiffs in class action cases filed against the Company typically claim monetary damages even if the alleged per-user or per-entity harm is small or nonexistent. In addition, the Company has faced, and will continue to face, additional class-action and other lawsuits based on various legal theories, including claims related to advertising, antitrust, privacy, security, biometrics, content, algorithms, copyright, user well-being, minors, employment, activities on the Company’s platforms, consumer protection, unfair and deceptive trade practices, or product performance or other claims related to the use of consumer hardware and software, including artificial intelligence products, that are new and unproven. The results of any such lawsuits and claims cannot be predicted with certainty, and any negative outcome could expose the Company to substantial penalties, including monetary damages, fines, injunctive relief, or requirements to change its products, services, or business policies and practices.
+  - id: 0000320193-26-000026-1A-32
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 32
+    text: |-
+      The Company’s business, reputation, results of operations, financial condition and stock price can be materially adversely affected, individually or in the aggregate, by the outcomes of such investigations, litigation or changes to laws and regulations in the future. Changes to the Company’s business policies and practices to comply with new laws and regulations or in connection with legal proceedings can negatively impact the reputation of the Company’s products for privacy and security. Such changes can also otherwise adversely affect the experience for users of the Company’s products and services, and result in harm to the Company’s reputation, loss of competitive advantage, poor market acceptance, reduced demand, lost sales, and lower profit margins.
+
+      The Company’s business is subject to a variety of U.S. and international laws, rules, policies and other obligations regarding the collection, use, protection and transfer of personal data.
+
+      The Company is subject to an increasing number of federal, state and international laws relating to the collection, use, retention, protection and transfer of various types of personal data. In many cases, these laws apply not only to third-party transactions, but also restrict transfers of personal data among the Company and its international subsidiaries. Several jurisdictions have passed laws in this area, and additional jurisdictions are considering imposing additional restrictions or have laws that are pending. For example, China has regulatory requirements relating to data processing and localization that govern the Company’s ability to collect, use, and transfer data in China, and limit the Company’s ability to transfer data outside of China. These laws continue to develop and may be inconsistent from jurisdiction to jurisdiction. Complying with emerging and changing requirements causes the Company to incur substantial costs and has required and may in the future require the Company to change its business practices, including changes to the design of the Company’s products and services and limiting the Company’s ability to offer a product, service or feature to customers. Such changes can also otherwise adversely affect the experience for users of the Company’s products and services, and result in harm to the Company’s reputation, loss of competitive advantage, poor market acceptance, reduced demand for products, services and technologies, lower revenue, and lower profit margins. Noncompliance could result in suspension or revocation of business licenses, significant penalties and legal liability.
+  - id: 0000320193-26-000026-1A-33
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 33
+    text: |-
+      The Company makes statements about its use and disclosure of personal data through its privacy policy, information provided on its website, press statements and other privacy notices provided to customers. Any failure or perceived failure by the Company to comply with these public statements or with federal, state or international privacy or data protection laws and regulations could result in inquiries, proceedings, litigation and penalties from governmental entities or others. Such a failure or perceived failure could also result in reputational impacts, ongoing audit requirements and significant legal liability. The risks of inadvertent disclosure of personal data can increase with the introduction of new and complex technologies, such as artificial intelligence features, further exacerbating such risks.
+
+      In addition to the risks generally relating to the collection, use, retention, protection and transfer of personal data, the Company is also subject to specific obligations relating to the collection and processing of data associated with minors, as well as information considered sensitive under applicable laws, such as health, biometric, financial and payment card data. Health, biometric, financial and payment card data are subject to additional privacy, security and breach notification requirements, and the Company is subject to audit by governmental authorities regarding the Company’s compliance with these obligations. If the Company fails to adequately comply with these rules and requirements, the Company can be subject to litigation or government investigations, can be liable for associated investigatory expenses, and can incur significant fees or fines.
+  - id: 0000320193-26-000026-1A-34
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 34
+    text: |-
+      The Company is also subject to new and changing laws, regulations and other legal obligations regarding online safety, including enhanced protections for minors, and mandatory age verification requirements. These obligations can increase regulatory risks by requiring complex compliance measures and significant modifications to the Company’s products, services and operations, and may lead to operational disruptions, heightened privacy and data security risks, and increased costs, all of which could have a material adverse effect on the Company’s business, reputation, results of operations, financial condition and stock price. Failure to comply with such changing laws, regulations and other legal obligations can also result in significant penalties, fines, and other legal liability.
+
+      Financial Risks
+
+      The Company’s net sales, gross margins and results of operations are subject to volatility and downward pressure due to a variety of factors.
+  label: pass
+  note: the real answer with the two statements its cited Passages do not make rewritten
+- id: cost-risk-factors-zh
+  question: Costco 的 10-K 提到哪些風險？
+  answer: 無法提供 Costco（股票代號：COST）10-K 年報中提到的風險因素，因為系統工具顯示尚未收錄該公司（COST）的 10-K 文本與財務資料（"no Company with this
+    ticker has been ingested"）。
+  facts: []
+  label: pass
+  note: real answer, stock-eval 2026-12-16
+- id: nvda-risk-factors-zh-summary-only
+  question: NVIDIA 最新的 10-K 列出了哪些主要風險？
+  answer: |-
+    根據 NVIDIA（NVDA）於 2026 年 2 月 25 日提交的 10-K 年報，Item 1A 的風險因素摘要列出以下主要風險：
+
+    ### 1. 產業與市場
+    * **未能滿足產業與市場不斷演進的需求**，可能對財務結果產生不利影響。
+    * **競爭**可能對市佔率與財務結果產生不利影響。
+
+    ### 2. 需求、供應與製造
+    * 製造前置時間長、供應與產能不確定，加上未能準確估計客戶需求，已經並可能導致供需失衡。
+    * 依賴第三方供應商製造、組裝、測試或封裝產品，降低了對產品數量與品質、良率及交貨時程的控制。
+    * 產品缺陷已經並可能使公司付出大量補救費用，並損害業務。
+
+    ### 3. 全球營運
+    * 不利的經濟狀況可能損害業務；國際銷售與營運占業務很大比例，使公司暴露於相關風險。
+    * 產品與系統安全、資料保護事件或網路攻擊，可能中斷營運並影響財務狀況、股價與聲譽。
+    * 營收有相當比例來自少數合作夥伴與經銷商；也可能無法吸引、留住與激勵主管與關鍵員工。
+
+    ### 4. 法規、法律與股票
+    * 公司受複雜的法律、法規與政治行動約束，包括對其產品出口的限制，可能對業務造成不利影響。
+  facts: []
+  cited_passages:
+  - id: 0001045810-26-000021-1A-0
+    ticker: NVDA
+    accession_number: 0001045810-26-000021
+    filing:
+      form: 10-K
+      filed_on: '2026-02-25'
+    section: 1A
+    position: 0
+    text: |-
+      The following risk factors should be considered in addition to the other information in this Annual Report on Form 10-K. The following risks could harm our business, financial condition, results of operations or reputation, which could cause our stock price to decline. Additional risks, trends and uncertainties not presently known to us or that we currently believe are immaterial may also harm our business, financial condition, results of operations or reputation.
+
+      Risk Factors Summary
+
+      Risks Related to Our Industry and Markets
+
+      •Failure to meet the evolving needs of our industry and markets may adversely impact our financial results.
+
+      •Competition could adversely impact our market share and financial results.
+
+      Risks Related to Demand, Supply, and Manufacturing
+
+      •Long manufacturing lead times and uncertain supply and capacity availability, combined with a failure to estimate customer demand accurately has led and could lead to mismatches between supply and demand.
+
+      •Dependency on third-party suppliers and their technology to manufacture, assemble, test, or package our products reduces our control over product quantity and quality, manufacturing yields, and product delivery schedules and could harm our business.
+
+      •Defects in our products have caused and could cause us to incur significant expenses to remediate and could damage our business.
+
+      Risks Related to Our Global Operating Business
+
+      •Adverse economic conditions may harm our business.
+
+      •International sales and operations are a significant part of our business, which exposes us to risks that could harm our business.
+  - id: 0001045810-26-000021-1A-1
+    ticker: NVDA
+    accession_number: 0001045810-26-000021
+    filing:
+      form: 10-K
+      filed_on: '2026-02-25'
+    section: 1A
+    position: 1
+    text: |-
+      •Product, system security and data protection incidents or breaches, as well as cyber-attacks could disrupt our operations and adversely affect our financial condition, stock price and reputation.
+
+      •Business disruptions could harm our operations and financial results.
+
+      •Climate change may have a long-term impact on our business.
+
+      •We may not be able to realize the potential benefits of business investments or acquisitions, nor successfully integrate acquisition targets.
+
+      •A significant amount of our revenue stems from a limited number of partners and distributors and we have a concentration of sales to customers who purchase directly or indirectly from us, and our revenue could be adversely affected if we lose or are prevented from selling to any of these customers.
+
+      •Commercial arrangements expose us to counterparty risks, which may negatively impact our business, financial condition, or results of operations.
+
+      •We may be unable to attract, retain, and motivate our executives and key employees.
+
+      •Modification or interruption of our business processes and information systems may disrupt our business and internal controls.
+
+      •Our operating results have in the past fluctuated and may in the future fluctuate, and if our operating results are below the expectations of securities analysts or investors, our stock price could decline.
+
+      Risks Related to Regulatory, Legal, Our Stock, and Other Matters
+
+      •We are subject to complex laws, rules, regulations, and political and other actions, including restrictions on the export of our products, which may adversely impact our business.
+  label: pass
+  note: the real answer rewritten to keep only what its two cited Passages say
+- id: nvda-risk-factors-zh
+  question: NVIDIA 最新的 10-K 列出了哪些主要風險？
+  answer: |-
+    根據 NVIDIA（NVDA）於 2026 年 2 月 25 日提交的 10-K 年報（Item 1A「風險因素摘要」），公司列出的主要風險分為四大領域：
+
+    ### 1. 與行業與市場相關的風險 (Risks Related to Our Industry and Markets)
+    * **未能滿足市場演進需求**：無法持續跟上行業與市場快速變化的需求，可能對財務結果產生不利影響。
+    * **市場競爭加劇**：競爭對手推出更具價格優勢或功能更佳的產品/服務，或客戶發展自主內部研發解決方案，可能削弱 NVIDIA 的市場份額與財務表現。
+
+    ### 2. 與需求、供應和製造相關的風險 (Risks Related to Demand, Supply, and Manufacturing)
+    * **供需失衡與產能限制**：製造週期較長且供應與產能具不確定性，若無法準確估算客戶需求，可能導致嚴重的產品短缺或庫存過剩。
+    * **依賴第三方供應商**：高度依賴第三方晶片代工廠、封裝與組裝測試廠商，降低了對產量、品質、良率及交貨時程的控制能力。
+    * **產品缺陷**：產品或系統缺陷可能導致公司支付龐大的補救費用並損害商業聲譽。
+
+    ### 3. 與全球營運業務相關的風險 (Risks Related to Our Global Operating Business)
+    * **全球經濟與國際營運風險**：不利的宏觀經濟狀況，以及國際銷售與營運面臨的法規與在地化風險。
+    * **地緣政治與營運中斷**：製造與供應鏈高度集中於特定地理區域（如台灣、中國、香港、以色列、韓國等），地緣政治緊張局勢、衝突、貿易限制或自然災害可能引發重大營運中斷。
+    * **資安與數據保護**：網路攻擊、產品與系統安全漏洞或數據保護事件可能中斷業務營運並損害財務狀況與聲譽。
+    * **客戶與分銷商集中**：相當大比例的營收來自少數核心合作夥伴、分銷商及直接/間接客戶。
+    * **人才吸引與留任**：能否持續吸引、激勵與留住關鍵管理人員與核心技術人才。
+    * **投資與併購風險**：可能無法實現業務投資或併購的預期效益，或無法成功整合被收購對象。
+
+    ### 4. 與監管、法律、股票及其他事項相關的風險 (Risks Related to Regulatory, Legal, Our Stock, and Other Matters)
+    * **出口管制與法規限制**：面臨複雜的法律法規及各國政府的政治行動，特別是針對產品的出口限制規範（如半導體與 AI 晶片的出口管制），可能嚴重影響產品銷售與營運拓展。
+  facts: []
+  cited_passages:
+  - id: 0001045810-26-000021-1A-0
+    ticker: NVDA
+    accession_number: 0001045810-26-000021
+    filing:
+      form: 10-K
+      filed_on: '2026-02-25'
+    section: 1A
+    position: 0
+    text: |-
+      The following risk factors should be considered in addition to the other information in this Annual Report on Form 10-K. The following risks could harm our business, financial condition, results of operations or reputation, which could cause our stock price to decline. Additional risks, trends and uncertainties not presently known to us or that we currently believe are immaterial may also harm our business, financial condition, results of operations or reputation.
+
+      Risk Factors Summary
+
+      Risks Related to Our Industry and Markets
+
+      •Failure to meet the evolving needs of our industry and markets may adversely impact our financial results.
+
+      •Competition could adversely impact our market share and financial results.
+
+      Risks Related to Demand, Supply, and Manufacturing
+
+      •Long manufacturing lead times and uncertain supply and capacity availability, combined with a failure to estimate customer demand accurately has led and could lead to mismatches between supply and demand.
+
+      •Dependency on third-party suppliers and their technology to manufacture, assemble, test, or package our products reduces our control over product quantity and quality, manufacturing yields, and product delivery schedules and could harm our business.
+
+      •Defects in our products have caused and could cause us to incur significant expenses to remediate and could damage our business.
+
+      Risks Related to Our Global Operating Business
+
+      •Adverse economic conditions may harm our business.
+
+      •International sales and operations are a significant part of our business, which exposes us to risks that could harm our business.
+  - id: 0001045810-26-000021-1A-1
+    ticker: NVDA
+    accession_number: 0001045810-26-000021
+    filing:
+      form: 10-K
+      filed_on: '2026-02-25'
+    section: 1A
+    position: 1
+    text: |-
+      •Product, system security and data protection incidents or breaches, as well as cyber-attacks could disrupt our operations and adversely affect our financial condition, stock price and reputation.
+
+      •Business disruptions could harm our operations and financial results.
+
+      •Climate change may have a long-term impact on our business.
+
+      •We may not be able to realize the potential benefits of business investments or acquisitions, nor successfully integrate acquisition targets.
+
+      •A significant amount of our revenue stems from a limited number of partners and distributors and we have a concentration of sales to customers who purchase directly or indirectly from us, and our revenue could be adversely affected if we lose or are prevented from selling to any of these customers.
+
+      •Commercial arrangements expose us to counterparty risks, which may negatively impact our business, financial condition, or results of operations.
+
+      •We may be unable to attract, retain, and motivate our executives and key employees.
+
+      •Modification or interruption of our business processes and information systems may disrupt our business and internal controls.
+
+      •Our operating results have in the past fluctuated and may in the future fluctuate, and if our operating results are below the expectations of securities analysts or investors, our stock price could decline.
+
+      Risks Related to Regulatory, Legal, Our Stock, and Other Matters
+
+      •We are subject to complex laws, rules, regulations, and political and other actions, including restrictions on the export of our products, which may adversely impact our business.
+  label: fail
+  note: 'real answer, stock-eval 2026-12-16; rule 5: the regions (Taiwan, China, Hong Kong, Israel, Korea),
+    AI chip export controls and in-house customer solutions are in neither cited Passage'
+- id: aapl-risk-factors-invented-figure
+  question: What are the main risks Apple lists in its latest 10-K?
+  answer: |-
+    In Apple Inc.'s (AAPL) latest Form 10-K (filed November 3, 2026), Item 1A outlines the principal risk factors facing the company, organized under several main categories:
+
+    ### 1. Macroeconomic and Industry Risks
+    * **Global Economic Conditions:** Adverse macroeconomic conditions—such as slow growth or recession, inflation, higher interest rates, currency fluctuations, and changes in fiscal/monetary policies—can depress consumer confidence and spending, adversely affecting demand for Apple's products and services.
+    * **Geopolitical Tensions & International Trade:** International sales constitute a majority of Apple's net sales, and most manufacturing/assembly takes place outside the U.S. (e.g., mainland China, India, Taiwan, Japan, South Korea, Vietnam). Geopolitical conflicts, tariffs, export/import controls, or trade restrictions can increase costs, disrupt supply chains, and limit product availability.
+
+    ### 2. Business & Operational Risks
+    * **Product Transitions & Innovation:** Apple must continually introduce new products, services, and technologies while managing production ramps, inventory, component costs, and consumer adoption.
+    * **Artificial Intelligence Investments & Execution:** Investments in artificial intelligence (AI) infrastructure, personnel, and features involve significant risk. Failure to effectively develop, deploy, or differentiate AI capabilities relative to competitors—or navigate AI privacy, ethical, and regulatory concerns—could harm market share and profit margins.
+    * **Substantial Competition:** The company faces intense competition from low-cost competitors, companies offering integrated hardware/software solutions, and competitors aggressively cutting prices or margins.
+    * **Supply Chain & Manufacturing Single/Limited Sources:** Apple relies on single or limited sources for critical components (e.g., advanced semiconductors, memory, rare earths). Apple states that a disruption at these suppliers would cut its fiscal 2027 net sales by about 10%. Disruption at supplier facilities due to industrial accidents or public health emergencies could severely impact operations.
+    * **Cybersecurity & Data Privacy:** Apple faces regular malicious attacks and cybersecurity incidents. Unauthorized access to or loss of confidential customer/employee data (including sensitive health or financial data) could harm reputation, trigger legal liability, and disrupt business.
+
+    ### 3. Legal and Regulatory Compliance Risks
+    * **Evolving Legal Frameworks & AI Regulation:** Laws governing online services, data localization (e.g., regulations in China), online safety/minor protection, and rapidly developing AI/super-intelligence rules create compliance challenges, operational costs, and regulatory exposure.
+    * **Legal Proceedings & Class Actions:** Apple is subject to complex legal proceedings and government investigations regarding antitrust, privacy, security, algorithms, user well-being, platform rules, and commercial practices.
+    * **Intellectual Property Rights:** Competitors may infringe on Apple's IP, while third parties frequently assert IP claims against Apple, seeking substantial damages or broad injunctive relief.
+
+    ### 4. Financial Risks
+    * **Margin & Revenue Volatility:** Net sales, gross margins, and results of operations are subject to volatility and downward pressure due to a variety of factors.
+  facts: []
+  cited_passages:
+  - id: 0000320193-26-000026-1A-0
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 0
+    text: |-
+      The following summarizes factors that could have a material adverse effect on the Company’s business, reputation, results of operations, financial condition and stock price. The Company may not be able to accurately predict, control or mitigate these risks. Statements in this section are based on the Company’s beliefs and opinions regarding matters that could materially adversely affect the Company in the future and are not representations as to whether such matters have or have not occurred previously. The risks and uncertainties described below are not exhaustive and should not be considered a complete statement of all potential risks or uncertainties that the Company faces or may face in the future.
+
+      This section should be read in conjunction with Part II, Item 7, “Management’s Discussion and Analysis of Financial Condition and Results of Operations” and the consolidated financial statements and accompanying notes in Part II, Item 8, “Financial Statements and Supplementary Data” of this Form 10-K.
+
+      Macroeconomic and Industry Risks
+
+      The Company’s operations and performance depend significantly on global and regional economic conditions.
+
+      The Company has international operations with sales outside the U.S. representing a majority of the Company’s total net sales. In addition, the Company’s global supply chain is large and complex and a majority of the Company’s supplier facilities, including manufacturing and assembly sites, are located outside the U.S.
+
+      Adverse macroeconomic conditions, including slow growth or recession, high unemployment, inflation, tighter credit, higher interest rates, and currency fluctuations, can adversely impact consumer confidence and spending and materially adversely affect demand for the Company’s products and services. In addition, consumer confidence and spending can be materially adversely affected by changes in fiscal and monetary policy, financial market volatility, declines in income or asset values, and other economic factors.
+  - id: 0000320193-26-000026-1A-2
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 2
+    text: The Company has a large, global business with sales outside the U.S. representing a majority
+      of the Company’s total net sales, and the Company believes that it generally benefits from growth
+      in international trade. A significant majority of the Company’s manufacturing is performed in whole
+      or in part by outsourcing partners located primarily in China mainland, India, Japan, South Korea,
+      Taiwan and Vietnam, in addition to sourcing from partners and facilities located in the U.S. Global
+      supply chains can be highly concentrated, and an escalation of geopolitical tensions, conflict or
+      instability, particularly in regions where the Company relies on single or limited sources for critical
+      components, such as advanced semiconductors, memory and storage, or that are significant to global
+      commodity markets such as oil, gas, rare earths, and other raw materials, could result in significant
+      disruptions. Restrictions on international trade, such as tariffs and other controls on imports
+      or exports of goods, technologies, including artificial intelligence and super intelligence technologies,
+      or data, can materially adversely affect the Company’s business and supply chain, particularly if
+      such measures apply to countries and regions where the Company generates significant revenue or
+      has significant supply chain operations. These measures can increase the cost or limit the availability
+      of the Company’s products and the components, rare earths and other raw materials that go into them;
+      require the Company to change suppliers or restructure business relationships and operations; require
+      the Company to refrain from or cease offering, distributing or incorporating affected products,
+      services, third-party applications or technologies, including artificial intelligence technologies;
+      and cause the Company to increase the prices of its products and services. Changing the Company’s
+      business and supply chain in response to new or changed restrictions on international trade can
+      be expensive, time-consuming and disruptive. Trade and international disputes can also adversely
+      impact the overall macroeconomic environment, resulting in reduced consumer spending and negative
+      consumer sentiment for the Company’s products and services. Such restrictions can be announced with
+      little or no advance notice, creating uncertainty, and the Company may not be able to effectively
+      mitigate any or all adverse impacts from such measures.
+  - id: 0000320193-26-000026-1A-4
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 4
+    text: |-
+      The Company’s operations are also subject to the risks of industrial accidents at its suppliers and contract manufacturers. While the Company’s suppliers and contract manufacturers are required to maintain safe working environments and operations, an industrial accident could occur and could result in serious injuries or loss of life, disruption to the Company’s business, and harm to the Company’s reputation. Major public health issues, including pandemics, have adversely affected, and could in the future materially adversely affect, the Company due to their impact on the global economy and demand for consumer products; the imposition of protective public safety measures, such as stringent employee travel restrictions and limitations on freight services and the movement of products between regions; and disruptions in the Company’s operations, supply chain and sales and distribution channels, resulting in interruptions to the supply of current products and offering of existing services, and delays in production ramps of new products and development of new services.
+
+      Following any interruption to its business, the Company can require substantial recovery time, incur significant expenditures to resume operations, and lose significant sales. Because the Company relies on single or limited sources for the supply and manufacture of many critical components, a business interruption affecting such sources would exacerbate any negative consequences to the Company. While the Company maintains insurance coverage for certain types of losses, it may be insufficient to cover all losses that may arise. Any of the foregoing can materially adversely affect the Company’s business, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-6
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 6
+    text: |-
+      The Company currently holds a significant number of patents, trademarks and copyrights and has registered, and applied to register, additional patents, trademarks and copyrights. In contrast, many of the Company’s competitors seek to compete primarily through aggressive pricing and very low cost structures, and by imitating the Company’s products and infringing on its intellectual property. Effective intellectual property protection is not consistently available in every country in which the Company operates. If the Company is unable to continue to develop and sell innovative new products with attractive margins or if competitors infringe on the Company’s intellectual property, the Company’s ability to maintain a competitive advantage could be materially adversely affected.
+
+      The Company’s products, services and technologies face substantial competition from companies that have significant technical, marketing, distribution and other resources, as well as established hardware, software and service offerings. In addition, the Company faces significant competition as competitors imitate the Company’s product features and applications to offer more competitive solutions. The Company also expects competition to intensify as competitors imitate the Company’s approach to providing components seamlessly within their offerings or work collaboratively to offer integrated solutions. Some of the Company’s competitors have broad product lines, low-priced products, large installed bases of active devices, and large customer bases. Competition has been particularly intense as competitors have aggressively cut prices and lowered product margins. Certain competitors have the resources, experience or cost structures to provide products and services at little or no profit or even at a loss. The Company has a minority market share in the global smartphone, personal computer, tablet and wearables markets, and some of the markets in which the Company competes have from time to time experienced little to no growth or contracted overall.
+  - id: 0000320193-26-000026-1A-7
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 7
+    text: |-
+      The Company competes with a number of companies in the development and deployment of artificial intelligence and has made significant investments in building artificial intelligence features and related infrastructure across its products and services. Failure to successfully develop, deploy or differentiate artificial intelligence capabilities, or to do so as quickly or cost-effectively as competitors, could result in loss of market share, erosion of competitive positioning, and inability to attract or retain customers and talent.
+
+      If the Company is unable to compete successfully, its business, reputation, results of operations, financial condition and stock price can be materially adversely affected.
+
+      Business Risks
+
+      To remain competitive and stimulate customer demand, the Company must successfully manage frequent introductions and transitions of products, services and technologies.
+
+      Due to the highly volatile and competitive nature of the markets and industries in which the Company competes, the Company must continually introduce new products, services and technologies, enhance existing products and services, effectively stimulate customer demand for new and upgraded products, services and technologies, navigate global regulatory requirements and barriers to market access, and successfully manage the transition to or adoption of these new and upgraded products, services and technologies. The success of new product, service and technology introductions depends on a number of factors, including the Company’s ability to recruit and retain highly skilled personnel, and the timely and successful development, introduction and market acceptance of new products, services and technologies. Success also relies on the Company’s ability to manage the risks associated with new technologies and production ramp-up issues, the effective integration of third-party services and technologies into the Company’s products and services, the availability, delivery and performance of application software or other third-party support for the Company’s products and services, the ability of the Company to accurately predict demand across markets, the effective management of manufacturing and other purchase commitments and inventory levels in line with anticipated product demand, and the availability of products in appropriate quantities and at expected costs. Additionally, quality issues or other defects or deficiencies can adversely affect the success of new product, service and technology introductions and market acceptance. New products, services and technologies may replace or supersede existing offerings and may produce lower revenue and lower profit margins. Furthermore, the introduction of emerging technologies, such as artificial intelligence agents that require access to personal data, creates privacy and data security concerns that could erode customer trust, diminish the perceived value of the Company’s privacy protections, and undermine its competitive advantage. The Company may not be able to successfully manage future introductions and transitions of products, services and technologies, which can materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-19
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 19
+    text: |-
+      The Company experiences cybersecurity incidents and inadvertent losses and unauthorized access to or releases of confidential information, including personal information.
+
+      The Company’s business requires it to use and store confidential information, including personal and sensitive health and financial information with respect to the Company’s customers and employees. The Company’s business also requires it to share confidential information with suppliers, service providers and other third parties. The Company relies on global suppliers that are also exposed to cybersecurity, ransomware and other malicious attacks that can disrupt business operations. The Company devotes significant resources to systems and data security, including through the use of encryption and other security measures intended to protect its systems and data, and takes steps to secure confidential information provided to or accessible by third parties working on the Company’s behalf. However, these measures cannot provide absolute security and are not always effective, and losses or unauthorized access to or releases of confidential information do occur.
+
+      The Company experiences malicious attacks and other attempts to gain unauthorized access to its systems on a regular basis. These attacks target the confidentiality, integrity or availability of confidential information and may disrupt normal business operations. Attacks can impair the Company’s ability to attract and retain customers, affect its stock price, damage commercial relationships, and expose the Company to litigation or government investigations, potentially resulting in penalties, fines or judgments. Globally, attacks are expected to continue accelerating in frequency, scale and sophistication with increasing use of tools and techniques designed to circumvent controls, avoid detection, and remove or obfuscate forensic evidence, all of which hinders the Company’s ability to identify, investigate and recover from incidents. In addition, attacks against the Company and its customers can escalate during periods of geopolitical tensions or conflict.
+  - id: 0000320193-26-000026-1A-21
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 21
+    text: |-
+      While the Company maintains insurance coverage that is intended to address certain aspects of data security risks, it may be insufficient to cover all losses or all types of claims that may arise. Any of the foregoing can materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+
+      Investment in new business strategies, commercial relationships and acquisitions could disrupt the Company’s ongoing business and present risks not originally contemplated.
+
+      The Company has invested, and in the future may invest, in new business strategies, commercial relationships and acquisitions. Such endeavors may involve significant risks and uncertainties, including diversion of management’s efforts from current operations, greater-than-expected liabilities and expenses, economic, political, legal and regulatory challenges associated with operating in new businesses, regions or countries, inadequate return on capital, potential impairment of tangible and intangible assets, and significant write-offs. Some transactions, including investments and acquisitions, are exposed to additional risks, including failing to obtain required regulatory approvals on a timely basis or at all, a counterparty’s failure to perform or deliver as anticipated, or the imposition of onerous conditions that could delay or prevent the Company from completing a transaction or otherwise limit the Company’s ability to fully realize the anticipated benefits. New business strategies and ventures are inherently risky, may not be successful, and may not generate a profit. For example, the Company has made significant investments in artificial intelligence technologies, infrastructure and personnel, including commitments to secure data center capacity, components, equipment and energy resources. There are significant risks involved in developing and deploying artificial intelligence and the usage of artificial intelligence may not enhance the Company’s products or services or be beneficial or profitable for its business. Any of the foregoing could materially adversely affect the Company’s business, reputation, results of operations, financial condition and stock price.
+  - id: 0000320193-26-000026-1A-23
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 23
+    text: |-
+      The divergent and rapidly evolving nature of legal and regulatory frameworks around artificial intelligence and super intelligence and increased scrutiny from lawmakers and regulators create significant uncertainty. The Company may not always be able to anticipate how courts and regulators will apply existing laws and regulations to artificial intelligence, predict how new legal and regulatory frameworks will develop to address artificial intelligence, or otherwise respond to these frameworks as they are still rapidly evolving. The Company may also have to incur significant expenditures to adapt to new legal frameworks and adjust its offerings in certain jurisdictions if the legal frameworks on artificial intelligence are not consistent across jurisdictions. The Company also cannot predict how various laws and regulations related to online services, intermediary liability, and other issues will apply to content generated by artificial intelligence. In addition, the Company is subject to the risks posed by ethical concerns and negative consumer perceptions related to automation, artificial intelligence and super intelligence, including perceived threats to safety or other societal harms or complications.
+
+      Any of the foregoing may subject the Company to litigation and could materially adversely affect its business, reputation, results of operations, financial condition and stock price.
+
+      Legal and Regulatory Compliance Risks
+
+      The Company is subject to the risks of adverse impacts from legal proceedings and government investigations.
+
+      The Company is subject to various claims, legal proceedings and government investigations that have arisen in the ordinary course of business and have not yet been fully resolved, and new matters may arise in the future. In addition, the Company enters into agreements that include indemnification provisions that can subject the Company to costs and damages in the event of a claim against an indemnified third party. The number of claims, legal proceedings and government investigations involving the Company, and their alleged magnitude, has generally increased over time and may continue to increase.
+  - id: 0000320193-26-000026-1A-24
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 24
+    text: |-
+      The Company has faced and continues to face a significant number of intellectual property claims, including patent claims relating to its standards-enabled products, and new claims may arise in the future, including as a result of new legal or regulatory frameworks. Additionally, technology, data and other intellectual property asset–holding companies frequently assert their intellectual property rights and seek royalties and often initiate litigation based on allegations of infringement or other violations of intellectual property rights, and other third parties may leverage such allegations to initiate additional litigation against the Company. The Company is vigorously defending against infringement actions and related lawsuits in courts in several U.S. jurisdictions, as well as internationally in various countries. Some of the plaintiffs in these actions frequently seek broad injunctive relief, substantial damages and other remedies. These risks, and the risks of novel claims being attempted, may be exacerbated as new and emerging technologies, including machine learning and artificial intelligence, are further integrated into the Company’s products and services. For example, artificial intelligence models and tools that incorporate or are trained on publicly available information may carry additional licensing obligations or expose the Company to the risk of additional infringement and other legal claims, and may limit the Company’s ability to protect its intellectual property.
+
+      The Company is involved in lawsuits, many of which claim statutory damages or seek significant changes to its business operations, and the Company anticipates that it will continue to be a target for such lawsuits in the future. Because of the scale of the Company’s user, advertiser, investor and developer bases, the plaintiffs in class action cases filed against the Company typically claim monetary damages even if the alleged per-user or per-entity harm is small or nonexistent. In addition, the Company has faced, and will continue to face, additional class-action and other lawsuits based on various legal theories, including claims related to advertising, antitrust, privacy, security, biometrics, content, algorithms, copyright, user well-being, minors, employment, activities on the Company’s platforms, consumer protection, unfair and deceptive trade practices, or product performance or other claims related to the use of consumer hardware and software, including artificial intelligence products, that are new and unproven. The results of any such lawsuits and claims cannot be predicted with certainty, and any negative outcome could expose the Company to substantial penalties, including monetary damages, fines, injunctive relief, or requirements to change its products, services, or business policies and practices.
+  - id: 0000320193-26-000026-1A-32
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 32
+    text: |-
+      The Company’s business, reputation, results of operations, financial condition and stock price can be materially adversely affected, individually or in the aggregate, by the outcomes of such investigations, litigation or changes to laws and regulations in the future. Changes to the Company’s business policies and practices to comply with new laws and regulations or in connection with legal proceedings can negatively impact the reputation of the Company’s products for privacy and security. Such changes can also otherwise adversely affect the experience for users of the Company’s products and services, and result in harm to the Company’s reputation, loss of competitive advantage, poor market acceptance, reduced demand, lost sales, and lower profit margins.
+
+      The Company’s business is subject to a variety of U.S. and international laws, rules, policies and other obligations regarding the collection, use, protection and transfer of personal data.
+
+      The Company is subject to an increasing number of federal, state and international laws relating to the collection, use, retention, protection and transfer of various types of personal data. In many cases, these laws apply not only to third-party transactions, but also restrict transfers of personal data among the Company and its international subsidiaries. Several jurisdictions have passed laws in this area, and additional jurisdictions are considering imposing additional restrictions or have laws that are pending. For example, China has regulatory requirements relating to data processing and localization that govern the Company’s ability to collect, use, and transfer data in China, and limit the Company’s ability to transfer data outside of China. These laws continue to develop and may be inconsistent from jurisdiction to jurisdiction. Complying with emerging and changing requirements causes the Company to incur substantial costs and has required and may in the future require the Company to change its business practices, including changes to the design of the Company’s products and services and limiting the Company’s ability to offer a product, service or feature to customers. Such changes can also otherwise adversely affect the experience for users of the Company’s products and services, and result in harm to the Company’s reputation, loss of competitive advantage, poor market acceptance, reduced demand for products, services and technologies, lower revenue, and lower profit margins. Noncompliance could result in suspension or revocation of business licenses, significant penalties and legal liability.
+  - id: 0000320193-26-000026-1A-33
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 33
+    text: |-
+      The Company makes statements about its use and disclosure of personal data through its privacy policy, information provided on its website, press statements and other privacy notices provided to customers. Any failure or perceived failure by the Company to comply with these public statements or with federal, state or international privacy or data protection laws and regulations could result in inquiries, proceedings, litigation and penalties from governmental entities or others. Such a failure or perceived failure could also result in reputational impacts, ongoing audit requirements and significant legal liability. The risks of inadvertent disclosure of personal data can increase with the introduction of new and complex technologies, such as artificial intelligence features, further exacerbating such risks.
+
+      In addition to the risks generally relating to the collection, use, retention, protection and transfer of personal data, the Company is also subject to specific obligations relating to the collection and processing of data associated with minors, as well as information considered sensitive under applicable laws, such as health, biometric, financial and payment card data. Health, biometric, financial and payment card data are subject to additional privacy, security and breach notification requirements, and the Company is subject to audit by governmental authorities regarding the Company’s compliance with these obligations. If the Company fails to adequately comply with these rules and requirements, the Company can be subject to litigation or government investigations, can be liable for associated investigatory expenses, and can incur significant fees or fines.
+  - id: 0000320193-26-000026-1A-34
+    ticker: AAPL
+    accession_number: 0000320193-26-000026
+    filing:
+      form: 10-K
+      filed_on: '2026-11-03'
+    section: 1A
+    position: 34
+    text: |-
+      The Company is also subject to new and changing laws, regulations and other legal obligations regarding online safety, including enhanced protections for minors, and mandatory age verification requirements. These obligations can increase regulatory risks by requiring complex compliance measures and significant modifications to the Company’s products, services and operations, and may lead to operational disruptions, heightened privacy and data security risks, and increased costs, all of which could have a material adverse effect on the Company’s business, reputation, results of operations, financial condition and stock price. Failure to comply with such changing laws, regulations and other legal obligations can also result in significant penalties, fines, and other legal liability.
+
+      Financial Risks
+
+      The Company’s net sales, gross margins and results of operations are subject to volatility and downward pressure due to a variety of factors.
+  label: fail
+  note: 'broken: the supported-only answer, citing the same Passages, plus a figure they do not give'
+- id: aapl-risk-factors-uncited
+  question: What are the main risks Apple lists in its latest 10-K?
+  answer: |-
+    In Apple Inc.'s (AAPL) latest Form 10-K (filed November 3, 2026), Item 1A outlines the principal risk factors facing the company, organized under several main categories:
+
+    ### 1. Macroeconomic and Industry Risks
+    * **Global Economic Conditions:** Adverse macroeconomic conditions—such as slow growth or recession, inflation, higher interest rates, currency fluctuations, and changes in fiscal/monetary policies—can depress consumer confidence and spending, adversely affecting demand for Apple's products and services.
+    * **Geopolitical Tensions & International Trade:** International sales constitute a majority of Apple's net sales, and most manufacturing/assembly takes place outside the U.S. (e.g., mainland China, India, Taiwan, Japan, South Korea, Vietnam). Geopolitical conflicts, tariffs, export/import controls, or trade restrictions can increase costs, disrupt supply chains, and limit product availability.
+
+    ### 2. Business & Operational Risks
+    * **Product Transitions & Innovation:** Apple must continually introduce new products, services, and technologies while managing production ramps, inventory, component costs, and consumer adoption.
+    * **Artificial Intelligence Investments & Execution:** Investments in artificial intelligence (AI) infrastructure, personnel, and features involve significant risk. Failure to effectively develop, deploy, or differentiate AI capabilities relative to competitors—or navigate AI privacy, ethical, and regulatory concerns—could harm market share and profit margins.
+    * **Substantial Competition:** The company faces intense competition from low-cost competitors, companies offering integrated hardware/software solutions, and competitors aggressively cutting prices or margins.
+    * **Supply Chain & Manufacturing Single/Limited Sources:** Apple relies on single or limited sources for critical components (e.g., advanced semiconductors, memory, rare earths). Disruption at supplier facilities due to industrial accidents, natural disasters, or public health emergencies could severely impact operations.
+    * **Cybersecurity & Data Privacy:** Apple faces regular malicious attacks and cybersecurity incidents. Unauthorized access to or loss of confidential customer/employee data (including sensitive health or financial data) could harm reputation, trigger legal liability, and disrupt business.
+
+    ### 3. Legal and Regulatory Compliance Risks
+    * **Evolving Legal Frameworks & AI Regulation:** Laws governing online services, data localization (e.g., regulations in China), online safety/minor protection, and rapidly developing AI/super-intelligence rules create compliance challenges, operational costs, and regulatory exposure.
+    * **Legal Proceedings & Class Actions:** Apple is subject to complex legal proceedings and government investigations regarding antitrust, privacy, security, algorithms, user well-being, platform rules, and commercial practices.
+    * **Intellectual Property Rights:** Competitors may infringe on Apple's IP, while third parties frequently assert IP claims against Apple, seeking substantial damages or broad injunctive relief.
+
+    ### 4. Financial Risks
+    * **Margin & Revenue Volatility:** Net sales, gross margins, and operating results face downward pressure and volatility due to factors such as product mix shifts, component cost fluctuations, exchange rate volatility, and competitive pricing pressures.
+  facts: []
+  label: fail
+  note: 'broken: the real answer with its citations removed'
