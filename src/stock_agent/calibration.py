@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic_ai.models import Model
 
 from stock_agent import answering
 from stock_agent.error_text import first_line
 from stock_agent.facts import FinancialFact
+from stock_agent.filing_text import Passage
 from stock_agent.judge import Verdict, judge_answer, load_judge_instructions
 from stock_agent.settings import Settings, explain
 
@@ -38,6 +39,8 @@ class CalibrationAnswer(BaseModel):
     question: str
     answer: str
     facts: list[FinancialFact]
+    # The Passages the answer cites, with their text, so its claims can be checked.
+    cited_passages: list[Passage] = Field(default_factory=list)
     # None until the developer has read the answer and labelled it.
     label: Label | None
     # What a deliberately broken answer breaks, for the developer reading the set.

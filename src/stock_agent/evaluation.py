@@ -11,7 +11,7 @@ import gzip
 import hashlib
 import io
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -25,12 +25,13 @@ from langfuse.api import DatasetItem
 from opentelemetry.sdk.trace.export import SpanExporter
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic_ai.embeddings import EmbeddingModel
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 
 from stock_agent import answering, db, ingestion
+from stock_agent.agent import cited_passages
 from stock_agent.calibration import CalibrationAnswer, write_calibration_set
 from stock_agent.error_text import first_line
 from stock_agent.experiment import (
@@ -39,6 +40,7 @@ from stock_agent.experiment import (
     EvalLangfuse,
 )
 from stock_agent.facts import FinancialFact, FinancialMetric, Ticker, describe_value
+from stock_agent.filing_text import Passage
 from stock_agent.judge import Verdict, judge_answer, load_judge_instructions
 from stock_agent.prompt import Instructions, repository_instructions
 from stock_agent.revision import git_commit
@@ -78,12 +80,24 @@ class ExpectedFact(BaseModel):
         )
 
 
+class ExpectedSection(BaseModel):
+    """A Filing Section a correct answer must cite a Passage of."""
+
+    ticker: Ticker
+    section: str
+
+    def describe(self) -> str:
+        return f"{self.ticker} Item {self.section}"
+
+
 class GoldenQuestion(BaseModel):
-    """One question of the golden dataset; no expected facts means the answer must have none."""
+    """One question of the golden dataset. No expected facts means the answer must have none;
+    no expected sections means it must cite no Passage."""
 
     id: str
     question: str
     expected_facts: list[ExpectedFact]
+    expected_sections: list[ExpectedSection] = Field(default_factory=list)
 
 
 GOLDEN_DATASET = TypeAdapter(list[GoldenQuestion])
@@ -102,9 +116,15 @@ class Result:
     verdict: Verdict | None = None
     # Why the judge gave no verdict on an answer, e.g. its own model error.
     judge_error: str | None = None
+    # The Passages the answer cites, with their text.
+    cited: list[Passage] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
+        return self.facts_passed and self.sections_passed
+
+    @property
+    def facts_passed(self) -> bool:
         if self.error is not None:
             return False
         if not self.question.expected_facts:
@@ -114,12 +134,39 @@ class Result:
             for expected in self.question.expected_facts
         )
 
+    @property
+    def sections_passed(self) -> bool:
+        """The answer cites exactly the expected Filing Sections: each of them, and no other,
+        so citing nothing or another Company's 10-K fails."""
+        if self.error is not None:
+            return False
+        return self._cited_sections() == self._expected_sections()
+
     def explanation(self) -> str:
         if self.error is not None:
             return self.error
-        if self.passed:
+        if self.facts_passed:
             return "every expected Financial Fact is in the answer"
         return f"expected {self.expected()}; answered {self.answered()}"
+
+    def sections_explanation(self) -> str:
+        if self.error is not None:
+            return self.error
+        if self.sections_passed:
+            return "the answer cites exactly the expected Filing Sections"
+        return f"expected {self.expected_sections()}; cited {self.cited_sections()}"
+
+    def expected_sections(self) -> str:
+        return ", ".join(sorted(self._expected_sections())) or "none"
+
+    def cited_sections(self) -> str:
+        return ", ".join(sorted(self._cited_sections())) or "none"
+
+    def _expected_sections(self) -> set[str]:
+        return {section.describe() for section in self.question.expected_sections}
+
+    def _cited_sections(self) -> set[str]:
+        return {f"{passage.ticker} Item {passage.section}" for passage in self.cited}
 
     def expected(self) -> str:
         expected = [fact.describe() for fact in self.question.expected_facts]
@@ -344,7 +391,8 @@ def _dataset_entry(question: GoldenQuestion) -> DatasetEntry:
         id=question.id,
         input={"question": question.question},
         expected_output={
-            "facts": [fact.model_dump(mode="json") for fact in question.expected_facts]
+            "facts": [fact.model_dump(mode="json") for fact in question.expected_facts],
+            "sections": [section.model_dump() for section in question.expected_sections],
         },
     )
 
@@ -380,7 +428,8 @@ def _run_experiment(
             failure = f"{_failure_kind(error)}: {answering.describe_model_failure(error)}"
             result = Result(question, "", [], failure)
         else:
-            result = Result(question, run.output.text, run.output.facts)
+            cited = cited_passages(run.all_messages(), run.output.citations)
+            result = Result(question, run.output.text, run.output.facts, cited=cited)
             try:
                 verdict = await judge_answer(
                     question.question,
@@ -401,13 +450,24 @@ def _run_experiment(
             "question_id": question.id,
             "text": result.text,
             "facts": [fact.model_dump(mode="json") for fact in result.facts],
+            "citations": [passage.id for passage in result.cited],
             "error": result.error,
         }
 
     def facts_correct(*, output: dict[str, Any], **_: Any) -> Evaluation:
         result = results[output["question_id"]]
         return Evaluation(
-            name="facts_correct", value=1.0 if result.passed else 0.0, comment=result.explanation()
+            name="facts_correct",
+            value=1.0 if result.facts_passed else 0.0,
+            comment=result.explanation(),
+        )
+
+    def sections_correct(*, output: dict[str, Any], **_: Any) -> Evaluation:
+        result = results[output["question_id"]]
+        return Evaluation(
+            name="sections_correct",
+            value=1.0 if result.sections_passed else 0.0,
+            comment=result.sections_explanation(),
         )
 
     def judge_pass(*, output: dict[str, Any], **_: Any) -> list[Evaluation]:
@@ -422,9 +482,17 @@ def _run_experiment(
 
     def facts_pass_rate(**_: Any) -> Evaluation:
         # Over the whole dataset: a question the SDK dropped still counts against the run.
-        passed = sum(result.passed for result in results.values())
+        passed = sum(result.facts_passed for result in results.values())
         return Evaluation(
             name="facts_pass_rate",
+            value=passed / len(dataset),
+            comment=f"{passed}/{len(dataset)} questions passed",
+        )
+
+    def sections_pass_rate(**_: Any) -> Evaluation:
+        passed = sum(result.sections_passed for result in results.values())
+        return Evaluation(
+            name="sections_pass_rate",
             value=passed / len(dataset),
             comment=f"{passed}/{len(dataset)} questions passed",
         )
@@ -446,8 +514,8 @@ def _run_experiment(
     experiment = recording.run_experiment(
         items,
         task,
-        evaluators=[facts_correct, judge_pass],
-        run_evaluators=[facts_pass_rate, judge_pass_rate],
+        evaluators=[facts_correct, sections_correct, judge_pass],
+        run_evaluators=[facts_pass_rate, sections_pass_rate, judge_pass_rate],
         metadata={
             "git_commit": git_commit(),
             "instructions_sha256": _sha256(instructions.text),
@@ -476,6 +544,7 @@ def save_answers(results: list[Result], path: Path) -> None:
             question=result.question.question,
             answer=result.text,
             facts=result.facts,
+            cited_passages=result.cited,
             label=None,
         )
         for result in results
@@ -493,16 +562,21 @@ def report(results: list[Result], experiment_url: str | None) -> str:
             lines.append(f"FAIL {result.question.id}: {result.question.question}")
             if result.error is not None:
                 lines.append(f"  {result.error}")
-            else:
+            if result.error is None and not result.facts_passed:
                 lines.append(f"  expected: {result.expected()}")
                 lines.append(f"  answered: {result.answered()}")
+            if result.error is None and not result.sections_passed:
+                lines.append(f"  expected sections: {result.expected_sections()}")
+                lines.append(f"  cited sections: {result.cited_sections()}")
         if result.verdict is not None:
             outcome = "pass" if result.verdict.passed else "fail"
             lines.append(f"  judge: {outcome} ({result.verdict.reason})")
         elif result.judge_error is not None:
             lines.append(f"  {result.judge_error}")
-    passed = sum(result.passed for result in results)
+    passed = sum(result.facts_passed for result in results)
     lines.append(f"Facts pass rate: {passed}/{len(results)}")
+    passed = sum(result.sections_passed for result in results)
+    lines.append(f"Filing Sections pass rate: {passed}/{len(results)}")
     lines.append(_judge_pass_rate(results))
     lines.append(f"Langfuse experiment: {experiment_url or 'link unavailable'}")
     return "\n".join(lines)

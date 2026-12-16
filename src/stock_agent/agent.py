@@ -6,7 +6,7 @@ from fastmcp.client.transports import StdioTransport
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.mcp import MCPToolset
-from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.messages import ModelMessage, ToolReturnPart
 
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL, FinancialFact
 from stock_agent.filing_text import SEARCH_FILINGS_TOOL, Citation, Passage
@@ -83,11 +83,7 @@ def facts_must_come_from_tool(ctx: RunContext[None], answer: Answer) -> Answer:
 
 
 def citations_must_come_from_search(ctx: RunContext[None], answer: Answer) -> Answer:
-    returned = [
-        Citation.of(Passage.model_validate(passage))
-        for result in _tool_results(ctx, SEARCH_FILINGS_TOOL)
-        for passage in result
-    ]
+    returned = [Citation.of(passage) for passage in _searched_passages(ctx.messages)]
     invented = [citation for citation in answer.citations if citation not in returned]
     if invented:
         raise ModelRetry(
@@ -99,16 +95,31 @@ def citations_must_come_from_search(ctx: RunContext[None], answer: Answer) -> An
     return answer
 
 
+def cited_passages(messages: list[ModelMessage], citations: list[Citation]) -> list[Passage]:
+    """The Passages the citations name, with their text, as the search returned them."""
+    by_id = {passage.id: passage for passage in _searched_passages(messages)}
+    return [by_id[citation.passage_id] for citation in citations]
+
+
 def _facts_returned_by_tool(ctx: RunContext[None]) -> list[FinancialFact]:
     return [
-        FinancialFact.model_validate(fact) for fact in _tool_results(ctx, GET_FINANCIAL_FACT_TOOL)
+        FinancialFact.model_validate(fact)
+        for fact in _tool_results(ctx.messages, GET_FINANCIAL_FACT_TOOL)
     ]
 
 
-def _tool_results(ctx: RunContext[None], tool_name: str) -> list[Any]:
+def _searched_passages(messages: list[ModelMessage]) -> list[Passage]:
+    return [
+        Passage.model_validate(passage)
+        for result in _tool_results(messages, SEARCH_FILINGS_TOOL)
+        for passage in result
+    ]
+
+
+def _tool_results(messages: list[ModelMessage], tool_name: str) -> list[Any]:
     """What each successful call of the tool returned in this conversation."""
     results = []
-    for message in ctx.messages:
+    for message in messages:
         for part in message.parts:
             # A tool error (e.g. data not available) also arrives as a return part,
             # marked "retried" and carrying the error text instead of a result.

@@ -35,6 +35,7 @@ from stock_agent.evaluation import (
 )
 from stock_agent.experiment import DATASET_NAME
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
+from stock_agent.filing_text import SEARCH_FILINGS_TOOL
 from stock_agent.ingestion import COMPANY_FACTS_URL, COMPANY_TICKERS_URL
 from stock_agent.judge import judge, load_judge_instructions
 from stock_agent.prompt import repository_instructions
@@ -101,6 +102,8 @@ def langfuse(monkeypatch) -> Langfuse:
 @pytest.fixture
 def model_key(monkeypatch) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    # The agent's data server embeds search queries with the fake embedding model.
+    monkeypatch.setenv("STOCK_AGENT_EMBEDDING_MODEL", "test")
 
 
 def judge_answering(passed: bool, reason: str, seen: list | None = None) -> FunctionModel:
@@ -244,7 +247,8 @@ def test_each_question_is_upserted_into_the_langfuse_dataset_by_its_id(
                 "period_end": "2025-09-27",
                 "value": 416161000000,
             }
-        ]
+        ],
+        "sections": [],
     }
 
 
@@ -370,7 +374,9 @@ REPOSITORY_ROOT = Path(__file__).parents[1]
 REPOSITORY_EVALS = REPOSITORY_ROOT / "evals"
 
 
-def test_every_expected_fact_in_the_golden_dataset_is_what_the_snapshot_ingests(test_database):
+def test_every_expected_fact_and_section_in_the_golden_dataset_is_what_the_snapshot_ingests(
+    test_database,
+):
     database_url = eval_database_url(test_database)
     model_settings = ModelSettings(google_api_key=SecretStr("test-key"))
     snapshot = REPOSITORY_EVALS / "snapshot"
@@ -383,6 +389,11 @@ def test_every_expected_fact_in_the_golden_dataset_is_what_the_snapshot_ingests(
                 ingested = db.find_facts(conn, expected.metric, expected.ticker)
                 assert any(expected.matches(fact) for fact in ingested), (
                     f"{question.id}: {expected.describe()} is not in the snapshot"
+                )
+            for section in question.expected_sections:
+                passages = db.find_passages(conn, section.ticker)
+                assert any(p.section == section.section for p in passages), (
+                    f"{question.id}: {section.describe()} is not in the snapshot"
                 )
         # The question about Costco expects no data, so COST must stay out of the snapshot.
         assert not db.has_company(conn, "COST")
@@ -784,3 +795,143 @@ def test_the_eval_workflow_runs_when_any_module_stock_eval_imports_changes():
         for name in modules
     }
     assert files - paths == set()
+
+
+# Text questions: the answer cites Passages, checked by Filing Section.
+
+APPLE_RISKS_QUESTION = """\
+- id: aapl-risk-factors
+  question: What are the main risks Apple lists in its latest 10-K?
+  expected_facts: []
+  expected_sections:
+    - ticker: AAPL
+      section: 1A
+"""
+
+
+def llm_citing(cite) -> FunctionModel:
+    """Stand-in LLM: search Apple's 10-K once, then answer citing what `cite` makes of the
+    Passages returned."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns = [
+            p
+            for p in messages[-1].parts
+            if isinstance(p, ToolReturnPart) and p.tool_name == SEARCH_FILINGS_TOOL
+        ]
+        if not returns:
+            args = {"ticker": "AAPL", "query": "main risks"}
+            return ModelResponse(parts=[ToolCallPart(SEARCH_FILINGS_TOOL, args)])
+        content = returns[0].content
+        passages = json.loads(content) if isinstance(content, str) else content
+        final = {"text": "Apple lists competition among its risks.", "facts": [],
+                 "citations": cite(passages)}  # fmt: skip
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    return FunctionModel(respond)
+
+
+def cite_first(passages: list[dict]) -> list[dict]:
+    first = passages[0]
+    return [{"passage_id": first["id"], "ticker": first["ticker"], "filing": first["filing"],
+             "section": first["section"]}]  # fmt: skip
+
+
+def test_a_text_answer_citing_the_expected_filing_section_passes(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_RISKS_QUESTION)
+
+    with agent.override(model=llm_citing(cite_first)):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 0
+    assert "PASS aapl-risk-factors" in out
+    assert "Filing Sections pass rate: 1/1" in out
+
+
+def test_a_text_answer_citing_nothing_fails_and_reports_the_sections(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_RISKS_QUESTION)
+
+    with agent.override(model=llm_citing(lambda passages: [])):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    assert "FAIL aapl-risk-factors: What are the main risks Apple lists" in out
+    assert "  expected sections: AAPL Item 1A" in out
+    assert "  cited sections: none" in out
+    assert "Filing Sections pass rate: 0/1" in out
+
+
+def test_a_text_answer_citing_another_companys_10k_fails(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    nvidia_question = APPLE_RISKS_QUESTION.replace("aapl-", "nvda-").replace("AAPL", "NVDA")
+    (evals_dir / "dataset.yaml").write_text(nvidia_question)
+
+    with agent.override(model=llm_citing(cite_first)):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    assert "  expected sections: NVDA Item 1A" in out
+    assert "  cited sections: AAPL Item 1A" in out
+
+
+def test_a_question_expecting_no_filing_section_fails_when_the_answer_cites_one(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(COSTCO_QUESTION)
+
+    with agent.override(model=llm_citing(cite_first)):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    assert "  expected sections: none" in out
+    assert "  cited sections: AAPL Item 1A" in out
+    # The Financial Facts check, which this answer passes, is not reported as failing.
+    assert "  expected: " not in out
+
+
+def test_each_text_answer_gets_a_filing_sections_score_and_the_run_its_pass_rate(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_RISKS_QUESTION)
+
+    with agent.override(model=llm_citing(lambda passages: [])):
+        assert run_eval(evals_dir, langfuse) == 1
+
+    item_score = next(s for s in langfuse.server.scores if s["name"] == "sections_correct")
+    assert item_score["value"] == 0
+    assert item_score["comment"] == "expected AAPL Item 1A; cited none"
+    run_score = next(s for s in langfuse.server.scores if s["name"] == "sections_pass_rate")
+    assert run_score["value"] == 0
+    assert run_score["datasetRunId"]
+    facts_score = next(s for s in langfuse.server.scores if s["name"] == "facts_correct")
+    assert facts_score["value"] == 1
+
+
+def test_save_answers_includes_the_cited_passages_with_their_text(
+    model_key, capfd, evals_dir, langfuse, test_database, tmp_path
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_RISKS_QUESTION)
+    saved = tmp_path / "answers.yaml"
+    cited: list[dict] = []
+
+    def cite_and_keep(passages: list[dict]) -> list[dict]:
+        cited.append(passages[0])
+        return cite_first(passages)
+
+    with agent.override(model=llm_citing(cite_and_keep)):
+        assert run_eval(evals_dir, langfuse, "--save-answers", str(saved)) == 0
+
+    [entry] = yaml.safe_load(saved.read_text())
+    [passage] = entry["cited_passages"]
+    assert passage["id"] == cited[0]["id"]
+    assert passage["text"] == cited[0]["text"]
+    assert passage["filing"] == {"form": "10-K", "filed_on": "2026-11-03"}
