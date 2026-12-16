@@ -435,6 +435,7 @@ def _run_experiment(
                     question.question,
                     result.text,
                     result.facts,
+                    result.cited,
                     judge_instructions,
                     model,
                     capabilities=[recording.capability],

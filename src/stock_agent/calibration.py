@@ -160,7 +160,12 @@ async def _judge_all(
     for entry in entries:
         try:
             verdict = await judge_answer(
-                entry.question, entry.answer, entry.facts, instructions, model
+                entry.question,
+                entry.answer,
+                entry.facts,
+                entry.cited_passages,
+                instructions,
+                model,
             )
         except answering.MODEL_FAILURES as error:
             # Not retried: a model error is a result to report.

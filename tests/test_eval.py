@@ -935,3 +935,29 @@ def test_save_answers_includes_the_cited_passages_with_their_text(
     assert passage["id"] == cited[0]["id"]
     assert passage["text"] == cited[0]["text"]
     assert passage["filing"] == {"form": "10-K", "filed_on": "2026-11-03"}
+
+
+def test_the_judge_sees_the_text_of_each_cited_passage_and_where_it_comes_from(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_RISKS_QUESTION)
+    seen: list = []
+    cited: list[dict] = []
+
+    def cite_and_keep(passages: list[dict]) -> list[dict]:
+        cited.append(passages[0])
+        return cite_first(passages)
+
+    with (
+        agent.override(model=llm_citing(cite_and_keep)),
+        judge.override(model=judge_answering(True, "Supported by its Passages.", seen)),
+    ):
+        assert run_eval(evals_dir, langfuse) == 0
+
+    _, messages = seen[0]
+    prompt = "".join(
+        str(part.content) for part in messages[0].parts if isinstance(part, UserPromptPart)
+    )
+    passage = cited[0]
+    assert f"AAPL 10-K filed 2026-11-03, Item 1A Risk Factors (Passage {passage['id']})" in prompt
+    assert passage["text"] in prompt

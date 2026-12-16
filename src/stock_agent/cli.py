@@ -10,7 +10,6 @@ from stock_agent import answering, db
 from stock_agent.agent import Answer
 from stock_agent.answering import build_model
 from stock_agent.error_text import first_line
-from stock_agent.filing_text import SECTION_TITLES
 from stock_agent.prompt import FetchPrompt, instructions_for_run
 from stock_agent.settings import Settings, explain
 from stock_agent.tracing import Tracing
@@ -25,14 +24,7 @@ def render(answer: Answer) -> str:
             f"- {fact.ticker} {fact.metric} FY{fact.fiscal_year} (period ended {fact.period_end}): "
             f"{fact.value:,} {fact.unit} — {fact.filing.form} filed {fact.filing.filed_on}"
         )
-    for citation in answer.citations:
-        section = " ".join(
-            filter(None, ["Item", citation.section, SECTION_TITLES.get(citation.section)])
-        )
-        lines.append(
-            f"- {citation.ticker} {citation.filing.form} filed {citation.filing.filed_on}, "
-            f"{section} (Passage {citation.passage_id})"
-        )
+    lines.extend(f"- {citation.describe()}" for citation in answer.citations)
     return "\n".join(lines)
 
 
