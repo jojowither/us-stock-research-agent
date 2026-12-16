@@ -656,6 +656,8 @@ def test_save_answers_writes_each_answer_unlabelled_for_the_calibration_set(
     assert entry["question"] == "What was Apple's revenue in FY2025?"
     assert entry["answer"] == "Apple's FY2025 revenue."
     assert entry["label"] is None
+    # An answer that cites nothing is written without an empty list of Passages.
+    assert "cited_passages" not in entry
     [fact] = entry["facts"]
     assert (fact["ticker"], fact["fiscal_year"], fact["period_end"], fact["value"]) == (
         "AAPL",

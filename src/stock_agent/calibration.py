@@ -133,7 +133,13 @@ def load_calibration_set(path: Path) -> list[CalibrationAnswer]:
 def write_calibration_set(entries: Sequence[CalibrationAnswer], path: Path) -> None:
     """Write `entries` to `path` in the calibration set's format, answers as text blocks so
     the developer can read them while labelling."""
-    raw = [entry.model_dump(mode="json") for entry in entries]
+    # An answer from Financial Facts alone cites nothing; leave the empty list out.
+    raw = [
+        entry.model_dump(
+            mode="json", exclude={"cited_passages"} if not entry.cited_passages else None
+        )
+        for entry in entries
+    ]
     path.write_text(
         yaml.dump(raw, Dumper=_BlockDumper, allow_unicode=True, sort_keys=False, width=100),
         encoding="utf-8",
