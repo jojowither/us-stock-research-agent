@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import threading
@@ -7,9 +8,15 @@ import httpx
 import psycopg
 import pytest
 from psycopg import sql
+from pydantic import SecretStr
 from pydantic_ai import models
+from pydantic_ai.embeddings import TestEmbeddingModel
 
 from stock_agent import ingestion
+from stock_agent.evaluation import snapshot_file
+from stock_agent.filings import SUBMISSIONS_URL
+from stock_agent.passages import EMBEDDING_DIMENSIONS
+from stock_agent.settings import IngestSettings
 
 models.ALLOW_MODEL_REQUESTS = False
 
@@ -28,6 +35,30 @@ SEC_SAMPLES = {
     ingestion.COMPANY_FACTS_URL.format(cik=19617): "companyfacts-JPM.json",
     ingestion.COMPANY_FACTS_URL.format(cik=1067983): "companyfacts-BRK-B.json",
 }
+
+
+# Real SEC files kept once in the evaluation snapshot, served to the tests as well.
+SNAPSHOT = Path(__file__).parents[1] / "evals" / "snapshot"
+AAPL_TEN_K_URL = (
+    "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm"
+)
+SNAPSHOT_SEC_URLS = [SUBMISSIONS_URL.format(cik=320193), AAPL_TEN_K_URL]
+
+
+class CountingEmbeddingModel(TestEmbeddingModel):
+    """The constant test embedding, at the stored dimensions, counting the texts embedded."""
+
+    def __init__(self) -> None:
+        super().__init__(dimensions=EMBEDDING_DIMENSIONS)
+        self.embedded: list[str] = []
+        # Raised by the next request instead of embedding, when set.
+        self.failure: Exception | None = None
+
+    async def embed(self, inputs, *, input_type, settings=None):
+        if self.failure is not None:
+            raise self.failure
+        self.embedded.extend([inputs] if isinstance(inputs, str) else inputs)
+        return await super().embed(inputs, input_type=input_type, settings=settings)
 
 
 @pytest.fixture
@@ -69,7 +100,7 @@ def test_database() -> str:
 def empty_database(test_database):
     """Start from a database with no tables, as on a fresh clone."""
     with psycopg.connect(test_database) as conn:
-        conn.execute("DROP TABLE IF EXISTS financial_facts, companies")
+        conn.execute("DROP TABLE IF EXISTS passages, financial_facts, companies")
         conn.execute("DROP EXTENSION IF EXISTS vector")
     return test_database
 
@@ -77,7 +108,10 @@ def empty_database(test_database):
 @pytest.fixture
 def sec_responses() -> dict[str, bytes]:
     """SEC response bodies by URL, from the samples; a test may add its own."""
-    return {url: (SAMPLES / name).read_bytes() for url, name in SEC_SAMPLES.items()}
+    responses = {url: (SAMPLES / name).read_bytes() for url, name in SEC_SAMPLES.items()}
+    for url in SNAPSHOT_SEC_URLS:
+        responses[url] = snapshot_file(SNAPSHOT, url).read_bytes()
+    return responses
 
 
 @pytest.fixture
@@ -87,7 +121,8 @@ def sec(monkeypatch, sec_responses):
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.headers["User-Agent"] == TEST_SEC_USER_AGENT
-        body = sec_responses.get(str(request.url))
+        url = str(request.url)
+        body = sec_responses.get(url) or _minimal_filing(url)
         if body is None:
             return httpx.Response(404)
         return httpx.Response(200, content=body)
@@ -95,13 +130,63 @@ def sec(monkeypatch, sec_responses):
     return httpx.MockTransport(respond)
 
 
+# A Company without a saved 10-K gets this one, so tests about its Financial Facts need
+# no 10-K of their own: one Item 1A long enough to be the Risk Factors.
+MINIMAL_TEN_K = (
+    "<html><body><div>Item 1A. Risk Factors</div>"
+    # Distinct paragraphs: text repeated on many pages is dropped as a header or footer.
+    + "".join(
+        f"<div>The Company faces the {a}{b} risk, which could harm its business.</div>"
+        for a in "abcdefghij"
+        for b in "abcdefghijkl"
+    )
+    + "<div>Item 1B. Unresolved Staff Comments</div><div>None.</div></body></html>"
+)
+
+
+def _minimal_filing(url: str) -> bytes | None:
+    """The SEC's answer for a Company with no saved submissions listing or 10-K."""
+    if url.startswith(SUBMISSIONS_URL.split("CIK")[0]):
+        cik = int(url.rsplit("CIK", 1)[1].removesuffix(".json"))
+        recent = {
+            # The Company's own CIK in the accession number keeps each Filing distinct.
+            "accessionNumber": [f"{cik:010d}-26-000001"],
+            "form": ["10-K"],
+            "primaryDocument": ["minimal.htm"],
+            "filingDate": ["2026-02-01"],
+            "reportDate": ["2025-12-31"],
+        }
+        return json.dumps({"filings": {"recent": recent}}).encode()
+    if url.endswith("26000001/minimal.htm"):
+        return MINIMAL_TEN_K.encode()
+    return None
+
+
+def ingest_settings() -> IngestSettings:
+    """Ingestion's settings from the environment, with a model key that only needs to be set."""
+    return IngestSettings(google_api_key=SecretStr("test-key"))
+
+
 @pytest.fixture
-def ingest(empty_database, sec):
-    """Run the stock-ingest entry point against the SEC samples."""
+def embedding_model() -> CountingEmbeddingModel:
+    return CountingEmbeddingModel()
+
+
+@pytest.fixture
+def ingest(empty_database, sec, embedding_model):
+    """Run the stock-ingest entry point against the SEC samples and a stand-in embedding
+    model. The model credentials only need to be set, and only for Ingestion: a test may
+    check what another command does without them."""
 
     def run(*tickers: str) -> int:
         # No spacing: the SEC is not really called, and one test checks the spacing.
-        return ingestion.main(list(tickers), transport=sec, request_gap=0)
+        return ingestion.main(
+            list(tickers),
+            transport=sec,
+            request_gap=0,
+            settings=ingest_settings(),
+            embedding_model=embedding_model,
+        )
 
     return run
 

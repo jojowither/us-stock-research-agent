@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.export import SpanExporter
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_ai.embeddings import EmbeddingModel
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 
@@ -40,7 +41,7 @@ from stock_agent.facts import FinancialFact, FinancialMetric, Ticker, describe_v
 from stock_agent.judge import Verdict, judge_answer, load_judge_instructions
 from stock_agent.prompt import Instructions, repository_instructions
 from stock_agent.revision import git_commit
-from stock_agent.settings import IngestSettings, Settings, explain
+from stock_agent.settings import IngestSettings, ModelSettings, Settings, explain
 
 # Relative to the working directory: the evaluation runs from a checkout's root.
 DEFAULT_EVALS_DIR = Path("evals")
@@ -133,9 +134,10 @@ def main(
     evals_dir: Path = DEFAULT_EVALS_DIR,
     langfuse_transport: httpx.BaseTransport | None = None,
     span_exporter: SpanExporter | None = None,
+    embedding_model: EmbeddingModel | None = None,
 ) -> int:
-    """Run the golden dataset. Tests replace Langfuse's REST API with `langfuse_transport`
-    and its trace endpoint with `span_exporter`."""
+    """Run the golden dataset. Tests replace Langfuse's REST API with `langfuse_transport`,
+    its trace endpoint with `span_exporter`, and the embedding model with `embedding_model`."""
     parser = argparse.ArgumentParser(
         prog="stock-eval",
         description="Run the golden dataset through the agent and check its Financial Facts.",
@@ -176,11 +178,7 @@ def main(
     except ValueError as error:
         print(f"stock-eval: {error}", file=sys.stderr)
         return 2
-    database_url = eval_database_url(settings.database_url)
-    if (problem := ingest_snapshot(database_url, evals_dir / SNAPSHOT_DIR)) is not None:
-        print(f"stock-eval: {problem}", file=sys.stderr)
-        return 2
-
+    # Before ingesting: embedding the snapshot's Passages is already a model request.
     recording = EvalLangfuse(langfuse, span_exporter, langfuse_transport)
     try:
         items = recording.sync_dataset([_dataset_entry(question) for question in dataset])
@@ -189,6 +187,12 @@ def main(
             f"stock-eval: cannot sync the golden dataset to Langfuse ({first_line(error)})",
             file=sys.stderr,
         )
+        return 2
+
+    database_url = eval_database_url(settings.database_url)
+    snapshot = evals_dir / SNAPSHOT_DIR
+    if (problem := ingest_snapshot(database_url, snapshot, settings, embedding_model)) is not None:
+        print(f"stock-eval: {problem}", file=sys.stderr)
         return 2
 
     instructions = Instructions(repository_instructions(), version=None)
@@ -234,9 +238,15 @@ def eval_database_url(database_url: str) -> str:
     return make_conninfo(database_url, dbname=f"{name}_eval")
 
 
-def ingest_snapshot(database_url: str, snapshot: Path) -> str | None:
-    """Empty the evaluation database and ingest every Company in the snapshot into it.
-    Returns why that failed, or None."""
+def ingest_snapshot(
+    database_url: str,
+    snapshot: Path,
+    model_settings: ModelSettings,
+    embedding_model: EmbeddingModel | None = None,
+) -> str | None:
+    """Empty the evaluation database and ingest every Company in the snapshot into it,
+    embedding its Passages with the evaluation's model credentials. Returns why that failed,
+    or None."""
     try:
         _create_empty_database(database_url)
     except db.DatabaseUnreachable as error:
@@ -253,7 +263,12 @@ def ingest_snapshot(database_url: str, snapshot: Path) -> str | None:
             tickers,
             transport=_snapshot_transport(snapshot),
             request_gap=0,
-            settings=IngestSettings(database_url=database_url, sec_user_agent=SNAPSHOT_USER_AGENT),
+            settings=IngestSettings(
+                database_url=database_url,
+                sec_user_agent=SNAPSHOT_USER_AGENT,
+                **{name: getattr(model_settings, name) for name in ModelSettings.model_fields},
+            ),
+            embedding_model=embedding_model,
         )
     if exit_code != 0:
         return f"ingesting the SEC data snapshot failed ({_first_problem(output.getvalue())})"
@@ -276,7 +291,7 @@ def _create_empty_database(database_url: str) -> None:
         if exists is None:
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     with db.connect(database_url) as conn:
-        conn.execute("DROP TABLE IF EXISTS financial_facts, companies")
+        conn.execute("DROP TABLE IF EXISTS passages, financial_facts, companies")
 
 
 def _snapshot_tickers(snapshot: Path) -> list[str]:

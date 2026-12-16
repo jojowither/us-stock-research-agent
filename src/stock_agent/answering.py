@@ -17,7 +17,7 @@ from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 from stock_agent.agent import Answer, agent, data_server
 from stock_agent.error_text import first_line
 from stock_agent.prompt import Instructions
-from stock_agent.settings import ApiKeyAuth, ServiceAccountAuth, Settings
+from stock_agent.settings import ApiKeyAuth, ModelSettings, ServiceAccountAuth
 from stock_agent.tracing import Tracing
 
 # What a failed model run raises; describe_model_failure explains each.
@@ -55,17 +55,22 @@ async def answer(
     return result
 
 
-def build_model(settings: Settings) -> GoogleModel:
+def build_model(settings: ModelSettings) -> GoogleModel:
     """The Gemini model the settings name. Raises ValueError for an unreadable key file."""
+    return GoogleModel(settings.gemini_model_name, provider=google_provider(settings))
+
+
+def google_provider(settings: ModelSettings) -> GoogleProvider | GoogleCloudProvider:
+    """The provider for the settings' credentials, shared by the chat and embedding models.
+    Raises ValueError for an unreadable key file."""
     match settings.auth:
         case ServiceAccountAuth(key_file=key_file, location=location):
             credentials = _load_service_account(key_file)
-            provider = GoogleCloudProvider(
+            return GoogleCloudProvider(
                 credentials=credentials, project=credentials.project_id, location=location
             )
         case ApiKeyAuth(api_key=api_key):
-            provider = GoogleProvider(api_key=api_key.get_secret_value())
-    return GoogleModel(settings.gemini_model_name, provider=provider)
+            return GoogleProvider(api_key=api_key.get_secret_value())
 
 
 def describe_model_failure(error: ModelFailure) -> str:

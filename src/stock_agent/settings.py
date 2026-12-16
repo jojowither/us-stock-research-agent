@@ -56,22 +56,6 @@ class DatabaseSettings(BaseSettings):
         return value
 
 
-class IngestSettings(DatabaseSettings):
-    """What Ingestion needs on top of the database: how to identify itself to the SEC."""
-
-    sec_user_agent: str = Field(default="", validate_default=True)
-
-    @field_validator("sec_user_agent")
-    @classmethod
-    def must_identify_the_requester(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError(
-                "SEC_USER_AGENT is not set. The SEC requires a name and contact email in "
-                "every request, e.g. SEC_USER_AGENT='Jane Doe jane@example.com'."
-            )
-        return value
-
-
 class LangfuseKeys(BaseSettings):
     """The Langfuse variables every command reads; a key left blank counts as unset."""
 
@@ -142,8 +126,11 @@ class PromptPushSettings(LangfuseKeys):
         return self._langfuse
 
 
-class Settings(DatabaseSettings, LangfuseKeys):
-    """What the CLI needs: the database plus the model and its credentials."""
+class ModelSettings(BaseSettings):
+    """Which Gemini model to use and the credentials its provider needs; the embedding
+    model shares them."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     stock_agent_model: str = "google:gemini-3.8-flash"
     google_api_key: SecretStr | None = None
@@ -164,7 +151,7 @@ class Settings(DatabaseSettings, LangfuseKeys):
         return value
 
     @model_validator(mode="after")
-    def must_have_credentials_for_the_provider(self) -> Settings:
+    def must_have_credentials_for_the_provider(self) -> ModelSettings:
         self._auth = self._resolve_auth()
         return self
 
@@ -190,6 +177,31 @@ class Settings(DatabaseSettings, LangfuseKeys):
         return self._auth
 
     @property
+    def gemini_model_name(self) -> str:
+        return self.stock_agent_model.split(":", 1)[1]
+
+
+class IngestSettings(DatabaseSettings, ModelSettings):
+    """What Ingestion needs: the database, how to identify itself to the SEC, and the
+    model credentials that embed Passages."""
+
+    sec_user_agent: str = Field(default="", validate_default=True)
+
+    @field_validator("sec_user_agent")
+    @classmethod
+    def must_identify_the_requester(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(
+                "SEC_USER_AGENT is not set. The SEC requires a name and contact email in "
+                "every request, e.g. SEC_USER_AGENT='Jane Doe jane@example.com'."
+            )
+        return value
+
+
+class Settings(DatabaseSettings, LangfuseKeys, ModelSettings):
+    """What the CLI needs: the database plus the model and its credentials."""
+
+    @property
     def langfuse(self) -> LangfuseSettings | None:
         """The Langfuse project to trace to, or None when either key is missing."""
         return self._langfuse_settings()
@@ -199,10 +211,6 @@ class Settings(DatabaseSettings, LangfuseKeys):
         """The Langfuse key left unset when only the other one is set: likely a mistake."""
         missing = self.missing_langfuse_keys
         return missing[0] if len(missing) == 1 else None
-
-    @property
-    def gemini_model_name(self) -> str:
-        return self.stock_agent_model.split(":", 1)[1]
 
 
 def explain(problem: ErrorDetails) -> str:

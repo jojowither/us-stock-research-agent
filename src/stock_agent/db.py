@@ -7,6 +7,7 @@ from psycopg.rows import dict_row
 
 from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
+from stock_agent.filing_text import Passage
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,99 @@ def save_company(conn: psycopg.Connection, company: Company, facts: list[Reporte
                     for r in facts
                 ],
             )
+
+
+@dataclass(frozen=True)
+class StoredPassage:
+    """A Passage as Ingestion stores it: its text, place and embedding."""
+
+    section: str
+    position: int
+    text: str
+    embedding_key: str
+    embedding: list[float]
+
+
+def stored_embeddings(conn: psycopg.Connection, keys: list[str]) -> dict[str, list[float]]:
+    """The embeddings already stored under any of `keys`."""
+    rows = conn.execute(
+        "SELECT DISTINCT ON (embedding_key) embedding_key, embedding::text FROM passages"
+        " WHERE embedding_key = ANY(%s)",
+        (keys,),
+    ).fetchall()
+    return {key: _vector(text) for key, text in rows}
+
+
+def save_passages(
+    conn: psycopg.Connection,
+    cik: int,
+    accession_number: str,
+    filing: Filing,
+    passages: list[StoredPassage],
+) -> None:
+    """Replace one Company's Passages with those of one Filing, in a single transaction."""
+    with conn.transaction():
+        conn.execute("DELETE FROM passages WHERE cik = %s", (cik,))
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                """
+                INSERT INTO passages (
+                    id, cik, accession_number, form, filed_on, section, position, text,
+                    embedding_key, embedding
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                """,
+                [
+                    (
+                        f"{accession_number}-{p.section}-{p.position}",
+                        cik,
+                        accession_number,
+                        filing.form,
+                        filing.filed_on,
+                        p.section,
+                        p.position,
+                        p.text,
+                        p.embedding_key,
+                        _vector_text(p.embedding),
+                    )
+                    for p in passages
+                ],
+            )
+
+
+def find_passages(conn: psycopg.Connection, ticker: str) -> list[Passage]:
+    """The Company's stored Passages, in their order in the Filing."""
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT p.id, c.ticker, p.accession_number, p.form, p.filed_on, p.section,
+                   p.position, p.text
+            FROM passages p JOIN companies c USING (cik)
+            WHERE c.ticker = %s
+            ORDER BY p.section, p.position
+            """,
+            (ticker,),
+        ).fetchall()
+    return [_passage(row) for row in rows]
+
+
+def _passage(row: dict) -> Passage:
+    return Passage(
+        id=row["id"],
+        ticker=row["ticker"],
+        accession_number=row["accession_number"],
+        filing=Filing(form=row["form"], filed_on=row["filed_on"]),
+        section=row["section"],
+        position=row["position"],
+        text=row["text"],
+    )
+
+
+def _vector_text(vector: list[float]) -> str:
+    return "[" + ",".join(repr(float(x)) for x in vector) + "]"
+
+
+def _vector(text: str) -> list[float]:
+    return [float(x) for x in text.strip("[]").split(",")]
 
 
 def any_company_stored(conn: psycopg.Connection) -> bool:

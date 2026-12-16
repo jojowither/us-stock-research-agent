@@ -389,7 +389,10 @@ def test_cli_reports_an_unreachable_database_without_asking_the_model(monkeypatc
 
 @pytest.mark.parametrize(
     "emptied_by",
-    ["DROP TABLE financial_facts, companies", "TRUNCATE financial_facts, companies"],
+    [
+        "DROP TABLE passages, financial_facts, companies",
+        "TRUNCATE passages, financial_facts, companies",
+    ],
     ids=["never ingested", "tables empty"],
 )
 def test_cli_reports_an_empty_database_without_asking_the_model(
