@@ -26,6 +26,14 @@ _Avoid_: Filing date, report date
 A document a company submits to the SEC, such as a 10-K annual report.
 _Avoid_: Report, statement, document
 
+**Filing Section**:
+One Item of a 10-K, such as Item 1A Risk Factors, named by its Filing and Item number.
+_Avoid_: Item (on its own), part, chapter
+
+**Passage**:
+A few consecutive paragraphs of one Filing Section, the unit the agent searches and cites when an answer rests on a Filing's text rather than its numbers.
+_Avoid_: Chunk, snippet, excerpt, document
+
 **Financial Fact**:
 One reported value of a Financial Metric for a Company and Fiscal Year, together with its Period End and the Filing it came from: the 10-K that first reported that period, even if a later Filing repeats or restates it.
 _Avoid_: Data point, record, row, number
