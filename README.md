@@ -1,6 +1,6 @@
 # US Stock Research Agent
 
-An LLM agent that answers questions about US companies' reported financials, with every number traced back to the SEC Filing it came from.
+An LLM agent that answers questions about US companies' reported financials and what their 10-Ks say, with every number traced back to the SEC Filing it came from and every statement about a 10-K citing the Passage it came from.
 
 Example (the answer's wording comes from the model and varies; the Sources lines are printed by the code):
 
@@ -18,9 +18,9 @@ It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](
 
 - **CLI** (`stock-agent`) takes one question, prints the answer and its Sources, and exits.
 - **Agent** ([Pydantic AI](https://ai.pydantic.dev/) + Gemini) decides which Financial Facts to look up and writes the answer. An output validator rejects any Financial Fact the tool did not return.
-- **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads Financial Facts from Postgres. It exposes one tool, `get_financial_fact(ticker, metric, fiscal_year?)`. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
+- **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads from Postgres. It exposes two tools. `get_financial_fact(ticker, metric, fiscal_year?)` returns Financial Facts. `search_filings(ticker, query)` returns the five Passages of the Company's latest 10-K that best match the query, by hybrid search: meaning (pgvector embeddings) and words (Postgres full-text search), fused by rank. Only Item 1A Risk Factors is ingested so far, so text questions are about a Company's risks. An output validator rejects any citation of a Passage the search did not return. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
 - **Tracing** ([Langfuse](https://langfuse.com/), optional): each run sends one trace with every model request (tokens, latency) and tool call. The agent's instructions live in `src/stock_agent/instructions.txt`; merging a change to `main` makes CI push them to Langfuse as the new production prompt, and each trace links to the version it used. See [ADR 0004](docs/adr/0004-git-owns-the-prompt-langfuse-serves-it.md).
-- **Ingestion** (`stock-ingest`) copies Revenue and Net Income for every Fiscal Year in a Company's 10-Ks from the SEC into Postgres, ahead of any question. See [ADR 0002](docs/adr/0002-ingest-before-querying.md); each value is the one the first 10-K reported, per [ADR 0003](docs/adr/0003-cite-the-first-reporting-10k.md).
+- **Ingestion** (`stock-ingest`) copies Revenue and Net Income for every Fiscal Year in a Company's 10-Ks from the SEC into Postgres, ahead of any question, and cuts the latest 10-K's Item 1A into Passages, each stored with its embedding. See [ADR 0002](docs/adr/0002-ingest-before-querying.md); each value is the one the first 10-K reported, per [ADR 0003](docs/adr/0003-cite-the-first-reporting-10k.md).
 
 Domain terms are defined in [GLOSSARY.md](GLOSSARY.md).
 
@@ -42,7 +42,7 @@ cp .env.example .env
 
 Set `SEC_USER_AGENT` to your name and email: the SEC requires them in every request. `DATABASE_URL` already points at the Postgres from `docker-compose.yml`.
 
-Then pick one way to reach Gemini:
+Then pick one way to reach Gemini. `stock-ingest` needs it too, to embed Passages with `gemini-embedding-2`:
 
 - **API key** (default): set `GOOGLE_API_KEY` to a key from [Google AI Studio](https://aistudio.google.com/apikey). `STOCK_AGENT_MODEL` (`google:<model>`) is optional.
 - **Service account** (Vertex AI): set `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS` to the key file's path. The Google Cloud project comes from the key file; `GOOGLE_CLOUD_LOCATION` defaults to `global`. Keep the key file outside the repository.
@@ -56,7 +56,9 @@ docker compose up -d     # Postgres, data kept on a named volume
 uv run stock-ingest      # AAPL, MSFT, NVDA, GOOGL, AMZN, META, TSLA, WMT, JPM, BRK.B
 ```
 
-Each Company prints how many Financial Facts it stored and which Financial Metrics it skipped. Pass tickers to ingest others, e.g. `uv run stock-ingest COST`. Re-running replaces each Company's Financial Facts with the SEC's current data.
+Each Company prints how many Financial Facts it stored and which Financial Metrics it skipped, then how many Passages of its latest 10-K it stored. Pass tickers to ingest others, e.g. `uv run stock-ingest COST`. Re-running replaces each Company's Financial Facts and Passages with the SEC's current data.
+
+Embedding costs model requests: one per Passage, five at a time. A Company's Item 1A runs from about 10 Passages (BRK.B, 3k words) to about 100 (META, 30k words); the ten default Companies took 469 requests for about 137k words (roughly 180k input tokens) on a first run, under a minute with a service account; see [Vertex AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing) for the rate. A re-run embeds only Passages whose text is new. A Company whose 10-K cannot be cut, or whose embedding fails, keeps its Financial Facts and is reported on stderr.
 
 ## Run
 
@@ -64,7 +66,7 @@ Each Company prints how many Financial Facts it stored and which Financial Metri
 uv run stock-agent "NVDA 去年營收多少？"
 ```
 
-The answer comes back in the question's language. If the data isn't available, the agent says what is missing. If Postgres is stopped or holds no Companies, `stock-agent` says so before asking the model. With Langfuse configured, the run's trace appears in the project's Tracing page within about 30 seconds; if Langfuse is unreachable, the answer is printed anyway with a one-line warning.
+The answer comes back in the question's language. If the data isn't available, the agent says what is missing. A question about what a 10-K says, e.g. `uv run stock-agent "What are Apple's main risks?"`, is answered from Passages, and its Sources list names, for each cited Passage, the Company, the 10-K, its Filing Section and the Passage. If Postgres is stopped or holds no Companies, `stock-agent` says so before asking the model. With Langfuse configured, the run's trace appears in the project's Tracing page within about 30 seconds; if Langfuse is unreachable, the answer is printed anyway with a one-line warning.
 
 ## Evaluate
 

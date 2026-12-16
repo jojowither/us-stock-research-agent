@@ -36,7 +36,7 @@
 | 2 | 換成真實 SEC 財報資料，存進 Docker 裡的 Postgres | Docker、Postgres、SEC EDGAR | ✅ |
 | 3 | 每次對話都有 trace；prompt 版本管理 | Langfuse | ✅ |
 | 4 | 第一批 eval 題目，在 CI 中把關 | LLM Evaluation、GitHub Actions | ✅ |
-| 5 | 10-K 文字的 RAG（hybrid search） | pgvector、Gemini embedding | ⬜ |
+| 5 | 10-K 文字的 RAG（hybrid search） | pgvector、Gemini embedding | ✅ |
 | 6 | 股價資料與排程 ingestion | Tiingo、Airflow | ⬜ |
 | 7 | API、前端與部署 | FastAPI、GHCR、Render、Streamlit | ⬜ |
 

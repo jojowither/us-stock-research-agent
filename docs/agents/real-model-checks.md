@@ -7,7 +7,9 @@ Tests never call a real LLM. Run `stock-agent` against a real model only for a s
 - **Service account (preferred):** `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS=<path>`. The key file lives outside the repository; never read or print its contents.
 - **API key:** `GOOGLE_API_KEY` in `.env` with a `google:<model>`. The free tier allows 5 requests per minute and 20 per day per model, and failed requests appear to count.
 
-One question costs 2 to 4 model requests: a tool call, the answer, and a retry for each unavailable lookup or rejected answer.
+One question costs 2 to 4 model requests: a tool call, the answer, and a retry for each unavailable lookup or rejected answer. A `search_filings` call adds one embedding request for the query.
+
+`stock-ingest` costs embedding requests too: one per new Passage, five at a time, 10 to 100 per Company on a first run (469 for the ten default Companies) and none for a Passage already stored. `stock-eval` embeds the whole snapshot (about 285 Passages) in its own database on every run. With an API key on the free tier, ingest one Company at a time; the service account measured no 429 at 20 requests at a time.
 
 ## Running
 
