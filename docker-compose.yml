@@ -2,7 +2,8 @@
 # survives `docker compose down`; only `docker compose down -v` deletes it.
 services:
   postgres:
-    image: postgres:18.7
+    # Postgres 18 with the pgvector extension built in, pinned by digest.
+    image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
     environment:
       POSTGRES_USER: stock
       POSTGRES_PASSWORD: stock

@@ -70,6 +70,7 @@ def empty_database(test_database):
     """Start from a database with no tables, as on a fresh clone."""
     with psycopg.connect(test_database) as conn:
         conn.execute("DROP TABLE IF EXISTS financial_facts, companies")
+        conn.execute("DROP EXTENSION IF EXISTS vector")
     return test_database
 
 

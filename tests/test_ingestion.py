@@ -629,3 +629,15 @@ async def test_two_tickers_sharing_a_cik_keep_the_one_ingested_last(ingest, sec_
     )
     with pytest.raises(ToolError, match="no Company with this ticker has been ingested"):
         await lookup(ticker="BRK.B", metric="revenue")
+
+
+def test_the_database_ingestion_prepares_can_rank_vectors(ingest, empty_database):
+    assert ingest("AAPL") == 0
+
+    with db.connect(empty_database) as conn:
+        nearest = conn.execute(
+            "SELECT label FROM (VALUES ('near', '[1,0]'::vector), ('far', '[0,1]'::vector)) AS"
+            " v(label, embedding) ORDER BY embedding <=> '[1,0.1]'::vector LIMIT 1"
+        ).fetchone()
+
+    assert nearest == ("near",)

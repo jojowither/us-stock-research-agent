@@ -1,6 +1,9 @@
 -- Idempotent: Ingestion runs this before every write. Numbered migrations replace it
 -- at the first schema change.
 
+-- Vector columns and similarity search for Passages; the image ships the extension.
+CREATE EXTENSION IF NOT EXISTS vector;
+
 CREATE TABLE IF NOT EXISTS companies (
     -- The CIK never changes; the ticker can, so it is a plain unique column.
     cik bigint PRIMARY KEY,
