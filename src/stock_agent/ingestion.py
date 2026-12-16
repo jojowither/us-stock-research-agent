@@ -42,10 +42,6 @@ ANNUAL_DAYS = range(350, 380)
 # The SEC allows 10 requests per second; one per 0.2 s stays well under it.
 SEC_REQUEST_GAP = 0.2
 
-# Texts per embedding request. To be confirmed against Vertex AI, whose documentation
-# gives two different limits.
-EMBED_BATCH_SIZE = 100
-
 # Ingested when no tickers are given, so a fresh clone has useful data in one command.
 DEFAULT_TICKERS = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK.B"]
 
@@ -99,6 +95,7 @@ def main(
             timeout=30,
             event_hooks={"request": [_Spacer(request_gap)]},
         ) as sec,
+        passages.DocumentEmbedder(embedding_model) as embedder,
     ):
         try:
             db.apply_schema(conn)
@@ -151,7 +148,7 @@ def main(
             for note in annual.notes:
                 print(f"{company.ticker}: {note}")
             try:
-                print(f"{company.ticker}: {_ingest_text(sec, conn, company, embedding_model)}")
+                print(f"{company.ticker}: {_ingest_text(sec, conn, company, embedder)}")
             except IngestionFailure as error:
                 # The Financial Facts above stay stored: the text is a separate source.
                 print(
@@ -163,7 +160,10 @@ def main(
 
 
 def _ingest_text(
-    sec: httpx.Client, conn: psycopg.Connection, company: Company, model: EmbeddingModel
+    sec: httpx.Client,
+    conn: psycopg.Connection,
+    company: Company,
+    embedder: passages.DocumentEmbedder,
 ) -> str:
     """Store the Passages of the Company's latest 10-K, embedding only new texts. Returns
     what was stored; raises IngestionFailure."""
@@ -179,16 +179,17 @@ def _ingest_text(
         texts = passages.risk_factor_passages(_get_text(sec, ten_k.url))
     except passages.SectionNotFound as error:
         raise IngestionFailure(str(error)) from error
-    keys = [text.embedding_key(model.model_name) for text in texts]
+    keys = [text.embedding_key(embedder.model_name) for text in texts]
     known = db.stored_embeddings(conn, keys)
-    new = [text for text, key in zip(texts, keys, strict=True) if key not in known]
+    # A text repeated in the 10-K is embedded once.
+    new = {key: text for text, key in zip(texts, keys, strict=True) if key not in known}
     try:
-        vectors = _embed(model, [text.text for text in new])
+        vectors = embedder.embed([text.text for text in new.values()])
     except answering.MODEL_FAILURES as error:
         raise IngestionFailure(
             f"embedding failed: {answering.describe_model_failure(error)}"
         ) from error
-    known.update(zip((text.embedding_key(model.model_name) for text in new), vectors, strict=True))
+    known.update(zip(new, vectors, strict=True))
     stored = [
         StoredPassage(text.section, text.position, text.text, key, known[key])
         for text, key in zip(texts, keys, strict=True)
@@ -203,13 +204,6 @@ def _ingest_text(
         f"stored {len(stored)} Passages of Item 1A from the 10-K filed {ten_k.filed_on} "
         f"({len(new)} newly embedded)"
     )
-
-
-def _embed(model: EmbeddingModel, texts: list[str]) -> list[list[float]]:
-    vectors: list[list[float]] = []
-    for start in range(0, len(texts), EMBED_BATCH_SIZE):
-        vectors.extend(passages.embed_documents(model, texts[start : start + EMBED_BATCH_SIZE]))
-    return vectors
 
 
 def _filing(ten_k: TenK) -> Filing:

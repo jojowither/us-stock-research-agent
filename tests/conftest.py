@@ -1,7 +1,10 @@
+import asyncio
+import hashlib
 import json
 import os
 import socket
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -15,7 +18,7 @@ from pydantic_ai import models
 from pydantic_ai.embeddings import TestEmbeddingModel
 
 from stock_agent import ingestion
-from stock_agent.evaluation import snapshot_file
+from stock_agent.evaluation import read_snapshot
 from stock_agent.filings import SUBMISSIONS_URL
 from stock_agent.passages import EMBEDDING_DIMENSIONS
 from stock_agent.settings import IngestSettings
@@ -48,19 +51,45 @@ SNAPSHOT_SEC_URLS = [SUBMISSIONS_URL.format(cik=320193), AAPL_TEN_K_URL]
 
 
 class CountingEmbeddingModel(TestEmbeddingModel):
-    """The constant test embedding, at the stored dimensions, counting the texts embedded."""
+    """A test embedding at the stored dimensions that behaves like a remote model: each
+    request takes a moment, its client is bound to one event loop, and each text gets a
+    vector of its own (`vector`). Counts the texts embedded and the requests in flight."""
 
     def __init__(self) -> None:
         super().__init__(dimensions=EMBEDDING_DIMENSIONS)
         self.embedded: list[str] = []
+        self.in_flight = 0
+        self.most_in_flight = 0
         # Raised by the next request instead of embedding, when set.
         self.failure: Exception | None = None
 
+    def new_process(self) -> None:
+        """Forget the event loop, as a model built by a new process has never run on one."""
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    @staticmethod
+    def vector(text: str) -> list[float]:
+        mark = int(hashlib.sha256(text.encode()).hexdigest()[:4], 16) / 65536
+        return [1.0] * (EMBEDDING_DIMENSIONS - 1) + [mark]
+
     async def embed(self, inputs, *, input_type, settings=None):
+        # A real model's HTTP client is bound to the event loop it first ran on.
+        loop = asyncio.get_running_loop()
+        self.loop = getattr(self, "loop", None) or loop
+        if loop is not self.loop:
+            raise RuntimeError("Event loop is closed")
         if self.failure is not None:
             raise self.failure
-        self.embedded.extend([inputs] if isinstance(inputs, str) else inputs)
-        return await super().embed(inputs, input_type=input_type, settings=settings)
+        texts = [inputs] if isinstance(inputs, str) else list(inputs)
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(0.001)
+        finally:
+            self.in_flight -= 1
+        self.embedded.extend(texts)
+        result = await super().embed(texts, input_type=input_type, settings=settings)
+        return replace(result, embeddings=[self.vector(text) for text in texts])
 
 
 @pytest.fixture
@@ -113,7 +142,9 @@ def sec_responses() -> dict[str, bytes]:
     """SEC response bodies by URL, from the samples; a test may add its own."""
     responses = {url: (SAMPLES / name).read_bytes() for url, name in SEC_SAMPLES.items()}
     for url in SNAPSHOT_SEC_URLS:
-        responses[url] = snapshot_file(SNAPSHOT, url).read_bytes()
+        content = read_snapshot(SNAPSHOT, url)
+        assert content is not None, url
+        responses[url] = content
     return responses
 
 
@@ -182,6 +213,8 @@ def ingest(empty_database, sec, embedding_model):
     check what another command does without them."""
 
     def run(*tickers: str) -> int:
+        # Each stock-ingest is a process of its own, with a model of its own.
+        embedding_model.new_process()
         # No spacing: the SEC is not really called, and one test checks the spacing.
         return ingestion.main(
             list(tickers),

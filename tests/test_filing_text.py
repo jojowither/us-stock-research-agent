@@ -1,12 +1,16 @@
 import json
+import re
 
 import httpx
-from conftest import AAPL_TEN_K_URL
+import pytest
+from conftest import AAPL_TEN_K_URL, SNAPSHOT
 from pydantic_ai.exceptions import ModelHTTPError
 
 from stock_agent import db, ingestion
+from stock_agent.evaluation import read_snapshot
 from stock_agent.facts import FinancialMetric
-from stock_agent.filings import SUBMISSIONS_URL
+from stock_agent.filings import SUBMISSIONS_URL, latest_ten_k
+from stock_agent.passages import EMBED_CONCURRENCY, PassageText
 
 
 def test_ingesting_a_company_stores_the_passages_of_its_latest_10k_risk_factors(
@@ -31,6 +35,78 @@ def test_ingesting_a_company_stores_the_passages_of_its_latest_10k_risk_factors(
     assert {p.filing.filed_on.isoformat() for p in passages} == {"2026-11-03"}
     assert {p.accession_number for p in passages} == {"0000320193-26-000026"}
     assert last.position == len(passages) - 1
+
+
+# Each Company's Item 1A as its 10-K prints it: the opening of its first paragraph and the
+# end of its last, read in the 10-K itself. Their layouts differ: MSFT repeats "Item 1A" on
+# every page and heads the next page "Item 1B, 1C"; JPM heads it "Parts I and II"; WMT
+# writes "ITEM 1B.UNRESOLVED" with no space.
+RISK_FACTORS_BOUNDS = [
+    ("MSFT", 789019, "Our operations and financial results are subject to various risks",
+     "to establish new relationships with worker representatives."),
+    ("NVDA", 1045810, "The following risk factors should be considered in addition to",
+     "and to cause us to take other corporate actions they desire."),
+    ("TSLA", 1318605, "You should carefully consider the risks described below",
+     "that some investors are willing to pay for our common stock."),
+    ("WMT", 104169, "The risks described below could, in ways we may or may not be able",
+     "associate morale or customer or shareholder support."),
+    ("JPM", 19617, "The following discussion sets forth the material risk factors",
+     "a negative impact on JPMorganChase’s business and operations."),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("ticker", "cik", "opening", "ending"), RISK_FACTORS_BOUNDS, ids=lambda v: str(v)[:8]
+)
+def test_each_companys_item_1a_is_cut_at_its_own_bounds(
+    ingest, empty_database, sec_responses, ticker, cik, opening, ending
+):
+    serve_snapshot_filing(sec_responses, cik)
+
+    assert ingest(ticker) == 0
+
+    with db.connect(empty_database) as conn:
+        passages = db.find_passages(conn, ticker)
+    assert passages[0].text.startswith(opening)
+    assert passages[-1].text.endswith(ending)
+    assert not any(re.search(r"item\s*1b", p.text, re.IGNORECASE) for p in passages)
+
+
+def serve_snapshot_filing(sec_responses: dict[str, bytes], cik: int) -> None:
+    """Serve the Company's Financial Facts, submissions listing and latest 10-K from the
+    evaluation snapshot."""
+    facts_url = ingestion.COMPANY_FACTS_URL.format(cik=cik)
+    sec_responses[facts_url] = read(facts_url)
+    listing_url = SUBMISSIONS_URL.format(cik=cik)
+    listing = read(listing_url)
+    ten_k = latest_ten_k(cik, json.loads(listing))
+    assert ten_k is not None
+    sec_responses[listing_url] = listing
+    sec_responses[ten_k.url] = read(ten_k.url)
+
+
+def read(url: str) -> bytes:
+    content = read_snapshot(SNAPSHOT, url)
+    assert content is not None, url
+    return content
+
+
+def test_passages_are_embedded_a_few_requests_at_a_time_each_with_its_own_vector(
+    ingest, empty_database, embedding_model
+):
+    assert ingest("AAPL") == 0
+
+    assert embedding_model.most_in_flight == EMBED_CONCURRENCY
+    with db.connect(empty_database) as conn:
+        passages = db.find_passages(conn, "AAPL")
+        keys = {
+            p.text: PassageText(p.section, p.position, p.text).embedding_key("test")
+            for p in passages
+        }
+        stored = db.stored_embeddings(conn, list(keys.values()))
+    assert all(
+        stored[key] == pytest.approx(embedding_model.vector(text)) for text, key in keys.items()
+    )
 
 
 def test_re_ingesting_an_unchanged_10k_makes_no_embedding_request(ingest, embedding_model, capsys):
@@ -105,22 +181,42 @@ def test_a_failed_embedding_request_keeps_the_previous_passages_and_stores_the_f
         assert db.find_facts(conn, FinancialMetric.REVENUE, "AAPL")
 
 
-def test_a_10k_without_item_1a_still_stores_the_financial_facts(
-    ingest, empty_database, sec_responses, capsys
-):
-    sec_responses[AAPL_TEN_K_URL] = sec_responses[AAPL_TEN_K_URL].replace(b"Item 1A", b"Item 9Z")
+SHORT_ITEM_1A = (
+    b"<html><body><div>Item 1A. Risk Factors</div><div>See our website.</div>"
+    b"<div>Item 1B. Unresolved Staff Comments</div><div>None.</div></body></html>"
+)
 
-    exit_code = ingest("AAPL")
+
+@pytest.mark.parametrize(
+    ("break_10k", "reason"),
+    [
+        (lambda html: html.replace(b"Item 1A", b"Item 9Z"),
+         "its 10-K has no Item 1A Risk Factors heading"),
+        (lambda html: SHORT_ITEM_1A,
+         "its 10-K's Item 1A is only 3 words, too short to be the Risk Factors"),
+    ],
+    ids=["no Item 1A", "Item 1A too short"],
+)  # fmt: skip
+def test_an_item_1a_that_cannot_be_cut_keeps_the_previous_passages_and_the_other_companies(
+    ingest, empty_database, sec_responses, capsys, break_10k, reason
+):
+    assert ingest("AAPL") == 0
+    with db.connect(empty_database) as conn:
+        before = db.find_passages(conn, "AAPL")
+    sec_responses[AAPL_TEN_K_URL] = break_10k(sec_responses[AAPL_TEN_K_URL])
+    capsys.readouterr()
+
+    exit_code = ingest("AAPL", "WMT")
 
     out, err = capsys.readouterr()
     assert exit_code == 1
+    assert err.strip() == f"stock-ingest: AAPL: Passages not updated: {reason}"
     assert "AAPL: stored 36 Financial Facts" in out
-    assert err.strip() == (
-        "stock-ingest: AAPL: Passages not updated: its 10-K has no Item 1A Risk Factors heading"
-    )
+    assert "WMT: stored " in out and "Passages of Item 1A" in out
     with db.connect(empty_database) as conn:
+        assert db.find_passages(conn, "AAPL") == before
         assert db.find_facts(conn, FinancialMetric.REVENUE, "AAPL")
-        assert db.find_passages(conn, "AAPL") == []
+        assert db.find_passages(conn, "WMT")
 
 
 def test_missing_model_credentials_fail_before_any_request(empty_database, monkeypatch, capsys):

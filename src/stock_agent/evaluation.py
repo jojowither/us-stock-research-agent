@@ -7,6 +7,7 @@ the commit under evaluation.
 
 import argparse
 import contextlib
+import gzip
 import hashlib
 import io
 import sys
@@ -311,18 +312,29 @@ def _snapshot_tickers(snapshot: Path) -> list[str]:
 
 def snapshot_file(snapshot: Path, url: str) -> Path:
     """Where the snapshot keeps the SEC's answer to `url`: under the URL's path, which
-    tells apart files the SEC names alike (a Company's companyfacts and submissions)."""
-    return snapshot / urlsplit(url).path.lstrip("/")
+    tells apart files the SEC names alike (a Company's companyfacts and submissions). A
+    10-K's HTML, up to 13 MB, is kept gzip-compressed, its name ending in ".gz"."""
+    path = snapshot / urlsplit(url).path.lstrip("/")
+    return path.with_name(f"{path.name}.gz") if path.suffix in {".htm", ".html"} else path
+
+
+def read_snapshot(snapshot: Path, url: str) -> bytes | None:
+    """The SEC's answer to `url` as the snapshot keeps it, or None when it has none."""
+    file = snapshot_file(snapshot, url)
+    if not file.is_file():
+        return None
+    content = file.read_bytes()
+    return gzip.decompress(content) if file.suffix == ".gz" else content
 
 
 def _snapshot_transport(snapshot: Path) -> httpx.MockTransport:
     """Answer Ingestion's SEC requests from the snapshot's files."""
 
     def respond(request: httpx.Request) -> httpx.Response:
-        file = snapshot_file(snapshot, str(request.url))
-        if not file.is_file():
+        content = read_snapshot(snapshot, str(request.url))
+        if content is None:
             return httpx.Response(404)
-        return httpx.Response(200, content=file.read_bytes())
+        return httpx.Response(200, content=content)
 
     return httpx.MockTransport(respond)
 

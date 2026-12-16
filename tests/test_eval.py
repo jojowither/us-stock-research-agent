@@ -370,10 +370,6 @@ REPOSITORY_ROOT = Path(__file__).parents[1]
 REPOSITORY_EVALS = REPOSITORY_ROOT / "evals"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#45: the snapshot holds a 10-K for AAPL only, so the other Companies' Passages fail",
-)
 def test_every_expected_fact_in_the_golden_dataset_is_what_the_snapshot_ingests(test_database):
     database_url = eval_database_url(test_database)
     model_settings = ModelSettings(google_api_key=SecretStr("test-key"))

@@ -11,6 +11,7 @@ same PR.
 """
 
 import argparse
+import gzip
 import json
 import time
 from pathlib import Path
@@ -73,7 +74,7 @@ def _fetch_filings(sec: httpx.Client, cik: int) -> None:
     document = sec.get(ten_k.url).raise_for_status()
     path = snapshot_file(SNAPSHOT, ten_k.url)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(document.content)
+    path.write_bytes(gzip.compress(document.content, mtime=0))
     print(f"wrote {path} ({path.stat().st_size // 1024} KB), filed {ten_k.filed_on}")
 
 
