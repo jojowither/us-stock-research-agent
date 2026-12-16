@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import psycopg
@@ -282,26 +283,28 @@ def _snapshot_tickers(snapshot: Path) -> list[str]:
     """The Companies in the snapshot's tickers file that have their companyfacts saved."""
     try:
         companies = TypeAdapter(dict[str, ingestion.SecCompany]).validate_json(
-            (snapshot / "company_tickers.json").read_bytes()
+            snapshot_file(snapshot, ingestion.COMPANY_TICKERS_URL).read_bytes()
         )
     except OSError, ValidationError:
         return []
     return [
         company.ticker
         for company in companies.values()
-        if (snapshot / _facts_file(company.cik_str)).exists()
+        if snapshot_file(snapshot, ingestion.COMPANY_FACTS_URL.format(cik=company.cik_str)).exists()
     ]
 
 
-def _facts_file(cik: int) -> str:
-    return Path(ingestion.COMPANY_FACTS_URL.format(cik=cik)).name
+def snapshot_file(snapshot: Path, url: str) -> Path:
+    """Where the snapshot keeps the SEC's answer to `url`: under the URL's path, which
+    tells apart files the SEC names alike (a Company's companyfacts and submissions)."""
+    return snapshot / urlsplit(url).path.lstrip("/")
 
 
 def _snapshot_transport(snapshot: Path) -> httpx.MockTransport:
-    """Answer Ingestion's SEC requests from the snapshot's files, named as in the SEC's URLs."""
+    """Answer Ingestion's SEC requests from the snapshot's files."""
 
     def respond(request: httpx.Request) -> httpx.Response:
-        file = snapshot / Path(request.url.path).name
+        file = snapshot_file(snapshot, str(request.url))
         if not file.is_file():
             return httpx.Response(404)
         return httpx.Response(200, content=file.read_bytes())

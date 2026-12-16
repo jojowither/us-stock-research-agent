@@ -29,9 +29,11 @@ from stock_agent.evaluation import (
     ingest_snapshot,
     load_dataset,
     main,
+    snapshot_file,
 )
 from stock_agent.experiment import DATASET_NAME
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
+from stock_agent.ingestion import COMPANY_FACTS_URL, COMPANY_TICKERS_URL
 from stock_agent.judge import judge, load_judge_instructions
 from stock_agent.prompt import repository_instructions
 
@@ -48,6 +50,11 @@ APPLE_FY2025_QUESTION = """\
       value: 416161000000
 """
 
+
+def apple_facts_file(evals_dir: Path) -> Path:
+    return snapshot_file(evals_dir / "snapshot", COMPANY_FACTS_URL.format(cik=320193))
+
+
 JUDGE_INSTRUCTIONS = "Test judge: check the answer against the answer rules."
 
 
@@ -59,8 +66,13 @@ def evals_dir(tmp_path) -> Path:
     snapshot.mkdir(parents=True)
     (evals / "dataset.yaml").write_text(APPLE_FY2025_QUESTION)
     (evals / "judge.txt").write_text(JUDGE_INSTRUCTIONS)
-    shutil.copy(SAMPLES / "company_tickers.json", snapshot / "company_tickers.json")
-    shutil.copy(SAMPLES / "companyfacts-AAPL.json", snapshot / "CIK0000320193.json")
+    for sample, url in [
+        ("company_tickers.json", COMPANY_TICKERS_URL),
+        ("companyfacts-AAPL.json", COMPANY_FACTS_URL.format(cik=320193)),
+    ]:
+        file = snapshot_file(snapshot, url)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(SAMPLES / sample, file)
     return evals
 
 
@@ -669,7 +681,7 @@ def test_save_answers_that_cannot_be_written_says_so_in_one_line_after_the_repor
 def test_a_snapshot_whose_ingestion_fails_is_reported_in_one_line(
     model_key, capfd, evals_dir, langfuse, test_database
 ):
-    (evals_dir / "snapshot" / "CIK0000320193.json").write_text("not json")
+    apple_facts_file(evals_dir).write_text("not json")
 
     with agent.override(model=_llm_that_must_not_be_called()):
         exit_code = run_eval(evals_dir, langfuse)
@@ -714,7 +726,7 @@ def test_a_golden_dataset_that_cannot_be_used_fails_before_any_model_request(
 def test_a_snapshot_with_no_company_fails_before_any_model_request(
     model_key, capfd, evals_dir, langfuse, test_database
 ):
-    (evals_dir / "snapshot" / "CIK0000320193.json").unlink()
+    apple_facts_file(evals_dir).unlink()
 
     with agent.override(model=_llm_that_must_not_be_called()):
         exit_code = run_eval(evals_dir, langfuse)
