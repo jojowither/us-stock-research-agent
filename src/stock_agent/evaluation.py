@@ -197,7 +197,7 @@ def main(
 
     instructions = Instructions(repository_instructions(), version=None)
     results, experiment_url = _run_experiment(
-        recording, items, dataset, instructions, judge_instructions, model, database_url
+        recording, items, dataset, instructions, judge_instructions, model, settings, database_url
     )
     print(report(results, experiment_url))
     if args.save_answers is not None:
@@ -344,6 +344,7 @@ def _run_experiment(
     instructions: Instructions,
     judge_instructions: str,
     model: Model,
+    model_settings: ModelSettings,
     database_url: str,
 ) -> tuple[list[Result], str | None]:
     """Answer every question as a Langfuse experiment. Returns the results in the dataset's
@@ -358,6 +359,7 @@ def _run_experiment(
                 question.question,
                 instructions,
                 model,
+                model_settings,
                 database_url,
                 capabilities=[recording.capability],
             )

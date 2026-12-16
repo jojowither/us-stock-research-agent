@@ -29,11 +29,13 @@ async def answer(
     question: str,
     instructions: Instructions,
     model: Model,
+    model_settings: ModelSettings,
     database_url: str,
     tracing: Tracing | None = None,
     capabilities: Sequence[AbstractCapability[Any]] = (),
 ) -> AgentRunResult[Answer]:
-    """Run the agent on `question`, looking up Financial Facts in `database_url`. `tracing`
+    """Run the agent on `question`, looking up Financial Facts and searching Passages in
+    `database_url`; the data server embeds queries with the model `model_settings` name. `tracing`
     wraps the run in a trace of its own; `capabilities` are passed to the agent as they are,
     e.g. instrumentation for a trace someone else opened. Raises one of MODEL_FAILURES when
     the model cannot produce an answer."""
@@ -43,7 +45,7 @@ async def answer(
             question,
             model=model,
             instructions=instructions.text,
-            toolsets=[data_server(database_url)],
+            toolsets=[data_server(database_url, model_settings)],
             capabilities=[*capabilities, *extra],
         )
 

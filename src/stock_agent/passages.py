@@ -12,11 +12,11 @@ from html.parser import HTMLParser
 from pydantic_ai import Embedder
 from pydantic_ai.embeddings import EmbeddingModel
 from pydantic_ai.embeddings.google import GoogleEmbeddingModel, GoogleEmbeddingSettings
+from pydantic_ai.embeddings.test import TestEmbeddingModel
 
 from stock_agent.answering import google_provider
-from stock_agent.settings import ModelSettings
+from stock_agent.settings import EMBEDDING_MODEL_NAME, TEST_EMBEDDING_MODEL, ModelSettings
 
-EMBEDDING_MODEL_NAME = "gemini-embedding-2"
 # Truncated from the model's 3072: enough for a few thousand Passages, and within the
 # 2000 dimensions an HNSW index on a pgvector `vector` column allows.
 EMBEDDING_DIMENSIONS = 768
@@ -47,9 +47,9 @@ class PassageText:
     position: int
     text: str
 
-    def embedding_key(self) -> str:
+    def embedding_key(self, model_name: str) -> str:
         """Identifies the embedding: the same text, model and size never need a new one."""
-        source = f"{EMBEDDING_MODEL_NAME}|{EMBEDDING_DIMENSIONS}|{self.text}"
+        source = f"{model_name}|{EMBEDDING_DIMENSIONS}|{self.text}"
         return hashlib.sha256(source.encode()).hexdigest()
 
 
@@ -89,19 +89,26 @@ def _word_count(paragraphs: list[str]) -> int:
 
 
 def build_embedding_model(settings: ModelSettings) -> EmbeddingModel:
-    """The embedding model, on the same credentials as the chat model. Raises ValueError
-    for an unreadable key file."""
+    """The embedding model the settings name, on the same credentials as the chat model.
+    Raises ValueError for an unreadable key file."""
+    if settings.stock_agent_embedding_model == TEST_EMBEDDING_MODEL:
+        return TestEmbeddingModel(dimensions=EMBEDDING_DIMENSIONS)
     return GoogleEmbeddingModel(EMBEDDING_MODEL_NAME, provider=google_provider(settings))
+
+
+def embedder(model: EmbeddingModel) -> Embedder:
+    """Embeds at the stored number of dimensions."""
+    return Embedder(model, settings=GoogleEmbeddingSettings(dimensions=EMBEDDING_DIMENSIONS))
 
 
 def embed_documents(model: EmbeddingModel, texts: Sequence[str]) -> list[list[float]]:
     """Embed Passages as documents to be searched. Raises a model error as the agent does.
     Synchronous, and safe to call while an event loop runs."""
-    embedder = Embedder(model, settings=GoogleEmbeddingSettings(dimensions=EMBEDDING_DIMENSIONS))
+    documents = embedder(model).embed_documents(list(texts))
     # A thread of its own runs a fresh event loop: Ingestion is synchronous, but its caller
     # may already run one (an async test, or a server ingesting on demand later).
     with ThreadPoolExecutor(max_workers=1) as worker:
-        result = worker.submit(asyncio.run, embedder.embed_documents(list(texts))).result()
+        result = worker.submit(asyncio.run, documents).result()
     return [list(vector) for vector in result.embeddings]
 
 

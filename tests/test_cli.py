@@ -4,8 +4,6 @@ import uuid
 
 import psycopg
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 from google.auth.exceptions import RefreshError
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
@@ -266,32 +264,6 @@ def test_cli_answers_after_several_unavailable_lookups(monkeypatch, capfd):
 
     assert exit_code == 0
     assert "No revenue data for TSLA, NVDA or AMZN." in capfd.readouterr().out
-
-
-@pytest.fixture
-def service_account_file(tmp_path):
-    """A well-formed service account key that no real Google Cloud project knows."""
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    pem = private_key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    ).decode()
-    path = tmp_path / "service-account.json"
-    path.write_text(
-        json.dumps(
-            {
-                "type": "service_account",
-                "project_id": "test-project",
-                "private_key_id": "test",
-                "private_key": pem,
-                "client_email": "agent@test-project.iam.gserviceaccount.com",
-                "client_id": "1",
-                "token_uri": "https://oauth2.googleapis.com/token",
-            }
-        )
-    )
-    return path
 
 
 def test_cli_answers_with_a_service_account_and_no_api_key(

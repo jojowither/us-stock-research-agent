@@ -177,6 +177,68 @@ def find_passages(conn: psycopg.Connection, ticker: str) -> list[Passage]:
     return [_passage(row) for row in rows]
 
 
+# Hybrid search: the best candidates by meaning and by words, fused by Reciprocal Rank
+# Fusion. k = 60 is the constant of the paper that introduced it (Cormack et al., 2009).
+SEARCH_CANDIDATES = 20
+RRF_K = 60
+
+
+def search_passages(
+    conn: psycopg.Connection, ticker: str, query: str, query_embedding: list[float], limit: int
+) -> list[Passage]:
+    """The Company's Passages that best match `query`: each scores 1 / (k + rank) for its
+    rank by embedding similarity and for its rank by full-text match, summed."""
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            WITH company AS (
+                SELECT cik FROM companies WHERE ticker = %(ticker)s
+            ),
+            by_meaning AS (
+                SELECT p.id,
+                       row_number() OVER (ORDER BY p.embedding <=> %(embedding)s::vector) AS rank
+                FROM passages p JOIN company USING (cik)
+                ORDER BY p.embedding <=> %(embedding)s::vector
+                LIMIT %(candidates)s
+            ),
+            by_words AS (
+                SELECT p.id,
+                       row_number() OVER (ORDER BY ts_rank_cd(p.search, q) DESC) AS rank
+                FROM passages p JOIN company USING (cik),
+                     -- Any word of the query, not all: the agent writes a few keywords, and
+                     -- a Passage holding more of them ranks higher. The words are stemmed
+                     -- already, so the 'simple' configuration keeps them as they are.
+                     to_tsquery('simple', array_to_string(ARRAY(
+                         SELECT quote_literal(word)
+                         FROM unnest(tsvector_to_array(to_tsvector('english', %(query)s))) word
+                     ), ' | ')) q
+                WHERE p.search @@ q
+                ORDER BY ts_rank_cd(p.search, q) DESC
+                LIMIT %(candidates)s
+            ),
+            fused AS (
+                SELECT id, sum(1.0 / (%(k)s + rank)) AS score
+                FROM (SELECT * FROM by_meaning UNION ALL SELECT * FROM by_words) ranked
+                GROUP BY id
+            )
+            SELECT p.id, c.ticker, p.accession_number, p.form, p.filed_on, p.section,
+                   p.position, p.text
+            FROM fused JOIN passages p USING (id) JOIN companies c USING (cik)
+            ORDER BY fused.score DESC, p.section, p.position
+            LIMIT %(limit)s
+            """,
+            {
+                "ticker": ticker,
+                "query": query,
+                "embedding": _vector_text(query_embedding),
+                "candidates": SEARCH_CANDIDATES,
+                "k": RRF_K,
+                "limit": limit,
+            },
+        ).fetchall()
+    return [_passage(row) for row in rows]
+
+
 def _passage(row: dict) -> Passage:
     return Passage(
         id=row["id"],

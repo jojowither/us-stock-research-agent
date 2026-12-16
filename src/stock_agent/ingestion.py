@@ -179,16 +179,16 @@ def _ingest_text(
         texts = passages.risk_factor_passages(_get_text(sec, ten_k.url))
     except passages.SectionNotFound as error:
         raise IngestionFailure(str(error)) from error
-    keys = [text.embedding_key() for text in texts]
+    keys = [text.embedding_key(model.model_name) for text in texts]
     known = db.stored_embeddings(conn, keys)
-    new = [text for text in texts if text.embedding_key() not in known]
+    new = [text for text, key in zip(texts, keys, strict=True) if key not in known]
     try:
         vectors = _embed(model, [text.text for text in new])
     except answering.MODEL_FAILURES as error:
         raise IngestionFailure(
             f"embedding failed: {answering.describe_model_failure(error)}"
         ) from error
-    known.update(zip((text.embedding_key() for text in new), vectors, strict=True))
+    known.update(zip((text.embedding_key(model.model_name) for text in new), vectors, strict=True))
     stored = [
         StoredPassage(text.section, text.position, text.text, key, known[key])
         for text, key in zip(texts, keys, strict=True)

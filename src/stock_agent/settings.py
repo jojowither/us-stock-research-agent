@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
@@ -7,6 +8,9 @@ from pydantic_core import ErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GOOGLE_PROVIDER_PREFIX = "google:"
+EMBEDDING_MODEL_NAME = "gemini-embedding-2"
+# Selects a deterministic fake embedding model, so end-to-end tests run without Google.
+TEST_EMBEDDING_MODEL = "test"
 GOOGLE_CLOUD_PROVIDER_PREFIX = "google-cloud:"
 # The region of this project's Langfuse; CI pushes the prompt there without further setup.
 LANGFUSE_DEFAULT_BASE_URL = "https://jp.cloud.langfuse.com"
@@ -136,6 +140,7 @@ class ModelSettings(BaseSettings):
     google_api_key: SecretStr | None = None
     google_application_credentials: Path | None = None
     google_cloud_location: str = "global"
+    stock_agent_embedding_model: Literal["gemini-embedding-2", "test"] = EMBEDDING_MODEL_NAME
 
     _auth: Auth = PrivateAttr()
 
@@ -179,6 +184,20 @@ class ModelSettings(BaseSettings):
     @property
     def gemini_model_name(self) -> str:
         return self.stock_agent_model.split(":", 1)[1]
+
+    def environment(self) -> dict[str, str]:
+        """These settings as the environment variables they are read from, for a process
+        that starts with an environment of its own."""
+        env = {
+            "STOCK_AGENT_MODEL": self.stock_agent_model,
+            "STOCK_AGENT_EMBEDDING_MODEL": self.stock_agent_embedding_model,
+            "GOOGLE_CLOUD_LOCATION": self.google_cloud_location,
+        }
+        if self.google_api_key is not None:
+            env["GOOGLE_API_KEY"] = self.google_api_key.get_secret_value()
+        if self.google_application_credentials is not None:
+            env["GOOGLE_APPLICATION_CREDENTIALS"] = str(self.google_application_credentials)
+        return env
 
 
 class IngestSettings(DatabaseSettings, ModelSettings):

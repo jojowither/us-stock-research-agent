@@ -1,5 +1,6 @@
 import json
 import sys
+from typing import Any
 
 from fastmcp.client.transports import StdioTransport
 from pydantic import BaseModel, Field
@@ -8,10 +9,12 @@ from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ToolReturnPart
 
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL, FinancialFact
+from stock_agent.filing_text import SEARCH_FILINGS_TOOL, Citation, Passage
+from stock_agent.settings import ModelSettings
 
 
 class Answer(BaseModel):
-    """The final answer to the question, with the Financial Facts it relied on."""
+    """The final answer to the question, with the Financial Facts and Passages it relied on."""
 
     text: str = Field(
         description=(
@@ -25,17 +28,26 @@ class Answer(BaseModel):
             f"{GET_FINANCIAL_FACT_TOOL} results."
         )
     )
+    # Defaults to none, so an answer from Financial Facts alone needs no change.
+    citations: list[Citation] = Field(
+        default_factory=list,
+        description=(
+            f"Every Passage the answer relied on, copied exactly from {SEARCH_FILINGS_TOOL} "
+            "results."
+        ),
+    )
 
 
-def data_server(database_url: str) -> MCPToolset:
-    """The MCP server process that looks up Financial Facts in `database_url`."""
+def data_server(database_url: str, model_settings: ModelSettings) -> MCPToolset:
+    """The MCP server process that looks up Financial Facts and searches Passages in
+    `database_url`, embedding search queries with the model `model_settings` name."""
     return MCPToolset(
         StdioTransport(
             command=sys.executable,
             args=["-m", "stock_agent.mcp_server"],
-            # The subprocess inherits only a few variables such as PATH, so the
-            # database location has to be passed explicitly.
-            env={"DATABASE_URL": database_url},
+            # The subprocess inherits only a few variables such as PATH, so the database
+            # location and the embedding model's credentials have to be passed explicitly.
+            env={"DATABASE_URL": database_url, **model_settings.environment()},
         ),
         # "Not available" comes back as a tool error, which spends a retry; a question
         # about several unknown Companies needs more than the default single retry.
@@ -54,6 +66,7 @@ def build_agent() -> Agent[None, Answer]:
         output_type=Answer,
     )
     agent.output_validator(facts_must_come_from_tool)
+    agent.output_validator(citations_must_come_from_search)
     return agent
 
 
@@ -69,22 +82,46 @@ def facts_must_come_from_tool(ctx: RunContext[None], answer: Answer) -> Answer:
     return answer
 
 
+def citations_must_come_from_search(ctx: RunContext[None], answer: Answer) -> Answer:
+    returned = [
+        Citation.of(Passage.model_validate(passage))
+        for result in _tool_results(ctx, SEARCH_FILINGS_TOOL)
+        for passage in result
+    ]
+    invented = [citation for citation in answer.citations if citation not in returned]
+    if invented:
+        raise ModelRetry(
+            f"These citations name Passages {SEARCH_FILINGS_TOOL} did not return in this "
+            f"conversation: {[citation.model_dump(mode='json') for citation in invented]}. "
+            "Cite only Passages from the search results, copying their id, ticker, filing "
+            "and section exactly, or search again."
+        )
+    return answer
+
+
 def _facts_returned_by_tool(ctx: RunContext[None]) -> list[FinancialFact]:
-    facts = []
+    return [
+        FinancialFact.model_validate(fact) for fact in _tool_results(ctx, GET_FINANCIAL_FACT_TOOL)
+    ]
+
+
+def _tool_results(ctx: RunContext[None], tool_name: str) -> list[Any]:
+    """What each successful call of the tool returned in this conversation."""
+    results = []
     for message in ctx.messages:
         for part in message.parts:
             # A tool error (e.g. data not available) also arrives as a return part,
-            # marked "retried" and carrying the error text instead of a Financial Fact.
+            # marked "retried" and carrying the error text instead of a result.
             if (
                 isinstance(part, ToolReturnPart)
-                and part.tool_name == GET_FINANCIAL_FACT_TOOL
+                and part.tool_name == tool_name
                 and part.outcome == "success"
             ):
                 content = part.content
                 if isinstance(content, str):
                     content = json.loads(content)
-                facts.append(FinancialFact.model_validate(content))
-    return facts
+                results.append(content)
+    return results
 
 
 agent = build_agent()
