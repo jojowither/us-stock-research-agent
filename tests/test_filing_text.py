@@ -4,13 +4,19 @@ import re
 import httpx
 import pytest
 from conftest import AAPL_TEN_K_URL, SNAPSHOT
+from pydantic_ai.embeddings.test import TestEmbeddingModel
 from pydantic_ai.exceptions import ModelHTTPError
 
 from stock_agent import db, ingestion
 from stock_agent.evaluation import read_snapshot
 from stock_agent.facts import FinancialMetric
 from stock_agent.filings import SUBMISSIONS_URL, latest_ten_k
-from stock_agent.passages import EMBED_CONCURRENCY, PassageText
+from stock_agent.passages import (
+    EMBED_CONCURRENCY,
+    EMBEDDING_DIMENSIONS,
+    DocumentEmbedder,
+    PassageText,
+)
 
 
 def test_ingesting_a_company_stores_the_passages_of_its_latest_10k_risk_factors(
@@ -234,3 +240,115 @@ def test_missing_model_credentials_fail_before_any_request(empty_database, monke
     assert "stock-ingest: GOOGLE_API_KEY is not set" in err
     assert "Traceback" not in err
     assert requested == []
+
+
+AAPL_SUBMISSIONS_URL = SUBMISSIONS_URL.format(cik=320193)
+
+
+def _without_10k(listing: bytes) -> bytes:
+    submissions = json.loads(listing)
+    recent = submissions["filings"]["recent"]
+    recent["form"] = ["10-Q" if form == "10-K" else form for form in recent["form"]]
+    return json.dumps(submissions).encode()
+
+
+def _with_a_short_column(listing: bytes) -> bytes:
+    submissions = json.loads(listing)
+    submissions["filings"]["recent"]["form"].pop()
+    return json.dumps(submissions).encode()
+
+
+@pytest.mark.parametrize(
+    ("url", "serve", "reason"),
+    [
+        (AAPL_SUBMISSIONS_URL, b"<html>Service unavailable</html>",
+         "the SEC answered with something other than JSON"),
+        (AAPL_SUBMISSIONS_URL, _with_a_short_column,
+         "the SEC's list of its Filings has an entry Ingestion cannot read"),
+        (AAPL_SUBMISSIONS_URL, _without_10k, "the SEC lists no 10-K for it"),
+        (AAPL_TEN_K_URL, None, "the SEC answered 404 Not Found"),
+    ],
+    ids=["listing not JSON", "listing unreadable", "no 10-K", "10-K not found"],
+)  # fmt: skip
+def test_a_10k_the_sec_cannot_give_keeps_the_previous_passages_and_the_other_companies(
+    ingest, empty_database, sec_responses, capsys, url, serve, reason
+):
+    assert ingest("AAPL") == 0
+    with db.connect(empty_database) as conn:
+        before = db.find_passages(conn, "AAPL")
+    if serve is None:
+        del sec_responses[url]
+    else:
+        sec_responses[url] = serve(sec_responses[url]) if callable(serve) else serve
+    capsys.readouterr()
+
+    exit_code = ingest("AAPL", "WMT")
+
+    out, err = capsys.readouterr()
+    assert exit_code == 1
+    assert err.strip() == f"stock-ingest: AAPL: Passages not updated: {reason}"
+    assert "AAPL: stored 36 Financial Facts" in out
+    assert "WMT: stored " in out and "Passages of Item 1A" in out
+    with db.connect(empty_database) as conn:
+        assert db.find_passages(conn, "AAPL") == before
+        assert db.find_passages(conn, "WMT")
+
+
+def test_a_database_refusing_the_passages_keeps_the_previous_ones_and_the_facts(
+    ingest, empty_database, capsys
+):
+    assert ingest("AAPL") == 0
+    with db.connect(empty_database) as conn:
+        before = db.find_passages(conn, "AAPL")
+        conn.execute(
+            "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS"
+            " $$ BEGIN RAISE EXCEPTION 'passages are read-only'; END $$"
+        )
+        conn.execute("CREATE TRIGGER refuse BEFORE INSERT ON passages EXECUTE FUNCTION refuse()")
+    capsys.readouterr()
+
+    exit_code = ingest("AAPL")
+
+    out, err = capsys.readouterr()
+    assert exit_code == 1
+    assert err.strip() == (
+        "stock-ingest: AAPL: Passages not updated: the database refused its Passages "
+        "(passages are read-only)"
+    )
+    assert "AAPL: stored 36 Financial Facts" in out
+    with db.connect(empty_database) as conn:
+        assert db.find_passages(conn, "AAPL") == before
+        assert db.find_facts(conn, FinancialMetric.REVENUE, "AAPL")
+
+
+def test_a_database_error_reading_stored_embeddings_is_one_line_and_spares_other_companies(
+    ingest, empty_database, capsys
+):
+    assert ingest("AAPL") == 0
+    with db.connect(empty_database) as conn:
+        # The embeddings can no longer be looked up by their key.
+        conn.execute("ALTER TABLE passages RENAME COLUMN embedding_key TO renamed_key")
+    capsys.readouterr()
+
+    exit_code = ingest("AAPL", "WMT")
+
+    out, err = capsys.readouterr()
+    assert exit_code == 1
+    assert "Traceback" not in err
+    assert err.splitlines() == [
+        f"stock-ingest: {ticker}: Passages not updated: the database could not read the "
+        'stored embeddings (column "embedding_key" does not exist)'
+        for ticker in ("AAPL", "WMT")
+    ]
+    # The failed read rolls back only itself: both Companies' Financial Facts are stored.
+    assert "WMT: stored " in out
+    with db.connect(empty_database) as conn:
+        assert db.find_facts(conn, FinancialMetric.REVENUE, "WMT")
+        assert db.find_facts(conn, FinancialMetric.REVENUE, "AAPL")
+
+
+def test_embedding_outside_a_with_statement_is_refused_even_under_python_O():
+    embedder = DocumentEmbedder(TestEmbeddingModel(dimensions=EMBEDDING_DIMENSIONS))
+
+    with pytest.raises(RuntimeError, match="needs a with statement"):
+        embedder.embed(["A risk."])

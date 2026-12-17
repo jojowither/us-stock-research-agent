@@ -6,9 +6,11 @@ from dataclasses import replace
 from datetime import date
 
 import pytest
+from conftest import CountingEmbeddingModel
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from pydantic_ai.embeddings.test import TestEmbeddingModel
+from pydantic_ai.exceptions import ModelHTTPError
 
 from stock_agent import db
 from stock_agent.facts import Filing
@@ -198,3 +200,52 @@ async def test_the_best_match_is_found_among_more_passages_than_the_candidates(s
     results = await search(ticker="AAPL", query="vendor outage")
 
     assert results[0]["text"] == "Disruptions at our suppliers could delay shipments."
+
+
+async def test_an_unreachable_embedding_model_is_a_tool_error_that_says_why(ingest, monkeypatch):
+    assert ingest("AAPL") == 0
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("STOCK_AGENT_EMBEDDING_MODEL", "test")
+    unreachable = CountingEmbeddingModel()
+    unreachable.new_process()
+    unreachable.failure = ModelHTTPError(
+        503, "gemini-embedding-2", {"error": {"message": "The model is overloaded."}}
+    )
+
+    with query_embedder().override(model=unreachable), pytest.raises(ToolError) as error:
+        await search(ticker="AAPL", query="supply chain risks")
+
+    assert str(error.value) == (
+        "Searching AAPL's 10-K text failed: the model request failed (HTTP 503: The model is "
+        "overloaded.). Try again later. Its Financial Facts can still be looked up."
+    )
+
+
+async def test_the_company_filter_keeps_its_candidates_when_the_vector_index_is_used(
+    stored_passages, empty_database
+):
+    # More of another Company's Passages are nearer the query than the vector index looks at
+    # before the Company filter applies (hnsw.ef_search, 40); each has a vector of its own,
+    # as the index keeps identical vectors as one entry.
+    supplier = WordsEmbeddingModel.vector("supplier")
+    near = [[*supplier[:-2], n / 1000, supplier[-1]] for n in range(1, 61)]
+    with db.connect(empty_database) as conn:
+        db.save_passages(
+            conn,
+            WALMART,
+            "0000104169-26-000009",
+            Filing(form="10-K", filed_on=date(2026, 3, 13)),
+            [db.StoredPassage("1A", n, f"Walmart risk {n}.", f"key-{n}", v)
+             for n, v in enumerate(near)],
+        )  # fmt: skip
+    stored_passages(APPLE, "Disruptions at our suppliers could delay shipments.")
+
+    with db.connect(empty_database) as conn:
+        # Force the index, and a server whose default does not scan the index further.
+        conn.execute("SET enable_seqscan = off")
+        conn.execute("SET hnsw.iterative_scan = off")
+        results = db.search_passages(conn, "AAPL", "unmatched", supplier, limit=5)
+
+    assert [result.text for result in results] == [
+        "Disruptions at our suppliers could delay shipments."
+    ]

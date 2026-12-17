@@ -6,7 +6,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import Field
 from pydantic_ai import Embedder
 
-from stock_agent import db, passages
+from stock_agent import answering, db, passages
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL, FinancialFact, FinancialMetric, Ticker
 from stock_agent.filing_text import SEARCH_FILINGS_TOOL, Passage
 from stock_agent.settings import DatabaseSettings, ModelSettings
@@ -96,7 +96,13 @@ async def search_filings(
                 f"No 10-K text for {ticker}: its 10-K has not been ingested, so only its "
                 "Financial Facts are available."
             )
-    embedded = await query_embedder().embed_query(query)
+    try:
+        embedded = await query_embedder().embed_query(query)
+    except answering.MODEL_FAILURES as error:
+        raise ToolError(
+            f"Searching {ticker}'s 10-K text failed: {answering.describe_model_failure(error)} "
+            "Its Financial Facts can still be looked up."
+        ) from error
     with db.connect(DatabaseSettings().database_url) as conn:
         return db.search_passages(
             conn, ticker, query, list(embedded.embeddings[0]), limit=SEARCH_RESULTS

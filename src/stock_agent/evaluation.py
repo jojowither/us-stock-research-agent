@@ -116,7 +116,6 @@ class Result:
     verdict: Verdict | None = None
     # Why the judge gave no verdict on an answer, e.g. its own model error.
     judge_error: str | None = None
-    # The Passages the answer cites, with their text.
     cited: list[Passage] = field(default_factory=list)
 
     @property
@@ -226,7 +225,8 @@ def main(
     except ValueError as error:
         print(f"stock-eval: {error}", file=sys.stderr)
         return 2
-    # Before ingesting: embedding the snapshot's Passages is already a model request.
+    # Sync first: a Langfuse failure then stops the run before the snapshot's Passages
+    # cost any embedding requests.
     recording = EvalLangfuse(langfuse, span_exporter, langfuse_transport)
     try:
         items = recording.sync_dataset([_dataset_entry(question) for question in dataset])

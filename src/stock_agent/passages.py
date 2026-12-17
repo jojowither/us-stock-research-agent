@@ -25,7 +25,6 @@ RISK_FACTORS = "1A"
 # Texts per embedding request: on Vertex AI, gemini-embedding-2 embeds one text per request
 # (measured 2026-12-16; the google-genai SDK refuses more).
 EMBED_BATCH_SIZE = 1
-# Embedding requests in flight at once.
 EMBED_CONCURRENCY = 5
 
 # A Passage is a few paragraphs: about 300 to 600 tokens, at roughly 4 tokens per 3 words.
@@ -138,7 +137,8 @@ class DocumentEmbedder:
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Raises a model error as the agent does."""
-        assert self._portal is not None, "use DocumentEmbedder in a with statement"
+        if self._portal is None:
+            raise RuntimeError("DocumentEmbedder.embed needs a with statement around it")
         return self._portal.call(self._embed_all, list(texts))
 
     async def _embed_all(self, texts: list[str]) -> list[list[float]]:

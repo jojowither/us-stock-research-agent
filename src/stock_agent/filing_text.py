@@ -13,12 +13,12 @@ class Passage(BaseModel):
     """A few consecutive paragraphs of one Filing Section of a Company's 10-K."""
 
     id: str = Field(description="Cite the Passage by this id.")
-    ticker: Ticker
+    ticker: Ticker = Field(description="The Company whose 10-K it comes from, e.g. AAPL.")
     accession_number: str = Field(description="The SEC's identifier of the Filing.")
-    filing: Filing
-    section: str = Field(description='The 10-K Item it comes from, e.g. "1A" (Risk Factors).')
+    filing: Filing = Field(description="The 10-K it comes from.")
+    section: str = Field(description='The Filing Section it comes from, e.g. "1A" (Risk Factors).')
     position: int = Field(description="Its order within the Filing Section, from 0.")
-    text: str
+    text: str = Field(description="The 10-K's own words.")
 
     def describe(self) -> str:
         return describe_source(self.ticker, self.filing, self.section, self.id)
@@ -28,9 +28,9 @@ class Citation(BaseModel):
     """A Passage the answer relies on, named by its id with where it comes from."""
 
     passage_id: str = Field(description="The id of a Passage search_filings returned.")
-    ticker: Ticker
-    filing: Filing
-    section: str = Field(description='The 10-K Item of the Passage, e.g. "1A".')
+    ticker: Ticker = Field(description="The Passage's Company, as search_filings returned it.")
+    filing: Filing = Field(description="The Passage's Filing, as search_filings returned it.")
+    section: str = Field(description='The Passage\'s Filing Section, e.g. "1A".')
 
     def describe(self) -> str:
         return describe_source(self.ticker, self.filing, self.section, self.passage_id)

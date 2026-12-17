@@ -117,11 +117,14 @@ class StoredPassage:
 
 def stored_embeddings(conn: psycopg.Connection, keys: list[str]) -> dict[str, list[float]]:
     """The embeddings already stored under any of `keys`."""
-    rows = conn.execute(
-        "SELECT DISTINCT ON (embedding_key) embedding_key, embedding::text FROM passages"
-        " WHERE embedding_key = ANY(%s)",
-        (keys,),
-    ).fetchall()
+    # In a transaction of its own, so a failed read rolls back only itself, not the other
+    # Companies' writes in this Ingestion.
+    with conn.transaction():
+        rows = conn.execute(
+            "SELECT DISTINCT ON (embedding_key) embedding_key, embedding::text FROM passages"
+            " WHERE embedding_key = ANY(%s)",
+            (keys,),
+        ).fetchall()
     return {key: _vector(text) for key, text in rows}
 
 
@@ -188,7 +191,11 @@ def search_passages(
 ) -> list[Passage]:
     """The Company's Passages that best match `query`: each scores 1 / (k + rank) for its
     rank by embedding similarity and for its rank by full-text match, summed."""
-    with conn.cursor(row_factory=dict_row) as cursor:
+    with conn.transaction(), conn.cursor(row_factory=dict_row) as cursor:
+        # The vector index finds the nearest Passages of every Company, then the Company
+        # filter drops the others; scanning on until enough remain keeps by_meaning at its
+        # candidates. pgvector 1.0 defaults to this, but a server may be set otherwise.
+        cursor.execute("SET LOCAL hnsw.iterative_scan = strict_order")
         rows = cursor.execute(
             """
             WITH company AS (

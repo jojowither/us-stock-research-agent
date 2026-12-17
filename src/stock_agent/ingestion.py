@@ -15,7 +15,13 @@ from stock_agent import answering, db, passages
 from stock_agent.db import Company, ReportedFact, StoredPassage
 from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric, Ticker
-from stock_agent.filings import SUBMISSIONS_URL, TenK, UnreadableSubmissions, latest_ten_k
+from stock_agent.filings import (
+    SUBMISSIONS_URL,
+    TEN_K,
+    TenK,
+    UnreadableSubmissions,
+    latest_ten_k,
+)
 from stock_agent.settings import IngestSettings, explain
 
 TICKER = TypeAdapter(Ticker)
@@ -180,7 +186,12 @@ def _ingest_text(
     except passages.SectionNotFound as error:
         raise IngestionFailure(str(error)) from error
     keys = [text.embedding_key(embedder.model_name) for text in texts]
-    known = db.stored_embeddings(conn, keys)
+    try:
+        known = db.stored_embeddings(conn, keys)
+    except psycopg.Error as error:
+        raise IngestionFailure(
+            f"the database could not read the stored embeddings ({first_line(error)})"
+        ) from error
     # A text repeated in the 10-K is embedded once.
     new = {key: text for text, key in zip(texts, keys, strict=True) if key not in known}
     try:
@@ -207,7 +218,7 @@ def _ingest_text(
 
 
 def _filing(ten_k: TenK) -> Filing:
-    return Filing(form="10-K", filed_on=ten_k.filed_on)
+    return Filing(form=TEN_K, filed_on=ten_k.filed_on)
 
 
 @dataclass(frozen=True)
