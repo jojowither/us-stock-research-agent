@@ -11,6 +11,8 @@ One question costs 2 to 4 model requests: a tool call, the answer, and a retry f
 
 `stock-ingest` costs embedding requests too: one per new Passage, five at a time, 10 to 100 per Company on a first run (469 for the ten default Companies) and none for a Passage already stored. `stock-eval` embeds the whole snapshot (about 285 Passages) in its own database on every run. With an API key on the free tier, ingest one Company at a time; the service account measured no 429 at 20 requests at a time.
 
+`stock-ingest-prices` costs no model requests: one Tiingo request per Company, against the free plan's 50 an hour and 1,000 a day. Tiingo's licence is personal use only (ADR 0006): its prices may appear in a run log under `.learning/` (git-ignored), never in a commit, a PR or an issue.
+
 ## Running
 
 - Ask each question once. With an API key, ask at least 20 seconds apart to stay inside the free tier's 5 requests a minute; with the service account, `stock-eval` and `stock-judge-calibrate` ask one after another without a gap. A 503 or 429 is a result to report, not a reason to loop: stop and tell the developer.
