@@ -37,8 +37,9 @@
 | 3 | 每次對話都有 trace；prompt 版本管理 | Langfuse | ✅ |
 | 4 | 第一批 eval 題目，在 CI 中把關 | LLM Evaluation、GitHub Actions | ✅ |
 | 5 | 10-K 文字的 RAG（hybrid search） | pgvector、Gemini embedding | ✅ |
-| 6 | 股價資料與排程 ingestion | Tiingo、Airflow | ⬜ |
-| 7 | API、前端與部署 | FastAPI、GHCR、Render、Streamlit | ⬜ |
+| 6 | 股價資料：Tiingo → Postgres → MCP tools → 回答；合成股價進 eval | Tiingo | ⬜ |
+| 7 | 排程 ingestion：SEC 與股價的 ingestion 搬進 Airflow | Airflow | ⬜ |
+| 8 | API、前端與部署（先重新評估股價來源，見 ADR 0006） | FastAPI、GHCR、Render、Streamlit | ⬜ |
 
 ## 之後再排
 
