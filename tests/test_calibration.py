@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from stock_agent.calibration import CalibrationAnswer, Label, main, write_calibr
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
 from stock_agent.filing_text import Passage
 from stock_agent.judge import judge
+from stock_agent.prices import PriceChange, SharePrice
 
 APPLE_FY2025_REVENUE = FinancialFact(
     ticker="AAPL",
@@ -200,3 +202,56 @@ def test_the_judge_sees_the_text_of_each_passage_a_calibration_answer_cites(file
 
     assert "The Company faces intense competition in every market it serves." in prompts[0]
     assert "AAPL 10-K filed 2026-11-03, Item 1A Risk Factors" in prompts[0]
+
+
+def test_the_judge_sees_the_prices_a_calibration_answer_relied_on(files, capfd):
+    entry = CalibrationAnswer(
+        id="aapl-price",
+        question="What did Apple's shares close at on 2026-06-30?",
+        answer="Apple's shares closed at US$205.25 on 2026-06-30.",
+        facts=[],
+        share_prices=[
+            SharePrice(
+                ticker="AAPL",
+                trading_day=date(2026, 6, 30),
+                share_price=Decimal("205.25"),
+                currency="USD",
+            )
+        ],
+        price_changes=[
+            PriceChange(
+                ticker="AAPL",
+                start_trading_day=date(2026, 6, 26),
+                end_trading_day=date(2026, 7, 6),
+                start_adjusted_close=Decimal("205"),
+                end_adjusted_close=Decimal("205.625"),
+                price_change_percent=Decimal("0.30"),
+            )
+        ],
+        label=Label.PASS,
+    )
+    write_calibration_set([entry], files[0])
+    prompts: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompts.extend(
+            str(part.content) for part in messages[0].parts if isinstance(part, UserPromptPart)
+        )
+        verdict = {"passed": True, "reason": "Names the Trading Day."}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, verdict)])
+
+    with judge.override(model=FunctionModel(respond)):
+        assert calibrate(files) == 0
+
+    assert "AAPL Share Price on 2026-06-30: 205.25 USD" in prompts[0]
+    assert "AAPL Price Change from 2026-06-26 to 2026-07-06: +0.30%" in prompts[0]
+
+
+def test_an_answer_without_prices_is_written_without_empty_price_lists(tmp_path):
+    path = tmp_path / "calibration.yaml"
+
+    write_calibration_set([GOOD], path)
+
+    text = path.read_text()
+    assert "share_prices" not in text
+    assert "price_changes" not in text

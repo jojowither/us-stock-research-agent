@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 from importlib.resources import files
 
 import psycopg
@@ -306,3 +308,71 @@ def find_facts(
         )
         for row in rows
     ]
+
+
+@dataclass(frozen=True)
+class DailyPrice:
+    """One Trading Day's prices as price Ingestion stores them."""
+
+    trading_day: date
+    share_price: Decimal
+    adjusted_close: Decimal
+
+
+def find_company(conn: psycopg.Connection, ticker: str) -> Company | None:
+    """The stored Company under `ticker`, or None when Ingestion never stored it."""
+    row = conn.execute(
+        "SELECT cik, ticker, name FROM companies WHERE ticker = %s", (ticker,)
+    ).fetchone()
+    return None if row is None else Company(cik=row[0], ticker=row[1], name=row[2])
+
+
+def stored_companies(conn: psycopg.Connection) -> list[Company]:
+    """Every Company Ingestion has stored, by ticker."""
+    rows = conn.execute("SELECT cik, ticker, name FROM companies ORDER BY ticker").fetchall()
+    return [Company(cik=cik, ticker=ticker, name=name) for cik, ticker, name in rows]
+
+
+def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPrice]) -> None:
+    """Replace one Company's prices in a single transaction: a new split or dividend restates
+    every earlier Adjusted Close, so old rows are never kept beside new ones."""
+    with conn.transaction():
+        conn.execute("DELETE FROM share_prices WHERE cik = %s", (cik,))
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO share_prices (cik, trading_day, share_price, adjusted_close)"
+                " VALUES (%s, %s, %s, %s)",
+                [(cik, p.trading_day, p.share_price, p.adjusted_close) for p in prices],
+            )
+
+
+def last_price_on_or_before(
+    conn: psycopg.Connection, ticker: str, day: date | None
+) -> DailyPrice | None:
+    """The Company's prices on the last Trading Day on or before `day` (the latest stored
+    Trading Day when `day` is None), or None when no Trading Day is stored there."""
+    row = conn.execute(
+        """
+        SELECT s.trading_day, s.share_price, s.adjusted_close
+        FROM share_prices s JOIN companies c USING (cik)
+        WHERE c.ticker = %(ticker)s
+          AND (%(day)s::date IS NULL OR s.trading_day <= %(day)s::date)
+        ORDER BY s.trading_day DESC
+        LIMIT 1
+        """,
+        {"ticker": ticker, "day": day},
+    ).fetchone()
+    return None if row is None else DailyPrice(*row)
+
+
+def stored_trading_days(conn: psycopg.Connection, ticker: str) -> tuple[date, date] | None:
+    """The first and last Trading Day the Company has prices for, or None when it has none."""
+    row = conn.execute(
+        """
+        SELECT min(s.trading_day), max(s.trading_day)
+        FROM share_prices s JOIN companies c USING (cik)
+        WHERE c.ticker = %s
+        """,
+        (ticker,),
+    ).fetchone()
+    return None if row is None or row[0] is None else (row[0], row[1])

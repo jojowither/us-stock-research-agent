@@ -17,6 +17,7 @@ dependencies = [
 [project.scripts]
 stock-agent = "stock_agent.cli:main"
 stock-ingest = "stock_agent.ingestion:main"
+stock-ingest-prices = "stock_agent.price_ingestion:main"
 stock-prompt = "stock_agent.prompt_push:main"
 stock-eval = "stock_agent.evaluation:main"
 stock-judge-calibrate = "stock_agent.calibration:main"

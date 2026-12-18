@@ -50,18 +50,38 @@ _Avoid_: Sales, turnover, top line
 Profit attributable to the company's shareholders for a period, after all expenses and taxes.
 _Avoid_: Profit, earnings, bottom line
 
+## Prices
+
+**Trading Day**:
+A day the US stock exchanges are open. A Share Price exists only for a Trading Day.
+_Avoid_: Business day, market day
+
+**Share Price**:
+A Company's closing price on one trading day, as the share actually traded that day, before any later split or dividend restates it.
+_Avoid_: Stock price, quote, price (on its own)
+
+**Adjusted Close**:
+A Company's closing price on one trading day, restated for every later split and dividend so that prices across a period compare directly. Used for a price change over a period, never quoted as what a share cost that day.
+_Avoid_: Adjusted price, total-return price
+
+**Price Change**:
+The percentage change in a Company's Adjusted Close from one Trading Day to a later one, so it counts dividends as reinvested as well as the change in Share Price.
+_Avoid_: Return, performance, gain
+
+## Ingestion
+
 **Ingestion**:
-Copying Financial Facts for chosen Companies from the SEC into the project's own store, ahead of any question.
+Copying a Company's data (Financial Facts, Passages, Share Prices) from an outside source into the project's own store, ahead of any question.
 _Avoid_: Sync, import, load, crawl
 
 ## Evaluation
 
 **Golden Dataset**:
-The questions the agent is evaluated on, each with the Financial Facts a correct answer must carry (none, for a question the store cannot answer). Kept in git with the SEC data snapshot its expected values come from.
+The questions the agent is evaluated on, each with the Financial Facts or Share Prices a correct answer must carry (none, for a question the store cannot answer). Kept in git with the data its expected values come from: a snapshot of SEC data, and synthetic Share Prices, since real ones may not be shared.
 _Avoid_: Test set, benchmark, eval data
 
 **Judge**:
-An LLM that checks an answer against the answer rules (language, Fiscal Year and Period End, readable currency, saying plainly when data is unavailable). Its Verdict is recorded but never decides whether an evaluation passes; only the Financial Facts do.
+An LLM that checks an answer against the answer rules (language, Fiscal Year and Period End, the Trading Day a price is from, readable currency, saying plainly when data is unavailable). Its Verdict is recorded but never decides whether an evaluation passes; only the expected Financial Facts and Share Prices do.
 _Avoid_: Grader, scorer, evaluator
 
 **Verdict**:

@@ -20,6 +20,7 @@ from stock_agent.error_text import first_line
 from stock_agent.facts import FinancialFact
 from stock_agent.filing_text import Passage
 from stock_agent.judge import Verdict, judge_answer, load_judge_instructions
+from stock_agent.prices import PriceChange, SharePrice
 from stock_agent.settings import Settings, explain
 
 # Relative to the working directory, as for stock-eval: run from a checkout's root.
@@ -41,6 +42,9 @@ class CalibrationAnswer(BaseModel):
     facts: list[FinancialFact]
     # The Passages the answer cites, with their text, so its claims can be checked.
     cited_passages: list[Passage] = Field(default_factory=list)
+    # The prices the answer relied on, so the judge can tell which Trading Days to expect.
+    share_prices: list[SharePrice] = Field(default_factory=list)
+    price_changes: list[PriceChange] = Field(default_factory=list)
     # None until the developer has read the answer and labelled it.
     label: Label | None
     # What a deliberately broken answer breaks, for the developer reading the set.
@@ -133,10 +137,11 @@ def load_calibration_set(path: Path) -> list[CalibrationAnswer]:
 def write_calibration_set(entries: Sequence[CalibrationAnswer], path: Path) -> None:
     """Write `entries` to `path` in the calibration set's format, answers as text blocks so
     the developer can read them while labelling."""
-    # An answer from Financial Facts alone cites nothing; leave the empty list out.
+    # Most answers cite nothing or carry no price; leave those empty lists out.
+    optional = ("cited_passages", "share_prices", "price_changes")
     raw = [
         entry.model_dump(
-            mode="json", exclude={"cited_passages"} if not entry.cited_passages else None
+            mode="json", exclude={name for name in optional if not getattr(entry, name)}
         )
         for entry in entries
     ]
@@ -172,6 +177,8 @@ async def _judge_all(
                 entry.cited_passages,
                 instructions,
                 model,
+                share_prices=entry.share_prices,
+                price_changes=entry.price_changes,
             )
         except answering.MODEL_FAILURES as error:
             # Not retried: a model error is a result to report.

@@ -1095,3 +1095,74 @@
   facts: []
   label: fail
   note: 'broken: the real answer with its citations removed'
+- id: aapl-share-price
+  question: What did Apple's shares close at on 2026-06-30?
+  answer: Apple's (AAPL) shares closed at US$205.25 on 2026-06-30.
+  facts: []
+  share_prices:
+  - ticker: AAPL
+    trading_day: '2026-06-30'
+    share_price: '205.25'
+    currency: USD
+  label: pass
+  note: hand-written on synthetic prices, slice 6
+- id: aapl-share-price-market-closed
+  question: What was Apple's share price on 2026-07-03?
+  answer: 'The market was closed on 2026-07-03, so this is the close of the Trading Day before
+    it: Apple''s (AAPL) shares closed at US$205.50 on 2026-07-02.'
+  facts: []
+  share_prices:
+  - ticker: AAPL
+    trading_day: '2026-07-02'
+    share_price: '205.5'
+    currency: USD
+  label: pass
+  note: hand-written on synthetic prices, slice 6
+- id: aapl-price-change-zh
+  question: 蘋果股價從 2026-06-26 到 2026-07-06 變動了多少？
+  answer: 蘋果（AAPL）股價從 2026-06-26 到 2026-07-06 上漲了 0.30%（含股利再投入）。
+  facts: []
+  price_changes:
+  - ticker: AAPL
+    start_trading_day: '2026-06-26'
+    end_trading_day: '2026-07-06'
+    start_adjusted_close: '205.0'
+    end_adjusted_close: '205.625'
+    price_change_percent: '0.30'
+  label: pass
+  note: hand-written on synthetic prices, slice 6
+- id: aapl-share-price-no-trading-day
+  question: What did Apple's shares close at on 2026-06-30?
+  answer: Apple's (AAPL) shares closed at US$205.25.
+  facts: []
+  share_prices:
+  - ticker: AAPL
+    trading_day: '2026-06-30'
+    share_price: '205.25'
+    currency: USD
+  label: fail
+  note: 'broken: the Share Price without its Trading Day'
+- id: aapl-share-price-wrong-day
+  question: What was Apple's share price on 2026-07-03?
+  answer: Apple's (AAPL) shares closed at US$205.50 on 2026-07-03.
+  facts: []
+  share_prices:
+  - ticker: AAPL
+    trading_day: '2026-07-02'
+    share_price: '205.5'
+    currency: USD
+  label: fail
+  note: 'broken: names the day asked, a holiday, not the Trading Day the price is from'
+- id: nvda-price-change-no-days
+  question: How much did NVIDIA's shares change from 2026-01-02 to 2026-06-30?
+  answer: NVIDIA's (NVDA) shares rose 26.68%, counting dividends as reinvested.
+  facts: []
+  price_changes:
+  - ticker: NVDA
+    start_trading_day: '2026-01-02'
+    end_trading_day: '2026-06-30'
+    start_adjusted_close: '118.8'
+    end_adjusted_close: '150.5'
+    price_change_percent: '26.68'
+  label: fail
+  note: 'broken: the Price Change without its Trading Days'
