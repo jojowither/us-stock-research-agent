@@ -10,7 +10,6 @@ from psycopg.rows import dict_row
 from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
 from stock_agent.filing_text import Passage
-from stock_agent.prices import SharePrice
 
 
 @dataclass(frozen=True)
@@ -347,16 +346,33 @@ def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPric
             )
 
 
-def find_share_price(conn: psycopg.Connection, ticker: str, day: date) -> SharePrice | None:
-    """The Company's Share Price on the Trading Day `day`, or None when none is stored."""
+def last_price_on_or_before(
+    conn: psycopg.Connection, ticker: str, day: date | None
+) -> DailyPrice | None:
+    """The Company's prices on the last Trading Day on or before `day` (the latest stored
+    Trading Day when `day` is None), or None when no Trading Day is stored there."""
     row = conn.execute(
         """
-        SELECT c.ticker, s.trading_day, s.share_price
+        SELECT s.trading_day, s.share_price, s.adjusted_close
         FROM share_prices s JOIN companies c USING (cik)
-        WHERE c.ticker = %s AND s.trading_day = %s
+        WHERE c.ticker = %(ticker)s
+          AND (%(day)s::date IS NULL OR s.trading_day <= %(day)s::date)
+        ORDER BY s.trading_day DESC
+        LIMIT 1
         """,
-        (ticker, day),
+        {"ticker": ticker, "day": day},
     ).fetchone()
-    if row is None:
-        return None
-    return SharePrice(ticker=row[0], trading_day=row[1], share_price=row[2], currency="USD")
+    return None if row is None else DailyPrice(*row)
+
+
+def stored_trading_days(conn: psycopg.Connection, ticker: str) -> tuple[date, date] | None:
+    """The first and last Trading Day the Company has prices for, or None when it has none."""
+    row = conn.execute(
+        """
+        SELECT min(s.trading_day), max(s.trading_day)
+        FROM share_prices s JOIN companies c USING (cik)
+        WHERE c.ticker = %s
+        """,
+        (ticker,),
+    ).fetchone()
+    return None if row is None or row[0] is None else (row[0], row[1])

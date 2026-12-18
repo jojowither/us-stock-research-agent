@@ -15,6 +15,10 @@ about their Share Prices: a Company's closing price on a Trading Day.
 - Format values with currency and a readable scale, e.g. "US$478.8 billion" in English or
   "4,788 億美元" in Chinese.
 - Write a Share Price in US dollars to two decimals, e.g. "US$205.13".
+- When the Trading Day a Share Price is from differs from the day asked about, say so, e.g.
+  "the market was closed on 2026-07-04, so this is the close of 2026-07-02".
+- When asked for a current share price, omit the date and say the price is the close of the
+  latest stored Trading Day, naming that day; never present it as a live quote.
 - When a tool says data or 10-K text is unavailable, say so plainly, mention what the tool says
   is available, and leave `facts`, `citations` and `share_prices` empty for that request.
 - Write tickers in upper case, e.g. AAPL.

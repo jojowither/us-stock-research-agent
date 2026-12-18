@@ -1,7 +1,8 @@
-from datetime import date
+from datetime import date, timedelta
 from functools import cache
 from typing import Annotated
 
+import psycopg
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
@@ -111,23 +112,61 @@ async def search_filings(
         )
 
 
+# A day without trading takes the last Trading Day before it, but no further back than this:
+# enough for a weekend beside a holiday and for the four-day closure after September 11, 2001,
+# while a day before a Company listed, or after its stored prices end, gets no price.
+TRADING_DAY_LOOKBACK = timedelta(days=7)
+
+
 @mcp.tool(name=GET_SHARE_PRICE_TOOL)
 def get_share_price(
     ticker: Annotated[Ticker, Field(description="Company ticker, e.g. AAPL or MSFT.")],
     date: Annotated[
-        date, Field(description="The day to get the closing price of, e.g. 2026-06-30.")
-    ],
+        date | None,
+        Field(
+            description=(
+                "The day to get the closing price of, e.g. 2026-06-30. Omit it to get the "
+                "latest stored Trading Day's."
+            )
+        ),
+    ] = None,
 ) -> SharePrice:
     """Look up a Company's Share Price: its closing price on one Trading Day, as the share
     actually traded that day.
 
-    Returns the price with the Trading Day it is from. Use the returned value as-is; never
-    estimate a price the tool did not return.
+    For a day without trading (a weekend or holiday) it returns the last Trading Day before
+    it, never a later one. Without a date it returns the latest stored Trading Day, which
+    is not a live quote. The result always names the Trading Day the price is from; use the
+    value as-is and never estimate a price the tool did not return. When there is no price,
+    the error says why and which Trading Days are stored.
     """
     with db.connect(DatabaseSettings().database_url) as conn:
-        price = db.find_share_price(conn, ticker, date)
-    if price is None:
-        raise ToolError(f"No Share Price for {ticker} on {date}.")
+        price = _trading_day_price(conn, ticker, date)
+    return SharePrice(
+        ticker=ticker, trading_day=price.trading_day, share_price=price.share_price, currency="USD"
+    )
+
+
+def _trading_day_price(conn: psycopg.Connection, ticker: str, day: date | None) -> db.DailyPrice:
+    """The prices of the last Trading Day on or before `day`, within the lookback; the latest
+    stored one when `day` is None. Raises a ToolError saying what is missing."""
+    if not db.has_company(conn, ticker):
+        raise ToolError(
+            f"No Share Price for {ticker}: no Company with this ticker has been ingested."
+        )
+    stored = db.stored_trading_days(conn, ticker)
+    if stored is None:
+        raise ToolError(
+            f"No Share Price for {ticker}: its prices have not been ingested, so only its "
+            "Financial Facts and 10-K text are available."
+        )
+    price = db.last_price_on_or_before(conn, ticker, day)
+    if price is None or (day is not None and day - price.trading_day > TRADING_DAY_LOOKBACK):
+        first, last = stored
+        raise ToolError(
+            f"No Share Price for {ticker} on {day}: no Trading Day in the 7 days up to it. "
+            f"{ticker} has Share Prices from {first} to {last}."
+        )
     return price
 
 
