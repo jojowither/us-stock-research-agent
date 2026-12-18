@@ -44,7 +44,7 @@ from stock_agent.experiment import (
 from stock_agent.facts import FinancialFact, FinancialMetric, Ticker, describe_value
 from stock_agent.filing_text import Passage
 from stock_agent.judge import Verdict, judge_answer, load_judge_instructions
-from stock_agent.prices import PriceChange, SharePrice
+from stock_agent.prices import PriceChange, SharePrice, describe_price_change
 from stock_agent.prompt import Instructions, repository_instructions
 from stock_agent.revision import git_commit
 from stock_agent.settings import (
@@ -138,9 +138,8 @@ class ExpectedPriceChange(BaseModel):
         ) == (self.ticker, self.start_trading_day, self.end_trading_day, self.price_change_percent)
 
     def describe(self) -> str:
-        return (
-            f"{self.ticker} Price Change from {self.start_trading_day} to "
-            f"{self.end_trading_day}: {self.price_change_percent:+.2f}%"
+        return describe_price_change(
+            self.ticker, self.start_trading_day, self.end_trading_day, self.price_change_percent
         )
 
 
@@ -214,9 +213,7 @@ class Result:
 
     def answered_prices(self) -> str:
         answered = [p.describe() for p in self.share_prices] + [
-            f"{c.ticker} Price Change from {c.start_trading_day} to {c.end_trading_day}: "
-            f"{c.price_change_percent:+.2f}%"
-            for c in self.price_changes
+            c.summary() for c in self.price_changes
         ]
         return "; ".join(answered) or "none"
 

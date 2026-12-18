@@ -6,7 +6,7 @@ from conftest import AAPL_PRICES, TEST_TIINGO_TOKEN, tiingo_day
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from stock_agent import price_ingestion
+from stock_agent import db, price_ingestion
 from stock_agent.mcp_server import mcp
 from stock_agent.prices import GET_SHARE_PRICE_TOOL
 
@@ -212,3 +212,63 @@ async def test_an_unreachable_database_is_a_setup_problem(tiingo, monkeypatch, c
     assert line.startswith("stock-ingest-prices: cannot connect to the database at localhost:1 (")
     assert "secret" not in line
     assert tiingo.requests == []
+
+
+def test_a_database_refusing_the_schema_is_a_setup_problem(
+    empty_database, ingest_prices, tiingo, capsys
+):
+    with db.connect(empty_database) as conn:
+        conn.execute("CREATE VIEW companies AS SELECT 1::bigint AS cik")
+    try:
+        assert ingest_prices("AAPL") == 2
+    finally:
+        with db.connect(empty_database) as conn:
+            conn.execute("DROP VIEW companies")
+
+    assert capsys.readouterr().err == (
+        'stock-ingest-prices: the database refused the schema (referenced relation "companies" '
+        "is not a table)\n"
+    )
+    assert tiingo.requests == []
+
+
+@pytest.fixture
+def unreadable_companies(empty_database):
+    """A companies table from before its name column: the schema keeps it, reads fail."""
+    with db.connect(empty_database) as conn:
+        conn.execute("CREATE TABLE companies (cik bigint PRIMARY KEY, ticker text)")
+        conn.execute("INSERT INTO companies VALUES (320193, 'AAPL')")
+
+
+def test_stored_companies_that_cannot_be_read_are_a_setup_problem(
+    unreadable_companies, ingest_prices, tiingo, capsys
+):
+    assert ingest_prices() == 2
+
+    assert capsys.readouterr().err == (
+        "stock-ingest-prices: the database could not list the stored Companies "
+        '(column "name" does not exist)\n'
+    )
+    assert tiingo.requests == []
+
+
+def test_a_company_that_cannot_be_looked_up_fails_without_a_traceback(
+    unreadable_companies, ingest_prices, tiingo, capsys
+):
+    assert ingest_prices("AAPL", "MSFT") == 1
+
+    assert capsys.readouterr().err.splitlines() == [
+        'stock-ingest-prices: AAPL: the database could not look it up (column "name" does '
+        "not exist), so its previous prices were kept",
+        'stock-ingest-prices: MSFT: the database could not look it up (column "name" does '
+        "not exist), so its previous prices were kept",
+    ]
+    assert tiingo.requests == []
+
+
+async def test_a_malformed_ticker_is_reported_as_such(apple_and_walmart, ingest_prices, capsys):
+    capsys.readouterr()
+
+    assert ingest_prices("NOT A TICKER") == 1
+
+    assert capsys.readouterr().err == "stock-ingest-prices: NOT A TICKER: not a ticker\n"

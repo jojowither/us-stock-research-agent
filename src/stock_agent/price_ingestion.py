@@ -80,7 +80,15 @@ def main(
                 file=sys.stderr,
             )
             return 2
-        tickers = args.tickers or [company.ticker for company in db.stored_companies(conn)]
+        try:
+            tickers = args.tickers or [company.ticker for company in db.stored_companies(conn)]
+        except psycopg.Error as error:
+            print(
+                "stock-ingest-prices: the database could not list the stored Companies "
+                f"({first_line(error)})",
+                file=sys.stderr,
+            )
+            return 2
         if not tickers:
             print(
                 "stock-ingest-prices: no Companies are stored yet; ingest them with "
@@ -90,7 +98,19 @@ def main(
             return 1
         failed = False
         for ticker in tickers:
-            company = _stored_company(conn, ticker)
+            try:
+                company = _stored_company(conn, TICKER.validate_python(ticker))
+            except ValidationError:
+                print(f"stock-ingest-prices: {ticker}: not a ticker", file=sys.stderr)
+                failed = True
+                continue
+            except PriceIngestionFailure as error:
+                print(
+                    f"stock-ingest-prices: {ticker}: {error}, so its previous prices were kept",
+                    file=sys.stderr,
+                )
+                failed = True
+                continue
             if company is None:
                 print(
                     f"stock-ingest-prices: {ticker}: not ingested yet; run "
@@ -112,10 +132,15 @@ def main(
 
 
 def _stored_company(conn: psycopg.Connection, ticker: str) -> Company | None:
+    """The stored Company under `ticker`, or None; raises PriceIngestionFailure."""
     try:
-        return db.find_company(conn, TICKER.validate_python(ticker))
-    except ValidationError:
-        return None
+        # In a savepoint of its own, so a failed read leaves the other Companies' work intact.
+        with conn.transaction():
+            return db.find_company(conn, ticker)
+    except psycopg.Error as error:
+        raise PriceIngestionFailure(
+            f"the database could not look it up ({first_line(error)})"
+        ) from error
 
 
 def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) -> str:
@@ -141,9 +166,9 @@ def _history(tiingo: httpx.Client, ticker: str) -> list[TiingoDay]:
     try:
         response = tiingo.get(url, params={"startDate": HISTORY_START}).raise_for_status()
     except httpx.HTTPStatusError as error:
-        status = error.response
+        response = error.response
         raise PriceIngestionFailure(
-            f"Tiingo answered {status.status_code} {status.reason_phrase}"
+            f"Tiingo answered {response.status_code} {response.reason_phrase}"
         ) from error
     except httpx.TransportError as error:
         raise PriceIngestionFailure(f"could not reach Tiingo ({error})") from error

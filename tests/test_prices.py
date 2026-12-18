@@ -176,3 +176,48 @@ async def test_a_rerun_replaces_restated_adjusted_closes(
     result = await price_change(ticker="AAPL", start="2026-06-26", end="2026-07-06")
 
     assert (result["start_adjusted_close"], result["end_adjusted_close"]) == ("199.25", "205.75")
+
+
+async def test_a_price_change_halfway_between_two_cents_rounds_up(
+    ingest, ingest_prices, tiingo_prices
+):
+    assert ingest("AAPL") == 0
+    # 200 -> 200.25 is exactly +0.125%.
+    tiingo_prices["AAPL"] = [
+        tiingo_day("2026-06-29", 200.0, 200.0),
+        tiingo_day("2026-06-30", 200.25, 200.25),
+    ]
+    assert ingest_prices("AAPL") == 0
+
+    result = await price_change(ticker="AAPL", start="2026-06-29", end="2026-06-30")
+
+    assert result["price_change_percent"] == "0.13"
+
+
+async def test_a_period_within_one_trading_day_has_no_price_change(apple_prices):
+    with pytest.raises(ToolError) as error:
+        await price_change(ticker="AAPL", start="2026-07-04", end="2026-07-05")
+
+    assert str(error.value) == (
+        "No Price Change for AAPL from 2026-07-04 to 2026-07-05: both days take the close of "
+        "the same Trading Day, 2026-07-02. Use get_share_price for one day's price."
+    )
+
+
+async def test_a_zero_adjusted_close_at_the_start_has_no_price_change(
+    ingest, ingest_prices, tiingo_prices
+):
+    assert ingest("AAPL") == 0
+    tiingo_prices["AAPL"] = [
+        tiingo_day("2026-06-29", 0.0, 0.0),
+        tiingo_day("2026-06-30", 200.0, 200.0),
+    ]
+    assert ingest_prices("AAPL") == 0
+
+    with pytest.raises(ToolError) as error:
+        await price_change(ticker="AAPL", start="2026-06-29", end="2026-06-30")
+
+    assert str(error.value) == (
+        "No Price Change for AAPL from 2026-06-29 to 2026-06-30: its Adjusted Close on "
+        "2026-06-29 is 0."
+    )

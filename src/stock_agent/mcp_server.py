@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from functools import cache
 from typing import Annotated
 
@@ -159,7 +159,8 @@ def get_price_change(
 
     Each day without trading takes the last Trading Day before it, as get_share_price does;
     the result names both Trading Days used. Use the percentage as-is; never compute one
-    yourself. When there is no price for either day, the error says why.
+    yourself. When there is no price for either day, or both days fall on one Trading Day,
+    the error says why.
     """
     if start > end:
         raise ToolError(
@@ -168,6 +169,14 @@ def get_price_change(
     with db.connect(DatabaseSettings().database_url) as conn:
         first = _trading_day_price(conn, ticker, start)
         last = _trading_day_price(conn, ticker, end)
+    period = f"No Price Change for {ticker} from {start} to {end}"
+    if first.trading_day == last.trading_day:
+        raise ToolError(
+            f"{period}: both days take the close of the same Trading Day, {first.trading_day}. "
+            "Use get_share_price for one day's price."
+        )
+    if first.adjusted_close == 0:
+        raise ToolError(f"{period}: its Adjusted Close on {first.trading_day} is 0.")
     change = (last.adjusted_close / first.adjusted_close - 1) * 100
     return PriceChange(
         ticker=ticker,
@@ -175,7 +184,8 @@ def get_price_change(
         end_trading_day=last.trading_day,
         start_adjusted_close=first.adjusted_close,
         end_adjusted_close=last.adjusted_close,
-        price_change_percent=change.quantize(Decimal("0.01")),
+        # Half up, as people round by hand: +0.125% reads +0.13%, not the half-even +0.12%.
+        price_change_percent=change.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
     )
 
 
@@ -196,7 +206,8 @@ def _trading_day_price(conn: psycopg.Connection, ticker: str, day: date | None) 
     if price is None or (day is not None and day - price.trading_day > TRADING_DAY_LOOKBACK):
         first, last = stored
         raise ToolError(
-            f"No Share Price for {ticker} on {day}: no Trading Day in the 7 days up to it. "
+            f"No Share Price for {ticker} on {day}: no Trading Day in the "
+            f"{TRADING_DAY_LOOKBACK.days} days up to it. "
             f"{ticker} has Share Prices from {first} to {last}."
         )
     return price

@@ -42,7 +42,18 @@ class PriceChange(BaseModel):
 
     def describe(self) -> str:
         return (
-            f"{self.ticker} Price Change from {self.start_trading_day} to "
-            f"{self.end_trading_day}: {self.price_change_percent:+.2f}% (Adjusted Close "
-            f"{self.start_adjusted_close} to {self.end_adjusted_close}, dividends reinvested)"
+            f"{self.summary()} (Adjusted Close {self.start_adjusted_close} to "
+            f"{self.end_adjusted_close}, dividends reinvested)"
         )
+
+    def summary(self) -> str:
+        """The change between its Trading Days, as stock-eval compares it with the expected one."""
+        return describe_price_change(
+            self.ticker, self.start_trading_day, self.end_trading_day, self.price_change_percent
+        )
+
+
+def describe_price_change(ticker: str, start: date, end: date, percent: Decimal) -> str:
+    """One line naming a Price Change, e.g. "AAPL Price Change from 2026-06-26 to 2026-07-06:
+    +0.30%"."""
+    return f"{ticker} Price Change from {start} to {end}: {percent:+.2f}%"
