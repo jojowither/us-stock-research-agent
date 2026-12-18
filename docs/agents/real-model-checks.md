@@ -38,6 +38,6 @@ Add a question to the dataset when a slice adds data or behaviour worth checking
 
 The LLM judge in `stock-eval` is only as useful as its agreement with a person. `evals/calibration.yaml` holds answers the developer labelled pass or fail: real answers to the standard questions and deliberately broken copies. After changing `evals/judge.txt`, run `uv run stock-judge-calibrate` (one model request per answer) and read every disagreement before trusting the judge's new scores.
 
-CI runs `stock-eval` on pull requests that change what the answers depend on (see the README's Develop section); a pull request that only touches other files spends nothing. Start it by hand from the Actions tab (the Eval workflow) when a check is needed without such a change.
+CI runs `stock-eval` on pull requests that change what the answers depend on (see the README's Develop section); a pull request that only touches other files spends nothing. It waits for the `check` job, so a pull request that fails its tests spends nothing either. Start it by hand from the Actions tab (the CI workflow) when a check is needed without such a change.
 
 To refresh the real answers, run `uv run stock-eval --save-answers <file>`: it writes each answer unlabelled; copy the ones worth keeping into the set and label them.
