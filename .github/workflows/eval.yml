@@ -16,10 +16,13 @@ on:
       - src/stock_agent/evaluation.py
       - src/stock_agent/experiment.py
       - src/stock_agent/facts.py
+      - src/stock_agent/filing_text.py
+      - src/stock_agent/filings.py
       - src/stock_agent/ingestion.py
       - src/stock_agent/instructions.txt
       - src/stock_agent/judge.py
       - src/stock_agent/mcp_server.py
+      - src/stock_agent/passages.py
       - src/stock_agent/prompt.py
       - src/stock_agent/revision.py
       - src/stock_agent/schema.sql
@@ -50,7 +53,8 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:18.7
+        # Postgres 18 with the pgvector extension built in, pinned by digest.
+        image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
         env:
           POSTGRES_USER: stock
           POSTGRES_PASSWORD: stock

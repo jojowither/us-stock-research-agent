@@ -1,6 +1,9 @@
 -- Idempotent: Ingestion runs this before every write. Numbered migrations replace it
 -- at the first schema change.
 
+-- Vector columns and similarity search for Passages; the image ships the extension.
+CREATE EXTENSION IF NOT EXISTS vector;
+
 CREATE TABLE IF NOT EXISTS companies (
     -- The CIK never changes; the ticker can, so it is a plain unique column.
     cik bigint PRIMARY KEY,
@@ -21,3 +24,24 @@ CREATE TABLE IF NOT EXISTS financial_facts (
     -- One value per Company, Financial Metric and Fiscal Year (ADR 0003).
     PRIMARY KEY (cik, metric, fiscal_year)
 );
+
+-- The Passages of each Company's latest 10-K; replaced whole when a newer 10-K arrives.
+CREATE TABLE IF NOT EXISTS passages (
+    -- Accession number, Filing Section and position: stable while the Filing is.
+    id text PRIMARY KEY,
+    cik bigint NOT NULL REFERENCES companies (cik),
+    accession_number text NOT NULL,
+    form text NOT NULL,
+    filed_on date NOT NULL,
+    section text NOT NULL,
+    position integer NOT NULL,
+    text text NOT NULL,
+    -- Hash of the text, embedding model and dimensions: an unchanged text keeps its
+    -- embedding across Ingestions.
+    embedding_key text NOT NULL,
+    embedding vector(768) NOT NULL,
+    search tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
+);
+
+CREATE INDEX IF NOT EXISTS passages_embedding ON passages USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS passages_search ON passages USING gin (search);

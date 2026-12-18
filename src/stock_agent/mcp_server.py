@@ -1,12 +1,15 @@
+from functools import cache
 from typing import Annotated
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
+from pydantic_ai import Embedder
 
-from stock_agent import db
+from stock_agent import answering, db, passages
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL, FinancialFact, FinancialMetric, Ticker
-from stock_agent.settings import DatabaseSettings
+from stock_agent.filing_text import SEARCH_FILINGS_TOOL, Passage
+from stock_agent.settings import DatabaseSettings, ModelSettings
 
 mcp = FastMCP("stock-data")
 
@@ -53,6 +56,57 @@ def get_financial_fact(
         f"No {metric} Financial Fact for {ticker} in fiscal year {fiscal_year}. "
         f"{ticker} has {metric} for fiscal years {years}."
     )
+
+
+SEARCH_RESULTS = 5
+
+
+@cache
+def query_embedder() -> Embedder:
+    """Embeds search queries with the model and credentials the agent passed in."""
+    return passages.embedder(passages.build_embedding_model(ModelSettings()))
+
+
+@mcp.tool(name=SEARCH_FILINGS_TOOL)
+async def search_filings(
+    ticker: Annotated[Ticker, Field(description="Company ticker, e.g. AAPL or MSFT.")],
+    query: Annotated[
+        str,
+        Field(
+            description=(
+                "What to look for, in English even when the question is in another language, "
+                "e.g. 'supply chain risks'."
+            )
+        ),
+    ],
+) -> list[Passage]:
+    """Search the Item 1A Risk Factors of a Company's latest 10-K.
+
+    Returns the Passages that best match the query, by meaning and by words. Cite each
+    Passage the answer relies on by its id. When the Company has no 10-K text, the error
+    says why.
+    """
+    with db.connect(DatabaseSettings().database_url) as conn:
+        if not db.has_company(conn, ticker):
+            raise ToolError(
+                f"No 10-K text for {ticker}: no Company with this ticker has been ingested."
+            )
+        if not db.find_passages(conn, ticker):
+            raise ToolError(
+                f"No 10-K text for {ticker}: its 10-K has not been ingested, so only its "
+                "Financial Facts are available."
+            )
+    try:
+        embedded = await query_embedder().embed_query(query)
+    except answering.MODEL_FAILURES as error:
+        raise ToolError(
+            f"Searching {ticker}'s 10-K text failed: {answering.describe_model_failure(error)} "
+            "Its Financial Facts can still be looked up."
+        ) from error
+    with db.connect(DatabaseSettings().database_url) as conn:
+        return db.search_passages(
+            conn, ticker, query, list(embedded.embeddings[0]), limit=SEARCH_RESULTS
+        )
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
@@ -7,6 +8,9 @@ from pydantic_core import ErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GOOGLE_PROVIDER_PREFIX = "google:"
+EMBEDDING_MODEL_NAME = "gemini-embedding-2"
+# Selects a deterministic fake embedding model, so end-to-end tests run without Google.
+TEST_EMBEDDING_MODEL = "test"
 GOOGLE_CLOUD_PROVIDER_PREFIX = "google-cloud:"
 # The region of this project's Langfuse; CI pushes the prompt there without further setup.
 LANGFUSE_DEFAULT_BASE_URL = "https://jp.cloud.langfuse.com"
@@ -53,22 +57,6 @@ class DatabaseSettings(BaseSettings):
     def must_name_the_database(cls, value: str) -> str:
         if not value.strip():
             raise _missing("DATABASE_URL")
-        return value
-
-
-class IngestSettings(DatabaseSettings):
-    """What Ingestion needs on top of the database: how to identify itself to the SEC."""
-
-    sec_user_agent: str = Field(default="", validate_default=True)
-
-    @field_validator("sec_user_agent")
-    @classmethod
-    def must_identify_the_requester(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError(
-                "SEC_USER_AGENT is not set. The SEC requires a name and contact email in "
-                "every request, e.g. SEC_USER_AGENT='Jane Doe jane@example.com'."
-            )
         return value
 
 
@@ -142,13 +130,17 @@ class PromptPushSettings(LangfuseKeys):
         return self._langfuse
 
 
-class Settings(DatabaseSettings, LangfuseKeys):
-    """What the CLI needs: the database plus the model and its credentials."""
+class ModelSettings(BaseSettings):
+    """Which Gemini model to use and the credentials its provider needs; the embedding
+    model shares them."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     stock_agent_model: str = "google:gemini-3.8-flash"
     google_api_key: SecretStr | None = None
     google_application_credentials: Path | None = None
     google_cloud_location: str = "global"
+    stock_agent_embedding_model: Literal["gemini-embedding-2", "test"] = EMBEDDING_MODEL_NAME
 
     _auth: Auth = PrivateAttr()
 
@@ -164,7 +156,7 @@ class Settings(DatabaseSettings, LangfuseKeys):
         return value
 
     @model_validator(mode="after")
-    def must_have_credentials_for_the_provider(self) -> Settings:
+    def must_have_credentials_for_the_provider(self) -> ModelSettings:
         self._auth = self._resolve_auth()
         return self
 
@@ -190,6 +182,45 @@ class Settings(DatabaseSettings, LangfuseKeys):
         return self._auth
 
     @property
+    def gemini_model_name(self) -> str:
+        return self.stock_agent_model.split(":", 1)[1]
+
+    def environment(self) -> dict[str, str]:
+        """These settings as the environment variables they are read from, for a process
+        that starts with an environment of its own."""
+        env = {
+            "STOCK_AGENT_MODEL": self.stock_agent_model,
+            "STOCK_AGENT_EMBEDDING_MODEL": self.stock_agent_embedding_model,
+            "GOOGLE_CLOUD_LOCATION": self.google_cloud_location,
+        }
+        if self.google_api_key is not None:
+            env["GOOGLE_API_KEY"] = self.google_api_key.get_secret_value()
+        if self.google_application_credentials is not None:
+            env["GOOGLE_APPLICATION_CREDENTIALS"] = str(self.google_application_credentials)
+        return env
+
+
+class IngestSettings(DatabaseSettings, ModelSettings):
+    """What Ingestion needs: the database, how to identify itself to the SEC, and the
+    model credentials that embed Passages."""
+
+    sec_user_agent: str = Field(default="", validate_default=True)
+
+    @field_validator("sec_user_agent")
+    @classmethod
+    def must_identify_the_requester(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(
+                "SEC_USER_AGENT is not set. The SEC requires a name and contact email in "
+                "every request, e.g. SEC_USER_AGENT='Jane Doe jane@example.com'."
+            )
+        return value
+
+
+class Settings(DatabaseSettings, LangfuseKeys, ModelSettings):
+    """What the CLI needs: the database plus the model and its credentials."""
+
+    @property
     def langfuse(self) -> LangfuseSettings | None:
         """The Langfuse project to trace to, or None when either key is missing."""
         return self._langfuse_settings()
@@ -199,10 +230,6 @@ class Settings(DatabaseSettings, LangfuseKeys):
         """The Langfuse key left unset when only the other one is set: likely a mistake."""
         missing = self.missing_langfuse_keys
         return missing[0] if len(missing) == 1 else None
-
-    @property
-    def gemini_model_name(self) -> str:
-        return self.stock_agent_model.split(":", 1)[1]
 
 
 def explain(problem: ErrorDetails) -> str:

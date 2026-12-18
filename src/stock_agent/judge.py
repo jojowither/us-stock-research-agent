@@ -1,6 +1,7 @@
 """The LLM judge: checks an answer's text against the answer rules, which the Financial Facts
-check cannot see (language, Fiscal Year and period end stated, readable currency, plain
-"unavailable"). `stock-eval` records its verdicts; they never gate."""
+and Filing Sections checks cannot see (language, Fiscal Year and period end stated, readable
+currency, plain "unavailable", and every statement about a 10-K supported by a cited
+Passage). `stock-eval` records its verdicts; they never gate."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -12,6 +13,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.models import Model
 
 from stock_agent.facts import FinancialFact
+from stock_agent.filing_text import Passage
 
 
 class Verdict(BaseModel):
@@ -43,18 +45,21 @@ async def judge_answer(
     question: str,
     answer_text: str,
     facts: Sequence[FinancialFact],
+    passages: Sequence[Passage],
     instructions: str,
     model: Model,
     capabilities: Sequence[AbstractCapability[Any]] = (),
 ) -> Verdict:
-    """The judge's verdict on `answer_text`, the answer to `question` that relied on `facts`.
-    Raises one of `answering.MODEL_FAILURES` when the model
-    cannot give a verdict."""
+    """The judge's verdict on `answer_text`, the answer to `question` that relied on `facts`
+    and cites `passages`. Raises one of `answering.MODEL_FAILURES` when the model cannot give
+    a verdict."""
     listed = "\n".join(f"- {fact.describe()}" for fact in facts) or "none"
+    cited = "\n\n".join(f"- {p.describe()}:\n{p.text}" for p in passages) or "none"
     prompt = (
         f"Question:\n{question}\n\n"
         f"Answer:\n{answer_text}\n\n"
-        f"Financial Facts the answer relied on:\n{listed}"
+        f"Financial Facts the answer relied on:\n{listed}\n\n"
+        f"Passages the answer cites:\n{cited}"
     )
     result = await judge.run(
         prompt, model=model, instructions=instructions, capabilities=list(capabilities)

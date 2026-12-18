@@ -9,11 +9,19 @@ from typing import Any
 import httpx
 import psycopg
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_ai.embeddings import EmbeddingModel
 
-from stock_agent import db
-from stock_agent.db import Company, ReportedFact
+from stock_agent import answering, db, passages
+from stock_agent.db import Company, ReportedFact, StoredPassage
 from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric, Ticker
+from stock_agent.filings import (
+    SUBMISSIONS_URL,
+    TEN_K,
+    TenK,
+    UnreadableSubmissions,
+    latest_ten_k,
+)
 from stock_agent.settings import IngestSettings, explain
 
 TICKER = TypeAdapter(Ticker)
@@ -50,9 +58,11 @@ def main(
     transport: httpx.BaseTransport | None = None,
     request_gap: float = SEC_REQUEST_GAP,
     settings: IngestSettings | None = None,
+    embedding_model: EmbeddingModel | None = None,
 ) -> int:
     """Ingest the given Companies. `settings` replaces the environment's, for `stock-eval`,
-    which ingests its snapshot into its own database through `transport`."""
+    which ingests its snapshot into its own database through `transport`; tests replace the
+    embedding model with `embedding_model`."""
     parser = argparse.ArgumentParser(
         prog="stock-ingest", description="Copy Financial Facts from the SEC into Postgres."
     )
@@ -70,6 +80,11 @@ def main(
         for problem in error.errors():
             print(f"stock-ingest: {explain(problem)}", file=sys.stderr)
         return 2
+    try:
+        embedding_model = embedding_model or passages.build_embedding_model(settings)
+    except ValueError as error:
+        print(f"stock-ingest: {error}", file=sys.stderr)
+        return 2
 
     try:
         conn = db.connect(settings.database_url)
@@ -86,6 +101,7 @@ def main(
             timeout=30,
             event_hooks={"request": [_Spacer(request_gap)]},
         ) as sec,
+        passages.DocumentEmbedder(embedding_model) as embedder,
     ):
         try:
             db.apply_schema(conn)
@@ -137,7 +153,72 @@ def main(
             )
             for note in annual.notes:
                 print(f"{company.ticker}: {note}")
+            try:
+                print(f"{company.ticker}: {_ingest_text(sec, conn, company, embedder)}")
+            except IngestionFailure as error:
+                # The Financial Facts above stay stored: the text is a separate source.
+                print(
+                    f"stock-ingest: {company.ticker}: Passages not updated: {error}",
+                    file=sys.stderr,
+                )
+                failed = True
     return 1 if failed else 0
+
+
+def _ingest_text(
+    sec: httpx.Client,
+    conn: psycopg.Connection,
+    company: Company,
+    embedder: passages.DocumentEmbedder,
+) -> str:
+    """Store the Passages of the Company's latest 10-K, embedding only new texts. Returns
+    what was stored; raises IngestionFailure."""
+    try:
+        ten_k = latest_ten_k(company.cik, _get_json(sec, SUBMISSIONS_URL.format(cik=company.cik)))
+    except UnreadableSubmissions as error:
+        raise IngestionFailure(
+            "the SEC's list of its Filings has an entry Ingestion cannot read"
+        ) from error
+    if ten_k is None:
+        raise IngestionFailure("the SEC lists no 10-K for it")
+    try:
+        texts = passages.risk_factor_passages(_get_text(sec, ten_k.url))
+    except passages.SectionNotFound as error:
+        raise IngestionFailure(str(error)) from error
+    keys = [text.embedding_key(embedder.model_name) for text in texts]
+    try:
+        known = db.stored_embeddings(conn, keys)
+    except psycopg.Error as error:
+        raise IngestionFailure(
+            f"the database could not read the stored embeddings ({first_line(error)})"
+        ) from error
+    # A text repeated in the 10-K is embedded once.
+    new = {key: text for text, key in zip(texts, keys, strict=True) if key not in known}
+    try:
+        vectors = embedder.embed([text.text for text in new.values()])
+    except answering.MODEL_FAILURES as error:
+        raise IngestionFailure(
+            f"embedding failed: {answering.describe_model_failure(error)}"
+        ) from error
+    known.update(zip(new, vectors, strict=True))
+    stored = [
+        StoredPassage(text.section, text.position, text.text, key, known[key])
+        for text, key in zip(texts, keys, strict=True)
+    ]
+    try:
+        db.save_passages(conn, company.cik, ten_k.accession_number, _filing(ten_k), stored)
+    except psycopg.Error as error:
+        raise IngestionFailure(
+            f"the database refused its Passages ({first_line(error)})"
+        ) from error
+    return (
+        f"stored {len(stored)} Passages of Item 1A from the 10-K filed {ten_k.filed_on} "
+        f"({len(new)} newly embedded)"
+    )
+
+
+def _filing(ten_k: TenK) -> Filing:
+    return Filing(form=TEN_K, filed_on=ten_k.filed_on)
 
 
 @dataclass(frozen=True)
@@ -372,9 +453,13 @@ def _find(companies: dict[str, Company], ticker: str) -> Company | None:
         return None
 
 
-def _get_json(sec: httpx.Client, url: str) -> Any:
+def _get_text(sec: httpx.Client, url: str) -> str:
+    return _get(sec, url).text
+
+
+def _get(sec: httpx.Client, url: str) -> httpx.Response:
     try:
-        response = sec.get(url).raise_for_status()
+        return sec.get(url).raise_for_status()
     except httpx.HTTPStatusError as error:
         status = error.response
         raise SecUnavailable(
@@ -382,6 +467,10 @@ def _get_json(sec: httpx.Client, url: str) -> Any:
         ) from error
     except httpx.TransportError as error:
         raise SecUnavailable(f"could not reach the SEC ({error})") from error
+
+
+def _get_json(sec: httpx.Client, url: str) -> Any:
+    response = _get(sec, url)
     try:
         return response.json()
     except ValueError as error:  # json.JSONDecodeError, e.g. an HTML error page.

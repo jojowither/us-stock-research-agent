@@ -7,13 +7,15 @@ the commit under evaluation.
 
 import argparse
 import contextlib
+import gzip
 import hashlib
 import io
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import psycopg
@@ -23,11 +25,13 @@ from langfuse.api import DatasetItem
 from opentelemetry.sdk.trace.export import SpanExporter
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic_ai.embeddings import EmbeddingModel
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 
 from stock_agent import answering, db, ingestion
+from stock_agent.agent import cited_passages
 from stock_agent.calibration import CalibrationAnswer, write_calibration_set
 from stock_agent.error_text import first_line
 from stock_agent.experiment import (
@@ -36,10 +40,11 @@ from stock_agent.experiment import (
     EvalLangfuse,
 )
 from stock_agent.facts import FinancialFact, FinancialMetric, Ticker, describe_value
+from stock_agent.filing_text import Passage
 from stock_agent.judge import Verdict, judge_answer, load_judge_instructions
 from stock_agent.prompt import Instructions, repository_instructions
 from stock_agent.revision import git_commit
-from stock_agent.settings import IngestSettings, Settings, explain
+from stock_agent.settings import IngestSettings, ModelSettings, Settings, explain
 
 # Relative to the working directory: the evaluation runs from a checkout's root.
 DEFAULT_EVALS_DIR = Path("evals")
@@ -75,12 +80,24 @@ class ExpectedFact(BaseModel):
         )
 
 
+class ExpectedSection(BaseModel):
+    """A Filing Section a correct answer must cite a Passage of."""
+
+    ticker: Ticker
+    section: str
+
+    def describe(self) -> str:
+        return f"{self.ticker} Item {self.section}"
+
+
 class GoldenQuestion(BaseModel):
-    """One question of the golden dataset; no expected facts means the answer must have none."""
+    """One question of the golden dataset. No expected facts means the answer must have none;
+    no expected sections means it must cite no Passage."""
 
     id: str
     question: str
     expected_facts: list[ExpectedFact]
+    expected_sections: list[ExpectedSection] = Field(default_factory=list)
 
 
 GOLDEN_DATASET = TypeAdapter(list[GoldenQuestion])
@@ -99,9 +116,14 @@ class Result:
     verdict: Verdict | None = None
     # Why the judge gave no verdict on an answer, e.g. its own model error.
     judge_error: str | None = None
+    cited: list[Passage] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
+        return self.facts_passed and self.sections_passed
+
+    @property
+    def facts_passed(self) -> bool:
         if self.error is not None:
             return False
         if not self.question.expected_facts:
@@ -111,12 +133,39 @@ class Result:
             for expected in self.question.expected_facts
         )
 
+    @property
+    def sections_passed(self) -> bool:
+        """The answer cites exactly the expected Filing Sections: each of them, and no other,
+        so citing nothing or another Company's 10-K fails."""
+        if self.error is not None:
+            return False
+        return self._cited_sections() == self._expected_sections()
+
     def explanation(self) -> str:
         if self.error is not None:
             return self.error
-        if self.passed:
+        if self.facts_passed:
             return "every expected Financial Fact is in the answer"
         return f"expected {self.expected()}; answered {self.answered()}"
+
+    def sections_explanation(self) -> str:
+        if self.error is not None:
+            return self.error
+        if self.sections_passed:
+            return "the answer cites exactly the expected Filing Sections"
+        return f"expected {self.expected_sections()}; cited {self.cited_sections()}"
+
+    def expected_sections(self) -> str:
+        return ", ".join(sorted(self._expected_sections())) or "none"
+
+    def cited_sections(self) -> str:
+        return ", ".join(sorted(self._cited_sections())) or "none"
+
+    def _expected_sections(self) -> set[str]:
+        return {section.describe() for section in self.question.expected_sections}
+
+    def _cited_sections(self) -> set[str]:
+        return {f"{passage.ticker} Item {passage.section}" for passage in self.cited}
 
     def expected(self) -> str:
         expected = [fact.describe() for fact in self.question.expected_facts]
@@ -132,9 +181,10 @@ def main(
     evals_dir: Path = DEFAULT_EVALS_DIR,
     langfuse_transport: httpx.BaseTransport | None = None,
     span_exporter: SpanExporter | None = None,
+    embedding_model: EmbeddingModel | None = None,
 ) -> int:
-    """Run the golden dataset. Tests replace Langfuse's REST API with `langfuse_transport`
-    and its trace endpoint with `span_exporter`."""
+    """Run the golden dataset. Tests replace Langfuse's REST API with `langfuse_transport`,
+    its trace endpoint with `span_exporter`, and the embedding model with `embedding_model`."""
     parser = argparse.ArgumentParser(
         prog="stock-eval",
         description="Run the golden dataset through the agent and check its Financial Facts.",
@@ -175,11 +225,8 @@ def main(
     except ValueError as error:
         print(f"stock-eval: {error}", file=sys.stderr)
         return 2
-    database_url = eval_database_url(settings.database_url)
-    if (problem := ingest_snapshot(database_url, evals_dir / SNAPSHOT_DIR)) is not None:
-        print(f"stock-eval: {problem}", file=sys.stderr)
-        return 2
-
+    # Sync first: a Langfuse failure then stops the run before the snapshot's Passages
+    # cost any embedding requests.
     recording = EvalLangfuse(langfuse, span_exporter, langfuse_transport)
     try:
         items = recording.sync_dataset([_dataset_entry(question) for question in dataset])
@@ -190,9 +237,15 @@ def main(
         )
         return 2
 
+    database_url = eval_database_url(settings.database_url)
+    snapshot = evals_dir / SNAPSHOT_DIR
+    if (problem := ingest_snapshot(database_url, snapshot, settings, embedding_model)) is not None:
+        print(f"stock-eval: {problem}", file=sys.stderr)
+        return 2
+
     instructions = Instructions(repository_instructions(), version=None)
     results, experiment_url = _run_experiment(
-        recording, items, dataset, instructions, judge_instructions, model, database_url
+        recording, items, dataset, instructions, judge_instructions, model, settings, database_url
     )
     print(report(results, experiment_url))
     if args.save_answers is not None:
@@ -233,9 +286,15 @@ def eval_database_url(database_url: str) -> str:
     return make_conninfo(database_url, dbname=f"{name}_eval")
 
 
-def ingest_snapshot(database_url: str, snapshot: Path) -> str | None:
-    """Empty the evaluation database and ingest every Company in the snapshot into it.
-    Returns why that failed, or None."""
+def ingest_snapshot(
+    database_url: str,
+    snapshot: Path,
+    model_settings: ModelSettings,
+    embedding_model: EmbeddingModel | None = None,
+) -> str | None:
+    """Empty the evaluation database and ingest every Company in the snapshot into it,
+    embedding its Passages with the evaluation's model credentials. Returns why that failed,
+    or None."""
     try:
         _create_empty_database(database_url)
     except db.DatabaseUnreachable as error:
@@ -252,7 +311,12 @@ def ingest_snapshot(database_url: str, snapshot: Path) -> str | None:
             tickers,
             transport=_snapshot_transport(snapshot),
             request_gap=0,
-            settings=IngestSettings(database_url=database_url, sec_user_agent=SNAPSHOT_USER_AGENT),
+            settings=IngestSettings(
+                database_url=database_url,
+                sec_user_agent=SNAPSHOT_USER_AGENT,
+                **{name: getattr(model_settings, name) for name in ModelSettings.model_fields},
+            ),
+            embedding_model=embedding_model,
         )
     if exit_code != 0:
         return f"ingesting the SEC data snapshot failed ({_first_problem(output.getvalue())})"
@@ -275,36 +339,49 @@ def _create_empty_database(database_url: str) -> None:
         if exists is None:
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     with db.connect(database_url) as conn:
-        conn.execute("DROP TABLE IF EXISTS financial_facts, companies")
+        conn.execute("DROP TABLE IF EXISTS passages, financial_facts, companies")
 
 
 def _snapshot_tickers(snapshot: Path) -> list[str]:
     """The Companies in the snapshot's tickers file that have their companyfacts saved."""
     try:
         companies = TypeAdapter(dict[str, ingestion.SecCompany]).validate_json(
-            (snapshot / "company_tickers.json").read_bytes()
+            snapshot_file(snapshot, ingestion.COMPANY_TICKERS_URL).read_bytes()
         )
     except OSError, ValidationError:
         return []
     return [
         company.ticker
         for company in companies.values()
-        if (snapshot / _facts_file(company.cik_str)).exists()
+        if snapshot_file(snapshot, ingestion.COMPANY_FACTS_URL.format(cik=company.cik_str)).exists()
     ]
 
 
-def _facts_file(cik: int) -> str:
-    return Path(ingestion.COMPANY_FACTS_URL.format(cik=cik)).name
+def snapshot_file(snapshot: Path, url: str) -> Path:
+    """Where the snapshot keeps the SEC's answer to `url`: under the URL's path, which
+    tells apart files the SEC names alike (a Company's companyfacts and submissions). A
+    10-K's HTML, up to 13 MB, is kept gzip-compressed, its name ending in ".gz"."""
+    path = snapshot / urlsplit(url).path.lstrip("/")
+    return path.with_name(f"{path.name}.gz") if path.suffix in {".htm", ".html"} else path
+
+
+def read_snapshot(snapshot: Path, url: str) -> bytes | None:
+    """The SEC's answer to `url` as the snapshot keeps it, or None when it has none."""
+    file = snapshot_file(snapshot, url)
+    if not file.is_file():
+        return None
+    content = file.read_bytes()
+    return gzip.decompress(content) if file.suffix == ".gz" else content
 
 
 def _snapshot_transport(snapshot: Path) -> httpx.MockTransport:
-    """Answer Ingestion's SEC requests from the snapshot's files, named as in the SEC's URLs."""
+    """Answer Ingestion's SEC requests from the snapshot's files."""
 
     def respond(request: httpx.Request) -> httpx.Response:
-        file = snapshot / Path(request.url.path).name
-        if not file.is_file():
+        content = read_snapshot(snapshot, str(request.url))
+        if content is None:
             return httpx.Response(404)
-        return httpx.Response(200, content=file.read_bytes())
+        return httpx.Response(200, content=content)
 
     return httpx.MockTransport(respond)
 
@@ -314,7 +391,8 @@ def _dataset_entry(question: GoldenQuestion) -> DatasetEntry:
         id=question.id,
         input={"question": question.question},
         expected_output={
-            "facts": [fact.model_dump(mode="json") for fact in question.expected_facts]
+            "facts": [fact.model_dump(mode="json") for fact in question.expected_facts],
+            "sections": [section.model_dump() for section in question.expected_sections],
         },
     )
 
@@ -326,6 +404,7 @@ def _run_experiment(
     instructions: Instructions,
     judge_instructions: str,
     model: Model,
+    model_settings: ModelSettings,
     database_url: str,
 ) -> tuple[list[Result], str | None]:
     """Answer every question as a Langfuse experiment. Returns the results in the dataset's
@@ -340,6 +419,7 @@ def _run_experiment(
                 question.question,
                 instructions,
                 model,
+                model_settings,
                 database_url,
                 capabilities=[recording.capability],
             )
@@ -348,12 +428,14 @@ def _run_experiment(
             failure = f"{_failure_kind(error)}: {answering.describe_model_failure(error)}"
             result = Result(question, "", [], failure)
         else:
-            result = Result(question, run.output.text, run.output.facts)
+            cited = cited_passages(run.all_messages(), run.output.citations)
+            result = Result(question, run.output.text, run.output.facts, cited=cited)
             try:
                 verdict = await judge_answer(
                     question.question,
                     result.text,
                     result.facts,
+                    result.cited,
                     judge_instructions,
                     model,
                     capabilities=[recording.capability],
@@ -369,13 +451,24 @@ def _run_experiment(
             "question_id": question.id,
             "text": result.text,
             "facts": [fact.model_dump(mode="json") for fact in result.facts],
+            "citations": [passage.id for passage in result.cited],
             "error": result.error,
         }
 
     def facts_correct(*, output: dict[str, Any], **_: Any) -> Evaluation:
         result = results[output["question_id"]]
         return Evaluation(
-            name="facts_correct", value=1.0 if result.passed else 0.0, comment=result.explanation()
+            name="facts_correct",
+            value=1.0 if result.facts_passed else 0.0,
+            comment=result.explanation(),
+        )
+
+    def sections_correct(*, output: dict[str, Any], **_: Any) -> Evaluation:
+        result = results[output["question_id"]]
+        return Evaluation(
+            name="sections_correct",
+            value=1.0 if result.sections_passed else 0.0,
+            comment=result.sections_explanation(),
         )
 
     def judge_pass(*, output: dict[str, Any], **_: Any) -> list[Evaluation]:
@@ -390,9 +483,17 @@ def _run_experiment(
 
     def facts_pass_rate(**_: Any) -> Evaluation:
         # Over the whole dataset: a question the SDK dropped still counts against the run.
-        passed = sum(result.passed for result in results.values())
+        passed = sum(result.facts_passed for result in results.values())
         return Evaluation(
             name="facts_pass_rate",
+            value=passed / len(dataset),
+            comment=f"{passed}/{len(dataset)} questions passed",
+        )
+
+    def sections_pass_rate(**_: Any) -> Evaluation:
+        passed = sum(result.sections_passed for result in results.values())
+        return Evaluation(
+            name="sections_pass_rate",
             value=passed / len(dataset),
             comment=f"{passed}/{len(dataset)} questions passed",
         )
@@ -414,8 +515,8 @@ def _run_experiment(
     experiment = recording.run_experiment(
         items,
         task,
-        evaluators=[facts_correct, judge_pass],
-        run_evaluators=[facts_pass_rate, judge_pass_rate],
+        evaluators=[facts_correct, sections_correct, judge_pass],
+        run_evaluators=[facts_pass_rate, sections_pass_rate, judge_pass_rate],
         metadata={
             "git_commit": git_commit(),
             "instructions_sha256": _sha256(instructions.text),
@@ -444,6 +545,7 @@ def save_answers(results: list[Result], path: Path) -> None:
             question=result.question.question,
             answer=result.text,
             facts=result.facts,
+            cited_passages=result.cited,
             label=None,
         )
         for result in results
@@ -461,16 +563,21 @@ def report(results: list[Result], experiment_url: str | None) -> str:
             lines.append(f"FAIL {result.question.id}: {result.question.question}")
             if result.error is not None:
                 lines.append(f"  {result.error}")
-            else:
+            if result.error is None and not result.facts_passed:
                 lines.append(f"  expected: {result.expected()}")
                 lines.append(f"  answered: {result.answered()}")
+            if result.error is None and not result.sections_passed:
+                lines.append(f"  expected sections: {result.expected_sections()}")
+                lines.append(f"  cited sections: {result.cited_sections()}")
         if result.verdict is not None:
             outcome = "pass" if result.verdict.passed else "fail"
             lines.append(f"  judge: {outcome} ({result.verdict.reason})")
         elif result.judge_error is not None:
             lines.append(f"  {result.judge_error}")
-    passed = sum(result.passed for result in results)
+    passed = sum(result.facts_passed for result in results)
     lines.append(f"Facts pass rate: {passed}/{len(results)}")
+    passed = sum(result.sections_passed for result in results)
+    lines.append(f"Filing Sections pass rate: {passed}/{len(results)}")
     lines.append(_judge_pass_rate(results))
     lines.append(f"Langfuse experiment: {experiment_url or 'link unavailable'}")
     return "\n".join(lines)

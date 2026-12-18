@@ -6,6 +6,7 @@ import time
 
 import httpx
 import pytest
+from conftest import CountingEmbeddingModel, ingest_settings
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
@@ -219,6 +220,7 @@ async def test_a_financial_metric_with_no_listed_concept_is_skipped_and_reported
         "MSFT: stored 1 Financial Facts, skipped 1 Financial Metrics\n"
         "MSFT: skipped revenue: no annual 10-K value under Revenues, "
         "RevenueFromContractWithCustomerExcludingAssessedTax or SalesRevenueNet\n"
+        "MSFT: stored 5 Passages of Item 1A from the 10-K filed 2026-02-01 (5 newly embedded)\n"
     )
     with pytest.raises(ToolError):
         await lookup(ticker="MSFT", metric="revenue")
@@ -271,7 +273,12 @@ def test_an_sec_value_ingestion_cannot_read_fails_that_company_only(
     broken["facts"]["us-gaap"]["NetIncomeLoss"]["units"]["USD"][0]["val"] = "n/a"
     sec_responses[ingestion.COMPANY_FACTS_URL.format(cik=789019)] = json.dumps(broken).encode()
 
-    exit_code = ingestion.main(["MSFT", "AAPL"], transport=sec)
+    exit_code = ingestion.main(
+        ["MSFT", "AAPL"],
+        transport=sec,
+        settings=ingest_settings(),
+        embedding_model=CountingEmbeddingModel(),
+    )
 
     captured = capsys.readouterr()
     assert exit_code == 1
@@ -304,8 +311,9 @@ async def test_reports_what_it_stored(ingest, capsys):
 
 def test_ingestion_needs_a_user_agent_for_the_sec(empty_database, sec, monkeypatch, capsys):
     monkeypatch.delenv("SEC_USER_AGENT")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
 
-    exit_code = ingestion.main(["AAPL"], transport=sec)
+    exit_code = ingestion.main(["AAPL"], transport=sec, embedding_model=CountingEmbeddingModel())
 
     assert exit_code == 2
     assert capsys.readouterr().err == (
@@ -410,7 +418,7 @@ def test_with_no_tickers_ingestion_loads_the_default_list(ingest, sec_responses,
     assert ingest() == 0
 
     stored = [line.split(":")[0] for line in capsys.readouterr().out.splitlines()
-              if ": stored " in line]  # fmt: skip
+              if " Financial Facts, " in line]  # fmt: skip
     assert stored == [
         "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK.B"
     ]  # fmt: skip
@@ -459,7 +467,15 @@ def test_an_unreachable_sec_fails_the_company_without_a_traceback(empty_database
             raise httpx.ConnectError("no route to host", request=request)
         return sec.handle_request(request)
 
-    assert ingestion.main(["AAPL"], transport=httpx.MockTransport(respond)) == 1
+    assert (
+        ingestion.main(
+            ["AAPL"],
+            transport=httpx.MockTransport(respond),
+            settings=ingest_settings(),
+            embedding_model=CountingEmbeddingModel(),
+        )
+        == 1
+    )
 
     assert capsys.readouterr().err == (
         "stock-ingest: AAPL: could not reach the SEC (no route to host), so nothing was "
@@ -491,7 +507,15 @@ def test_without_the_secs_tickers_file_nothing_is_ingested(ingest, sec_responses
 def test_an_unreachable_database_is_a_setup_problem(sec, monkeypatch, capsys, database_url, reason):
     monkeypatch.setenv("DATABASE_URL", database_url)
 
-    assert ingestion.main(["AAPL"], transport=sec) == 2
+    assert (
+        ingestion.main(
+            ["AAPL"],
+            transport=sec,
+            settings=ingest_settings(),
+            embedding_model=CountingEmbeddingModel(),
+        )
+        == 2
+    )
 
     [line] = capsys.readouterr().err.splitlines()
     port = database_url.rsplit(":", 1)[1].split("/")[0]
@@ -504,7 +528,15 @@ def test_an_unreachable_database_is_a_setup_problem(sec, monkeypatch, capsys, da
 def test_a_malformed_database_url_is_a_setup_problem(sec, monkeypatch, capsys):
     monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@localhost:5432/stock?bogus=1")
 
-    assert ingestion.main(["AAPL"], transport=sec) == 2
+    assert (
+        ingestion.main(
+            ["AAPL"],
+            transport=sec,
+            settings=ingest_settings(),
+            embedding_model=CountingEmbeddingModel(),
+        )
+        == 2
+    )
 
     assert capsys.readouterr().err == (
         "stock-ingest: DATABASE_URL is not a valid Postgres connection URL, "
@@ -546,9 +578,18 @@ def test_sec_requests_are_spaced_at_least_a_fifth_of_a_second_apart(empty_databa
         sent.append(time.monotonic())
         return sec.handle_request(request)
 
-    assert ingestion.main(["AAPL", "WMT"], transport=httpx.MockTransport(respond)) == 0
+    assert (
+        ingestion.main(
+            ["AAPL", "WMT"],
+            transport=httpx.MockTransport(respond),
+            settings=ingest_settings(),
+            embedding_model=CountingEmbeddingModel(),
+        )
+        == 0
+    )
 
-    assert len(sent) == 3
+    # The tickers file, then per Company its companyfacts, submissions listing and 10-K.
+    assert len(sent) == 7
     assert all(later - earlier >= 0.2 for earlier, later in itertools.pairwise(sent))
 
 
@@ -585,7 +626,16 @@ def test_a_database_refusing_the_schema_is_a_setup_problem(empty_database, sec, 
     with db.connect(empty_database) as conn:
         conn.execute("CREATE VIEW companies AS SELECT 1::bigint AS cik")
     try:
-        assert ingestion.main(["AAPL"], transport=sec, request_gap=0) == 2
+        assert (
+            ingestion.main(
+                ["AAPL"],
+                transport=sec,
+                request_gap=0,
+                settings=ingest_settings(),
+                embedding_model=CountingEmbeddingModel(),
+            )
+            == 2
+        )
     finally:
         with db.connect(empty_database) as conn:
             conn.execute("DROP VIEW companies")
@@ -629,3 +679,15 @@ async def test_two_tickers_sharing_a_cik_keep_the_one_ingested_last(ingest, sec_
     )
     with pytest.raises(ToolError, match="no Company with this ticker has been ingested"):
         await lookup(ticker="BRK.B", metric="revenue")
+
+
+def test_the_database_ingestion_prepares_can_rank_vectors(ingest, empty_database):
+    assert ingest("AAPL") == 0
+
+    with db.connect(empty_database) as conn:
+        nearest = conn.execute(
+            "SELECT label FROM (VALUES ('near', '[1,0]'::vector), ('far', '[0,1]'::vector)) AS"
+            " v(label, embedding) ORDER BY embedding <=> '[1,0.1]'::vector LIMIT 1"
+        ).fetchone()
+
+    assert nearest == ("near",)

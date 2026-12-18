@@ -1,8 +1,9 @@
 # The golden dataset: questions stock-eval asks the agent, with the Financial Facts a
-# correct answer must include. Expected values come from evals/snapshot, the SEC data the
-# evaluation loads; update both in the same PR. An empty expected_facts list means the
-# answer must contain no Financial Facts. Never reuse or change an id: Langfuse keeps each
-# question's history under it.
+# correct answer must include and the Filing Sections it must cite. Expected values come
+# from evals/snapshot, the SEC data the evaluation loads; update both in the same PR. An
+# empty expected_facts list means the answer must contain no Financial Facts; no
+# expected_sections means it must cite no Passage. Never reuse or change an id: Langfuse
+# keeps each question's history under it.
 
 - id: aapl-latest-revenue
   question: What was Apple's latest revenue?
@@ -74,4 +75,27 @@
 # COST is not in the snapshot: the answer must say so and contain no Financial Facts.
 - id: cost-not-ingested-zh
   question: Costco 去年營收？
+  expected_facts: []
+
+# Text questions: the answer must cite Passages of the expected Filing Sections, and only
+# those. With only Item 1A ingested, this catches an answer that cites nothing or another
+# Company's 10-K, not a poorly chosen Passage; the Judge checks faithfulness.
+- id: aapl-risk-factors
+  question: What are the main risks Apple lists in its latest 10-K?
+  expected_facts: []
+  expected_sections:
+    - ticker: AAPL
+      section: 1A
+
+# A Chinese question: the agent searches in English.
+- id: nvda-risk-factors-zh
+  question: NVIDIA 最新的 10-K 列出了哪些主要風險？
+  expected_facts: []
+  expected_sections:
+    - ticker: NVDA
+      section: 1A
+
+# COST is not in the snapshot: the answer must say it has no 10-K text and cite nothing.
+- id: cost-risk-factors-zh
+  question: Costco 的 10-K 提到哪些風險？
   expected_facts: []

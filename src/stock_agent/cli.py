@@ -16,7 +16,7 @@ from stock_agent.tracing import Tracing
 
 
 def render(answer: Answer) -> str:
-    if not answer.facts:
+    if not answer.facts and not answer.citations:
         return answer.text
     lines = [answer.text, "", "Sources:"]
     for fact in answer.facts:
@@ -24,6 +24,7 @@ def render(answer: Answer) -> str:
             f"- {fact.ticker} {fact.metric} FY{fact.fiscal_year} (period ended {fact.period_end}): "
             f"{fact.value:,} {fact.unit} — {fact.filing.form} filed {fact.filing.filed_on}"
         )
+    lines.extend(f"- {citation.describe()}" for citation in answer.citations)
     return "\n".join(lines)
 
 
@@ -70,7 +71,9 @@ def main(
         )
     try:
         result = asyncio.run(
-            answering.answer(args.question, instructions, model, settings.database_url, tracing)
+            answering.answer(
+                args.question, instructions, model, settings, settings.database_url, tracing
+            )
         )
     except answering.MODEL_FAILURES as error:
         print(f"stock-agent: {answering.describe_model_failure(error)}", file=sys.stderr)

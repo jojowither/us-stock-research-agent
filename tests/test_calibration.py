@@ -3,11 +3,12 @@ from pathlib import Path
 
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from stock_agent.calibration import CalibrationAnswer, Label, main, write_calibration_set
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
+from stock_agent.filing_text import Passage
 from stock_agent.judge import judge
 
 APPLE_FY2025_REVENUE = FinancialFact(
@@ -164,3 +165,38 @@ def test_missing_model_credentials_fail_before_any_model_request(files, capfd, m
     assert exit_code == 2
     assert "stock-judge-calibrate: GOOGLE_API_KEY is not set" in err
     assert "Traceback" not in err
+
+
+def test_the_judge_sees_the_text_of_each_passage_a_calibration_answer_cites(files, capfd):
+    passage = Passage(
+        id="0000320193-26-000026-1A-0",
+        ticker="AAPL",
+        accession_number="0000320193-26-000026",
+        filing=Filing(form="10-K", filed_on=date(2026, 11, 3)),
+        section="1A",
+        position=0,
+        text="The Company faces intense competition in every market it serves.",
+    )
+    entry = CalibrationAnswer(
+        id="aapl-risks",
+        question="What are the main risks Apple lists in its latest 10-K?",
+        answer="Apple lists intense competition among its risks.",
+        facts=[],
+        cited_passages=[passage],
+        label=Label.PASS,
+    )
+    write_calibration_set([entry], files[0])
+    prompts: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompts.extend(
+            str(part.content) for part in messages[0].parts if isinstance(part, UserPromptPart)
+        )
+        verdict = {"passed": True, "reason": "Supported by its Passage."}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, verdict)])
+
+    with judge.override(model=FunctionModel(respond)):
+        assert calibrate(files) == 0
+
+    assert "The Company faces intense competition in every market it serves." in prompts[0]
+    assert "AAPL 10-K filed 2026-11-03, Item 1A Risk Factors" in prompts[0]
