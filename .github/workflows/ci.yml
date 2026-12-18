@@ -152,7 +152,9 @@ jobs:
             uv.lock
             .github/workflows/ci.yml
         run: |
-          mapfile -t paths <<< "$EVAL_PATHS"
+          # printf, not <<<: a here-string adds a newline after the block's own, and the empty
+          # last line would reach git as a pathspec it refuses.
+          mapfile -t paths < <(printf '%s' "$EVAL_PATHS")
           status=0
           git diff --quiet "$BASE"...HEAD -- "${paths[@]}" || status=$?
           case $status in
