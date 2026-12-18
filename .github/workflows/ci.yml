@@ -141,6 +141,7 @@ jobs:
             src/stock_agent/judge.py
             src/stock_agent/mcp_server.py
             src/stock_agent/passages.py
+            src/stock_agent/prices.py
             src/stock_agent/prompt.py
             src/stock_agent/revision.py
             src/stock_agent/schema.sql

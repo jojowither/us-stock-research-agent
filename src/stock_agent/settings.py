@@ -217,6 +217,22 @@ class IngestSettings(DatabaseSettings, ModelSettings):
         return value
 
 
+class PriceIngestSettings(DatabaseSettings):
+    """What price Ingestion needs: the database and a Tiingo API token."""
+
+    tiingo_api_key: SecretStr = Field(default=SecretStr(""), validate_default=True)
+
+    @field_validator("tiingo_api_key")
+    @classmethod
+    def must_have_a_token(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError(
+                "TIINGO_API_KEY is not set. Copy your API token from "
+                "https://www.tiingo.com/account/api/token into .env."
+            )
+        return value
+
+
 class Settings(DatabaseSettings, LangfuseKeys, ModelSettings):
     """What the CLI needs: the database plus the model and its credentials."""
 

@@ -17,7 +17,7 @@ from pydantic import SecretStr
 from pydantic_ai import models
 from pydantic_ai.embeddings import TestEmbeddingModel
 
-from stock_agent import ingestion
+from stock_agent import ingestion, price_ingestion
 from stock_agent.evaluation import read_snapshot
 from stock_agent.filings import SUBMISSIONS_URL
 from stock_agent.passages import EMBEDDING_DIMENSIONS
@@ -113,6 +113,7 @@ def isolated_settings(monkeypatch, tmp_path):
         "LANGFUSE_SECRET_KEY",
         "LANGFUSE_BASE_URL",
         "STOCK_AGENT_GIT_COMMIT",
+        "TIINGO_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
@@ -132,7 +133,7 @@ def test_database() -> str:
 def empty_database(test_database):
     """Start from a database with no tables, as on a fresh clone."""
     with psycopg.connect(test_database) as conn:
-        conn.execute("DROP TABLE IF EXISTS passages, financial_facts, companies")
+        conn.execute("DROP TABLE IF EXISTS share_prices, passages, financial_facts, companies")
         conn.execute("DROP EXTENSION IF EXISTS vector")
     return test_database
 
@@ -278,3 +279,78 @@ def service_account_file(tmp_path):
         )
     )
     return path
+
+
+TEST_TIINGO_TOKEN = "test-tiingo-token"
+
+
+def tiingo_day(day: str, close: float, adj_close: float) -> dict:
+    """One Trading Day as Tiingo's end-of-day prices answer it. Every price in the tests is
+    made up: Tiingo's licence forbids sharing real ones (ADR 0006)."""
+    return {
+        "date": f"{day}T00:00:00.000Z",
+        "open": close,
+        "high": close,
+        "low": close,
+        "close": close,
+        "volume": 1000,
+        "adjOpen": adj_close,
+        "adjHigh": adj_close,
+        "adjLow": adj_close,
+        "adjClose": adj_close,
+        "adjVolume": 1000,
+        "divCash": 0.0,
+        "splitFactor": 1.0,
+    }
+
+
+# Synthetic Share Prices and Adjusted Closes for AAPL around the end of June 2026.
+AAPL_PRICES = [
+    tiingo_day("2026-06-26", 201.5, 200.25),
+    tiingo_day("2026-06-29", 203.75, 202.5),
+    tiingo_day("2026-06-30", 205.125, 203.875),
+    tiingo_day("2026-07-01", 204.0, 202.75),
+    tiingo_day("2026-07-02", 206.5, 205.25),
+    tiingo_day("2026-07-06", 208.0, 206.75),
+]
+
+
+@pytest.fixture
+def tiingo_prices() -> dict[str, list[dict]]:
+    """Tiingo's end-of-day history by Tiingo ticker; a test may add or change its own."""
+    return {"AAPL": list(AAPL_PRICES)}
+
+
+@pytest.fixture
+def tiingo(monkeypatch, tiingo_prices):
+    """Serve Tiingo's end-of-day prices from `tiingo_prices`, only with the token in the
+    Authorization header; record each request."""
+    monkeypatch.setenv("TIINGO_API_KEY", TEST_TIINGO_TOKEN)
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.headers.get("Authorization") != f"Token {TEST_TIINGO_TOKEN}":
+            return httpx.Response(401, json={"detail": "Invalid token."})
+        prefix = "/tiingo/daily/"
+        path = request.url.path
+        if request.url.host != "api.tiingo.com" or not path.startswith(prefix):
+            return httpx.Response(404)
+        ticker = path.removeprefix(prefix).removesuffix("/prices")
+        if ticker not in tiingo_prices:
+            return httpx.Response(404, json={"detail": f"Error: Ticker '{ticker}' not found"})
+        return httpx.Response(200, json=tiingo_prices[ticker])
+
+    transport = httpx.MockTransport(respond)
+    transport.requests = requests  # type: ignore[attr-defined]
+    return transport
+
+
+@pytest.fixture
+def ingest_prices(tiingo):
+    """Run the stock-ingest-prices entry point against `tiingo`."""
+
+    def run(*tickers: str) -> int:
+        return price_ingestion.main(list(tickers), transport=tiingo)
+
+    return run

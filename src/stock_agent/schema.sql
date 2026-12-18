@@ -45,3 +45,13 @@ CREATE TABLE IF NOT EXISTS passages (
 
 CREATE INDEX IF NOT EXISTS passages_embedding ON passages USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS passages_search ON passages USING gin (search);
+
+-- Each Trading Day's close as traded (Share Price) and restated for later splits and
+-- dividends (Adjusted Close). numeric, so a price is stored exactly as Tiingo sent it.
+CREATE TABLE IF NOT EXISTS share_prices (
+    cik bigint NOT NULL REFERENCES companies (cik),
+    trading_day date NOT NULL,
+    share_price numeric NOT NULL,
+    adjusted_close numeric NOT NULL,
+    PRIMARY KEY (cik, trading_day)
+);

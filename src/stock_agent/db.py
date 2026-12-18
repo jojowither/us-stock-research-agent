@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 from importlib.resources import files
 
 import psycopg
@@ -8,6 +10,7 @@ from psycopg.rows import dict_row
 from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
 from stock_agent.filing_text import Passage
+from stock_agent.prices import SharePrice
 
 
 @dataclass(frozen=True)
@@ -306,3 +309,48 @@ def find_facts(
         )
         for row in rows
     ]
+
+
+@dataclass(frozen=True)
+class DailyPrice:
+    """One Trading Day's prices as price Ingestion stores them."""
+
+    trading_day: date
+    share_price: Decimal
+    adjusted_close: Decimal
+
+
+def find_company(conn: psycopg.Connection, ticker: str) -> Company | None:
+    """The stored Company under `ticker`, or None when Ingestion never stored it."""
+    row = conn.execute(
+        "SELECT cik, ticker, name FROM companies WHERE ticker = %s", (ticker,)
+    ).fetchone()
+    return None if row is None else Company(cik=row[0], ticker=row[1], name=row[2])
+
+
+def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPrice]) -> None:
+    """Replace one Company's prices in a single transaction: a new split or dividend restates
+    every earlier Adjusted Close, so old rows are never kept beside new ones."""
+    with conn.transaction():
+        conn.execute("DELETE FROM share_prices WHERE cik = %s", (cik,))
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO share_prices (cik, trading_day, share_price, adjusted_close)"
+                " VALUES (%s, %s, %s, %s)",
+                [(cik, p.trading_day, p.share_price, p.adjusted_close) for p in prices],
+            )
+
+
+def find_share_price(conn: psycopg.Connection, ticker: str, day: date) -> SharePrice | None:
+    """The Company's Share Price on the Trading Day `day`, or None when none is stored."""
+    row = conn.execute(
+        """
+        SELECT c.ticker, s.trading_day, s.share_price
+        FROM share_prices s JOIN companies c USING (cik)
+        WHERE c.ticker = %s AND s.trading_day = %s
+        """,
+        (ticker, day),
+    ).fetchone()
+    if row is None:
+        return None
+    return SharePrice(ticker=row[0], trading_day=row[1], share_price=row[2], currency="USD")

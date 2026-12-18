@@ -339,7 +339,7 @@ def _create_empty_database(database_url: str) -> None:
         if exists is None:
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     with db.connect(database_url) as conn:
-        conn.execute("DROP TABLE IF EXISTS passages, financial_facts, companies")
+        conn.execute("DROP TABLE IF EXISTS share_prices, passages, financial_facts, companies")
 
 
 def _snapshot_tickers(snapshot: Path) -> list[str]:

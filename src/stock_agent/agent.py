@@ -10,16 +10,19 @@ from pydantic_ai.messages import ModelMessage, ToolReturnPart
 
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL, FinancialFact
 from stock_agent.filing_text import SEARCH_FILINGS_TOOL, Citation, Passage
+from stock_agent.prices import GET_SHARE_PRICE_TOOL, SharePrice
 from stock_agent.settings import ModelSettings
 
 
 class Answer(BaseModel):
-    """The final answer to the question, with the Financial Facts and Passages it relied on."""
+    """The final answer to the question, with the Financial Facts, Passages and prices it
+    relied on."""
 
     text: str = Field(
         description=(
             "The answer to the question. State the Fiscal Year and period end of every "
-            "value, and take every value from `facts`."
+            "Financial Fact and the Trading Day of every price, and take every value from "
+            "`facts` and `share_prices`."
         )
     )
     facts: list[FinancialFact] = Field(
@@ -36,10 +39,18 @@ class Answer(BaseModel):
             "results."
         ),
     )
+    share_prices: list[SharePrice] = Field(
+        default_factory=list,
+        description=(
+            f"Every Share Price the answer relied on, copied exactly from {GET_SHARE_PRICE_TOOL} "
+            "results."
+        ),
+    )
 
 
 def data_server(database_url: str, model_settings: ModelSettings) -> MCPToolset:
-    """The MCP server process that looks up Financial Facts and searches Passages in
+    """The MCP server process that looks up Financial Facts and Share Prices and searches
+    Passages in
     `database_url`, embedding search queries with the model `model_settings` name."""
     return MCPToolset(
         StdioTransport(
@@ -67,6 +78,7 @@ def build_agent() -> Agent[None, Answer]:
     )
     agent.output_validator(facts_must_come_from_tool)
     agent.output_validator(citations_must_come_from_search)
+    agent.output_validator(share_prices_must_come_from_tool)
     return agent
 
 
@@ -91,6 +103,21 @@ def citations_must_come_from_search(ctx: RunContext[None], answer: Answer) -> An
             f"conversation: {[citation.model_dump(mode='json') for citation in invented]}. "
             "Cite only Passages from the search results, copying their id, ticker, filing "
             "and section exactly, or search again."
+        )
+    return answer
+
+
+def share_prices_must_come_from_tool(ctx: RunContext[None], answer: Answer) -> Answer:
+    returned = [
+        SharePrice.model_validate(price)
+        for price in _tool_results(ctx.messages, GET_SHARE_PRICE_TOOL)
+    ]
+    invented = [price for price in answer.share_prices if price not in returned]
+    if invented:
+        raise ModelRetry(
+            f"These Share Prices were not returned by {GET_SHARE_PRICE_TOOL} in this "
+            f"conversation: {[price.model_dump(mode='json') for price in invented]}. "
+            "Copy Share Prices exactly from the tool results, or call the tool again."
         )
     return answer
 

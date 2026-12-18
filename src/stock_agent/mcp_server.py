@@ -1,3 +1,4 @@
+from datetime import date
 from functools import cache
 from typing import Annotated
 
@@ -9,6 +10,7 @@ from pydantic_ai import Embedder
 from stock_agent import answering, db, passages
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL, FinancialFact, FinancialMetric, Ticker
 from stock_agent.filing_text import SEARCH_FILINGS_TOOL, Passage
+from stock_agent.prices import GET_SHARE_PRICE_TOOL, SharePrice
 from stock_agent.settings import DatabaseSettings, ModelSettings
 
 mcp = FastMCP("stock-data")
@@ -107,6 +109,26 @@ async def search_filings(
         return db.search_passages(
             conn, ticker, query, list(embedded.embeddings[0]), limit=SEARCH_RESULTS
         )
+
+
+@mcp.tool(name=GET_SHARE_PRICE_TOOL)
+def get_share_price(
+    ticker: Annotated[Ticker, Field(description="Company ticker, e.g. AAPL or MSFT.")],
+    date: Annotated[
+        date, Field(description="The day to get the closing price of, e.g. 2026-06-30.")
+    ],
+) -> SharePrice:
+    """Look up a Company's Share Price: its closing price on one Trading Day, as the share
+    actually traded that day.
+
+    Returns the price with the Trading Day it is from. Use the returned value as-is; never
+    estimate a price the tool did not return.
+    """
+    with db.connect(DatabaseSettings().database_url) as conn:
+        price = db.find_share_price(conn, ticker, date)
+    if price is None:
+        raise ToolError(f"No Share Price for {ticker} on {date}.")
+    return price
 
 
 if __name__ == "__main__":
