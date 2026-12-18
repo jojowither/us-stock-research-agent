@@ -12,6 +12,8 @@ import pytest
 import yaml
 from conftest import SNAPSHOT, SNAPSHOT_SEC_URLS, CountingEmbeddingModel
 from fake_langfuse import BASE_URL, PROJECT_ID, FakeLangfuse
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr
 from pydantic_ai.exceptions import ModelHTTPError
@@ -29,6 +31,7 @@ from stock_agent.agent import agent
 from stock_agent.evaluation import (
     eval_database_url,
     ingest_snapshot,
+    ingest_synthetic_prices,
     load_dataset,
     main,
     snapshot_file,
@@ -38,10 +41,14 @@ from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
 from stock_agent.filing_text import SEARCH_FILINGS_TOOL
 from stock_agent.ingestion import COMPANY_FACTS_URL, COMPANY_TICKERS_URL
 from stock_agent.judge import judge, load_judge_instructions
+from stock_agent.mcp_server import mcp
+from stock_agent.prices import GET_PRICE_CHANGE_TOOL, GET_SHARE_PRICE_TOOL, PriceChange, SharePrice
 from stock_agent.prompt import repository_instructions
 from stock_agent.settings import ModelSettings
 
 SAMPLES = Path(__file__).parent / "samples"
+REPOSITORY_ROOT = Path(__file__).parents[1]
+REPOSITORY_EVALS = REPOSITORY_ROOT / "evals"
 
 APPLE_FY2025_QUESTION = """\
 - id: aapl-fy2025-revenue
@@ -79,6 +86,9 @@ def evals_dir(tmp_path) -> Path:
         file = snapshot_file(snapshot, url)
         file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(source, file)
+    prices = evals / "synthetic_prices"
+    prices.mkdir()
+    shutil.copy(REPOSITORY_EVALS / "synthetic_prices" / "AAPL.json", prices / "AAPL.json")
     return evals
 
 
@@ -249,6 +259,8 @@ def test_each_question_is_upserted_into_the_langfuse_dataset_by_its_id(
             }
         ],
         "sections": [],
+        "share_prices": [],
+        "price_changes": [],
     }
 
 
@@ -370,10 +382,6 @@ def test_an_unreachable_database_fails_before_any_model_request(
     assert "Traceback" not in err
 
 
-REPOSITORY_ROOT = Path(__file__).parents[1]
-REPOSITORY_EVALS = REPOSITORY_ROOT / "evals"
-
-
 def test_every_expected_fact_and_section_in_the_golden_dataset_is_what_the_snapshot_ingests(
     test_database,
 ):
@@ -397,6 +405,47 @@ def test_every_expected_fact_and_section_in_the_golden_dataset_is_what_the_snaps
                 )
         # The question about Costco expects no data, so COST must stay out of the snapshot.
         assert not db.has_company(conn, "COST")
+
+
+@pytest.mark.anyio
+async def test_every_expected_price_in_the_golden_dataset_is_what_the_tools_return(
+    test_database, monkeypatch
+):
+    database_url = eval_database_url(test_database)
+    model_settings = ModelSettings(google_api_key=SecretStr("test-key"))
+    assert (
+        ingest_snapshot(
+            database_url, REPOSITORY_EVALS / "snapshot", model_settings, CountingEmbeddingModel()
+        )
+        is None
+    )
+    assert ingest_synthetic_prices(database_url, REPOSITORY_EVALS / "synthetic_prices") is None
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    dataset = load_dataset(REPOSITORY_EVALS / "dataset.yaml")
+
+    async with Client(mcp) as client:
+        for question in dataset:
+            for expected in question.expected_share_prices:
+                result = await client.call_tool(
+                    GET_SHARE_PRICE_TOOL,
+                    {"ticker": expected.ticker, "date": str(expected.trading_day)},
+                )
+                price = SharePrice.model_validate(result.structured_content)
+                assert expected.matches(price), f"{question.id}: {price.describe()}"
+            for expected in question.expected_price_changes:
+                result = await client.call_tool(
+                    GET_PRICE_CHANGE_TOOL,
+                    {
+                        "ticker": expected.ticker,
+                        "start": str(expected.start_trading_day),
+                        "end": str(expected.end_trading_day),
+                    },
+                )
+                change = PriceChange.model_validate(result.structured_content)
+                assert expected.matches(change), f"{question.id}: {change.describe()}"
+        # The question about Microsoft's share price expects none, so MSFT must have none.
+        with pytest.raises(ToolError):
+            await client.call_tool(GET_SHARE_PRICE_TOOL, {"ticker": "MSFT", "date": "2026-06-30"})
 
 
 def llm_answering_with_every_lookup(*lookups: dict) -> FunctionModel:
@@ -965,3 +1014,154 @@ def test_the_judge_sees_the_text_of_each_cited_passage_and_where_it_comes_from(
     passage = cited[0]
     assert f"AAPL 10-K filed 2026-11-03, Item 1A Risk Factors (Passage {passage['id']})" in prompt
     assert passage["text"] in prompt
+
+
+APPLE_SHARE_PRICE_QUESTION = """\
+- id: aapl-share-price
+  question: What did Apple's shares close at on 2026-06-30?
+  expected_facts: []
+  expected_share_prices:
+    - ticker: AAPL
+      trading_day: 2026-06-30
+      share_price: 205.25
+"""
+
+APPLE_PRICE_CHANGE_QUESTION = """\
+- id: aapl-price-change
+  question: How much did Apple's shares change from 2026-06-26 to 2026-07-06?
+  expected_facts: []
+  expected_price_changes:
+    - ticker: AAPL
+      start_trading_day: 2026-06-26
+      end_trading_day: 2026-07-06
+      price_change_percent: 0.30
+"""
+
+
+def llm_pricing(tool_name: str, arguments: dict) -> FunctionModel:
+    """Stand-in LLM: call one price tool, then answer listing what it returned."""
+    field = {GET_SHARE_PRICE_TOOL: "share_prices", GET_PRICE_CHANGE_TOOL: "price_changes"}
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns = [
+            p
+            for p in messages[-1].parts
+            if isinstance(p, ToolReturnPart) and p.tool_name == tool_name
+        ]
+        if not returns:
+            return ModelResponse(parts=[ToolCallPart(tool_name, arguments)])
+        content = returns[0].content
+        value = json.loads(content) if isinstance(content, str) else content
+        final = {"text": "Apple's shares.", "facts": [], field[tool_name]: [value]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    return FunctionModel(respond)
+
+
+def test_a_share_price_answer_from_the_synthetic_prices_passes_without_a_tiingo_token(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_SHARE_PRICE_QUESTION)
+    llm = llm_pricing(GET_SHARE_PRICE_TOOL, {"ticker": "AAPL", "date": "2026-06-30"})
+
+    with agent.override(model=llm):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 0
+    assert "PASS aapl-share-price" in out
+    assert "Prices pass rate: 1/1" in out
+
+
+def test_a_wrong_share_price_fails_and_reports_expected_and_answered_prices(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_SHARE_PRICE_QUESTION)
+    llm = llm_pricing(GET_SHARE_PRICE_TOOL, {"ticker": "AAPL", "date": "2026-07-01"})
+
+    with agent.override(model=llm):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    assert "FAIL aapl-share-price: What did Apple's shares close at on 2026-06-30?" in out
+    assert "  expected prices: AAPL Share Price on 2026-06-30: 205.25 USD" in out
+    assert "  answered prices: AAPL Share Price on 2026-07-01: 205.375 USD" in out
+    assert "Prices pass rate: 0/1" in out
+    # The Financial Facts check, which this answer passes, is not reported as failing.
+    assert "  expected: " not in out
+
+
+def test_a_price_change_answer_passes(model_key, capfd, evals_dir, langfuse, test_database):
+    (evals_dir / "dataset.yaml").write_text(APPLE_PRICE_CHANGE_QUESTION)
+    arguments = {"ticker": "AAPL", "start": "2026-06-26", "end": "2026-07-06"}
+
+    with agent.override(model=llm_pricing(GET_PRICE_CHANGE_TOOL, arguments)):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    assert exit_code == 0
+    assert "PASS aapl-price-change" in capfd.readouterr().out
+
+
+def test_a_price_change_over_another_period_fails(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_PRICE_CHANGE_QUESTION)
+    arguments = {"ticker": "AAPL", "start": "2026-06-26", "end": "2026-07-02"}
+
+    with agent.override(model=llm_pricing(GET_PRICE_CHANGE_TOOL, arguments)):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    assert "  expected prices: AAPL Price Change from 2026-06-26 to 2026-07-06: +0.30%" in out
+
+
+def test_a_question_expecting_no_prices_fails_when_the_answer_has_a_share_price(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(COSTCO_QUESTION)
+    llm = llm_pricing(GET_SHARE_PRICE_TOOL, {"ticker": "AAPL", "date": "2026-06-30"})
+
+    with agent.override(model=llm):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    out = capfd.readouterr().out
+    assert exit_code == 1
+    assert "  expected prices: none" in out
+
+
+def test_each_price_answer_gets_a_prices_score_and_the_run_its_pass_rate(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_SHARE_PRICE_QUESTION)
+    llm = llm_pricing(GET_SHARE_PRICE_TOOL, {"ticker": "AAPL", "date": "2026-07-01"})
+
+    with agent.override(model=llm):
+        assert run_eval(evals_dir, langfuse) == 1
+
+    item_score = next(s for s in langfuse.server.scores if s["name"] == "prices_correct")
+    assert item_score["value"] == 0
+    assert item_score["comment"] == (
+        "expected AAPL Share Price on 2026-06-30: 205.25 USD; answered AAPL Share Price on "
+        "2026-07-01: 205.375 USD"
+    )
+    run_score = next(s for s in langfuse.server.scores if s["name"] == "prices_pass_rate")
+    assert run_score["value"] == 0
+    assert run_score["datasetRunId"]
+
+
+def test_synthetic_prices_that_cannot_be_ingested_are_reported_in_one_line(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "synthetic_prices" / "AAPL.json").write_text("not json")
+
+    with agent.override(model=_llm_that_must_not_be_called()):
+        exit_code = run_eval(evals_dir, langfuse)
+
+    err = capfd.readouterr().err
+    assert exit_code == 2
+    assert err == (
+        "stock-eval: ingesting the synthetic Share Prices failed (AAPL: Tiingo answered with "
+        "something other than JSON, so its previous prices were kept)\n"
+    )

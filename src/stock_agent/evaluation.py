@@ -1,8 +1,9 @@
-"""`stock-eval`: run the golden dataset through the real agent and gate on its Financial Facts.
+"""`stock-eval`: run the golden dataset through the real agent and gate on its Financial Facts,
+Filing Sections and prices.
 
 The agent answers with the instructions in this checkout, never Langfuse's production prompt
-(ADR 0005), from a database holding the SEC data snapshot, so a result depends only on
-the commit under evaluation.
+(ADR 0005), from a database holding the SEC data snapshot and synthetic Share Prices
+(ADR 0006), so a result depends only on the commit under evaluation.
 """
 
 import argparse
@@ -13,6 +14,7 @@ import io
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,12 +27,12 @@ from langfuse.api import DatasetItem
 from opentelemetry.sdk.trace.export import SpanExporter
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, SecretStr, TypeAdapter, ValidationError
 from pydantic_ai.embeddings import EmbeddingModel
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 
-from stock_agent import answering, db, ingestion
+from stock_agent import answering, db, ingestion, price_ingestion
 from stock_agent.agent import cited_passages
 from stock_agent.calibration import CalibrationAnswer, write_calibration_set
 from stock_agent.error_text import first_line
@@ -42,9 +44,16 @@ from stock_agent.experiment import (
 from stock_agent.facts import FinancialFact, FinancialMetric, Ticker, describe_value
 from stock_agent.filing_text import Passage
 from stock_agent.judge import Verdict, judge_answer, load_judge_instructions
+from stock_agent.prices import PriceChange, SharePrice
 from stock_agent.prompt import Instructions, repository_instructions
 from stock_agent.revision import git_commit
-from stock_agent.settings import IngestSettings, ModelSettings, Settings, explain
+from stock_agent.settings import (
+    IngestSettings,
+    ModelSettings,
+    PriceIngestSettings,
+    Settings,
+    explain,
+)
 
 # Relative to the working directory: the evaluation runs from a checkout's root.
 DEFAULT_EVALS_DIR = Path("evals")
@@ -52,6 +61,10 @@ DATASET_FILE = "dataset.yaml"
 # The judge's instructions, reviewed in git like the agent's (ADR 0005).
 JUDGE_FILE = "judge.txt"
 SNAPSHOT_DIR = "snapshot"
+# Tiingo's licence forbids sharing real prices (ADR 0006), so the evaluation's are made up.
+SYNTHETIC_PRICES_DIR = "synthetic_prices"
+# Price Ingestion requires a token; the synthetic prices transport sends no request anywhere.
+SYNTHETIC_PRICES_TOKEN = "stock-eval synthetic prices (sends no requests)"
 # Ingestion requires a User-Agent; the snapshot transport never sends a request anywhere.
 SNAPSHOT_USER_AGENT = "stock-eval snapshot ingestion (sends no requests)"
 
@@ -90,14 +103,58 @@ class ExpectedSection(BaseModel):
         return f"{self.ticker} Item {self.section}"
 
 
+class ExpectedSharePrice(BaseModel):
+    """The values a correct answer's Share Price must have."""
+
+    ticker: Ticker
+    trading_day: date
+    share_price: Decimal
+
+    def matches(self, price: SharePrice) -> bool:
+        return (price.ticker, price.trading_day, price.share_price) == (
+            self.ticker,
+            self.trading_day,
+            self.share_price,
+        )
+
+    def describe(self) -> str:
+        return SharePrice(**self.model_dump(), currency="USD").describe()
+
+
+class ExpectedPriceChange(BaseModel):
+    """The values a correct answer's Price Change must have."""
+
+    ticker: Ticker
+    start_trading_day: date
+    end_trading_day: date
+    price_change_percent: Decimal
+
+    def matches(self, change: PriceChange) -> bool:
+        return (
+            change.ticker,
+            change.start_trading_day,
+            change.end_trading_day,
+            change.price_change_percent,
+        ) == (self.ticker, self.start_trading_day, self.end_trading_day, self.price_change_percent)
+
+    def describe(self) -> str:
+        return (
+            f"{self.ticker} Price Change from {self.start_trading_day} to "
+            f"{self.end_trading_day}: {self.price_change_percent:+.2f}%"
+        )
+
+
 class GoldenQuestion(BaseModel):
     """One question of the golden dataset. No expected facts means the answer must have none;
-    no expected sections means it must cite no Passage."""
+    no expected sections means it must cite no Passage; no expected Share Prices or Price
+    Changes means it must have neither."""
 
     id: str
     question: str
     expected_facts: list[ExpectedFact]
     expected_sections: list[ExpectedSection] = Field(default_factory=list)
+    expected_share_prices: list[ExpectedSharePrice] = Field(default_factory=list)
+    expected_price_changes: list[ExpectedPriceChange] = Field(default_factory=list)
 
 
 GOLDEN_DATASET = TypeAdapter(list[GoldenQuestion])
@@ -117,10 +174,51 @@ class Result:
     # Why the judge gave no verdict on an answer, e.g. its own model error.
     judge_error: str | None = None
     cited: list[Passage] = field(default_factory=list)
+    share_prices: list[SharePrice] = field(default_factory=list)
+    price_changes: list[PriceChange] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
-        return self.facts_passed and self.sections_passed
+        return self.facts_passed and self.sections_passed and self.prices_passed
+
+    @property
+    def prices_passed(self) -> bool:
+        """The answer has every expected Share Price and Price Change, or none when none is
+        expected."""
+        if self.error is not None:
+            return False
+        expected_prices = self.question.expected_share_prices
+        expected_changes = self.question.expected_price_changes
+        if not expected_prices and not expected_changes:
+            return not self.share_prices and not self.price_changes
+        return all(
+            any(expected.matches(price) for price in self.share_prices)
+            for expected in expected_prices
+        ) and all(
+            any(expected.matches(change) for change in self.price_changes)
+            for expected in expected_changes
+        )
+
+    def prices_explanation(self) -> str:
+        if self.error is not None:
+            return self.error
+        if self.prices_passed:
+            return "every expected price is in the answer"
+        return f"expected {self.expected_prices()}; answered {self.answered_prices()}"
+
+    def expected_prices(self) -> str:
+        expected = [p.describe() for p in self.question.expected_share_prices] + [
+            c.describe() for c in self.question.expected_price_changes
+        ]
+        return "; ".join(expected) or "none"
+
+    def answered_prices(self) -> str:
+        answered = [p.describe() for p in self.share_prices] + [
+            f"{c.ticker} Price Change from {c.start_trading_day} to {c.end_trading_day}: "
+            f"{c.price_change_percent:+.2f}%"
+            for c in self.price_changes
+        ]
+        return "; ".join(answered) or "none"
 
     @property
     def facts_passed(self) -> bool:
@@ -242,6 +340,11 @@ def main(
     if (problem := ingest_snapshot(database_url, snapshot, settings, embedding_model)) is not None:
         print(f"stock-eval: {problem}", file=sys.stderr)
         return 2
+    if (
+        problem := ingest_synthetic_prices(database_url, evals_dir / SYNTHETIC_PRICES_DIR)
+    ) is not None:
+        print(f"stock-eval: {problem}", file=sys.stderr)
+        return 2
 
     instructions = Instructions(repository_instructions(), version=None)
     results, experiment_url = _run_experiment(
@@ -323,12 +426,45 @@ def ingest_snapshot(
     return None
 
 
-def _first_problem(ingestion_output: str) -> str:
+def _first_problem(ingestion_output: str, prefix: str = "stock-ingest: ") -> str:
     """The first problem Ingestion reported, without its program name; its other lines say
     which Companies it ingested."""
-    prefix = "stock-ingest: "
     problems = [line for line in ingestion_output.splitlines() if line.startswith(prefix)]
     return problems[0].removeprefix(prefix) if problems else first_line(ingestion_output)
+
+
+def ingest_synthetic_prices(database_url: str, prices: Path) -> str | None:
+    """Ingest the synthetic Share Prices of each Company with a file in `prices`, through
+    stock-ingest-prices, after the snapshot. Returns why that failed, or None."""
+    tickers = sorted(file.stem.replace("-", ".") for file in prices.glob("*.json"))
+    if not tickers:
+        return None
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        exit_code = price_ingestion.main(
+            tickers,
+            transport=_synthetic_prices_transport(prices),
+            settings=PriceIngestSettings(
+                database_url=database_url, tiingo_api_key=SecretStr(SYNTHETIC_PRICES_TOKEN)
+            ),
+        )
+    if exit_code != 0:
+        problem = _first_problem(output.getvalue(), "stock-ingest-prices: ")
+        return f"ingesting the synthetic Share Prices failed ({problem})"
+    return None
+
+
+def _synthetic_prices_transport(prices: Path) -> httpx.MockTransport:
+    """Answer price Ingestion's Tiingo requests from the synthetic prices files, by ticker."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        ticker = request.url.path.removeprefix("/tiingo/daily/").removesuffix("/prices")
+        file = prices / f"{ticker}.json"
+        if not file.is_file():
+            return httpx.Response(404)
+        return httpx.Response(200, content=file.read_bytes())
+
+    return httpx.MockTransport(respond)
 
 
 def _create_empty_database(database_url: str) -> None:
@@ -393,6 +529,12 @@ def _dataset_entry(question: GoldenQuestion) -> DatasetEntry:
         expected_output={
             "facts": [fact.model_dump(mode="json") for fact in question.expected_facts],
             "sections": [section.model_dump() for section in question.expected_sections],
+            "share_prices": [
+                price.model_dump(mode="json") for price in question.expected_share_prices
+            ],
+            "price_changes": [
+                change.model_dump(mode="json") for change in question.expected_price_changes
+            ],
         },
     )
 
@@ -429,7 +571,14 @@ def _run_experiment(
             result = Result(question, "", [], failure)
         else:
             cited = cited_passages(run.all_messages(), run.output.citations)
-            result = Result(question, run.output.text, run.output.facts, cited=cited)
+            result = Result(
+                question,
+                run.output.text,
+                run.output.facts,
+                cited=cited,
+                share_prices=run.output.share_prices,
+                price_changes=run.output.price_changes,
+            )
             try:
                 verdict = await judge_answer(
                     question.question,
@@ -452,6 +601,8 @@ def _run_experiment(
             "text": result.text,
             "facts": [fact.model_dump(mode="json") for fact in result.facts],
             "citations": [passage.id for passage in result.cited],
+            "share_prices": [price.model_dump(mode="json") for price in result.share_prices],
+            "price_changes": [change.model_dump(mode="json") for change in result.price_changes],
             "error": result.error,
         }
 
@@ -469,6 +620,14 @@ def _run_experiment(
             name="sections_correct",
             value=1.0 if result.sections_passed else 0.0,
             comment=result.sections_explanation(),
+        )
+
+    def prices_correct(*, output: dict[str, Any], **_: Any) -> Evaluation:
+        result = results[output["question_id"]]
+        return Evaluation(
+            name="prices_correct",
+            value=1.0 if result.prices_passed else 0.0,
+            comment=result.prices_explanation(),
         )
 
     def judge_pass(*, output: dict[str, Any], **_: Any) -> list[Evaluation]:
@@ -498,6 +657,14 @@ def _run_experiment(
             comment=f"{passed}/{len(dataset)} questions passed",
         )
 
+    def prices_pass_rate(**_: Any) -> Evaluation:
+        passed = sum(result.prices_passed for result in results.values())
+        return Evaluation(
+            name="prices_pass_rate",
+            value=passed / len(dataset),
+            comment=f"{passed}/{len(dataset)} questions passed",
+        )
+
     def judge_pass_rate(**_: Any) -> list[Evaluation]:
         # Over the answers the judge gave a verdict on: it never judges a missing answer.
         verdicts = [result.verdict for result in results.values() if result.verdict is not None]
@@ -515,8 +682,8 @@ def _run_experiment(
     experiment = recording.run_experiment(
         items,
         task,
-        evaluators=[facts_correct, sections_correct, judge_pass],
-        run_evaluators=[facts_pass_rate, sections_pass_rate, judge_pass_rate],
+        evaluators=[facts_correct, sections_correct, prices_correct, judge_pass],
+        run_evaluators=[facts_pass_rate, sections_pass_rate, prices_pass_rate, judge_pass_rate],
         metadata={
             "git_commit": git_commit(),
             "instructions_sha256": _sha256(instructions.text),
@@ -569,6 +736,9 @@ def report(results: list[Result], experiment_url: str | None) -> str:
             if result.error is None and not result.sections_passed:
                 lines.append(f"  expected sections: {result.expected_sections()}")
                 lines.append(f"  cited sections: {result.cited_sections()}")
+            if result.error is None and not result.prices_passed:
+                lines.append(f"  expected prices: {result.expected_prices()}")
+                lines.append(f"  answered prices: {result.answered_prices()}")
         if result.verdict is not None:
             outcome = "pass" if result.verdict.passed else "fail"
             lines.append(f"  judge: {outcome} ({result.verdict.reason})")
@@ -578,6 +748,8 @@ def report(results: list[Result], experiment_url: str | None) -> str:
     lines.append(f"Facts pass rate: {passed}/{len(results)}")
     passed = sum(result.sections_passed for result in results)
     lines.append(f"Filing Sections pass rate: {passed}/{len(results)}")
+    passed = sum(result.prices_passed for result in results)
+    lines.append(f"Prices pass rate: {passed}/{len(results)}")
     lines.append(_judge_pass_rate(results))
     lines.append(f"Langfuse experiment: {experiment_url or 'link unavailable'}")
     return "\n".join(lines)

@@ -1,9 +1,10 @@
-# The golden dataset: questions stock-eval asks the agent, with the Financial Facts a
-# correct answer must include and the Filing Sections it must cite. Expected values come
-# from evals/snapshot, the SEC data the evaluation loads; update both in the same PR. An
-# empty expected_facts list means the answer must contain no Financial Facts; no
-# expected_sections means it must cite no Passage. Never reuse or change an id: Langfuse
-# keeps each question's history under it.
+# The golden dataset: questions stock-eval asks the agent, with the Financial Facts, Share
+# Prices and Price Changes a correct answer must include and the Filing Sections it must
+# cite. Expected values come from evals/snapshot, the SEC data the evaluation loads, and
+# evals/synthetic_prices; update both in the same PR. An empty expected_facts list means the
+# answer must contain no Financial Facts; no expected_sections means it must cite no Passage;
+# no expected_share_prices or expected_price_changes means it must carry no price. Never
+# reuse or change an id: Langfuse keeps each question's history under it.
 
 - id: aapl-latest-revenue
   question: What was Apple's latest revenue?
@@ -98,4 +99,57 @@
 # COST is not in the snapshot: the answer must say it has no 10-K text and cite nothing.
 - id: cost-risk-factors-zh
   question: Costco 的 10-K 提到哪些風險？
+  expected_facts: []
+
+# Price questions: the answer must carry the expected Share Prices and Price Changes. The
+# prices are synthetic (evals/synthetic_prices, ADR 0006), so only AAPL and NVDA have any.
+- id: aapl-share-price
+  question: What did Apple's shares close at on 2026-06-30?
+  expected_facts: []
+  expected_share_prices:
+    - ticker: AAPL
+      trading_day: 2026-06-30
+      share_price: 205.25
+
+# 2026-07-03 is a market holiday: the answer takes the close of 2026-07-02 and says so.
+- id: aapl-share-price-market-closed
+  question: What was Apple's share price on 2026-07-03?
+  expected_facts: []
+  expected_share_prices:
+    - ticker: AAPL
+      trading_day: 2026-07-02
+      share_price: 205.5
+
+# No date: the latest stored Trading Day, which the answer must not present as live.
+- id: nvda-latest-share-price
+  question: What is NVIDIA's share price?
+  expected_facts: []
+  expected_share_prices:
+    - ticker: NVDA
+      trading_day: 2026-07-06
+      share_price: 151.25
+
+# Spans the synthetic dividend, so the change in Adjusted Close (+26.68%) differs from the
+# change in Share Price (+25.42%).
+- id: nvda-price-change
+  question: How much did NVIDIA's shares change from 2026-01-02 to 2026-06-30?
+  expected_facts: []
+  expected_price_changes:
+    - ticker: NVDA
+      start_trading_day: 2026-01-02
+      end_trading_day: 2026-06-30
+      price_change_percent: 26.68
+
+- id: aapl-price-change-zh
+  question: 蘋果股價從 2026-06-26 到 2026-07-06 變動了多少？
+  expected_facts: []
+  expected_price_changes:
+    - ticker: AAPL
+      start_trading_day: 2026-06-26
+      end_trading_day: 2026-07-06
+      price_change_percent: 0.30
+
+# MSFT is in the snapshot but has no synthetic prices: the answer must say so and carry none.
+- id: msft-share-price-unavailable
+  question: What did Microsoft's shares close at on 2026-06-30?
   expected_facts: []

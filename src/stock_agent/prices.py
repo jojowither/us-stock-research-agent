@@ -43,6 +43,6 @@ class PriceChange(BaseModel):
     def describe(self) -> str:
         return (
             f"{self.ticker} Price Change from {self.start_trading_day} to "
-            f"{self.end_trading_day}: {self.price_change_percent:+}% (Adjusted Close "
+            f"{self.end_trading_day}: {self.price_change_percent:+.2f}% (Adjusted Close "
             f"{self.start_adjusted_close} to {self.end_adjusted_close}, dividends reinvested)"
         )
