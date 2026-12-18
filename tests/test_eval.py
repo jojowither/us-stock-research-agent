@@ -784,9 +784,11 @@ def test_a_langfuse_that_cannot_be_reached_fails_before_any_model_request(
 
 
 def test_the_eval_workflow_runs_when_any_module_stock_eval_imports_changes():
-    workflow = yaml.safe_load((REPOSITORY_ROOT / ".github/workflows/eval.yml").read_text())
-    # PyYAML reads the key `on` as True.
-    paths = set(workflow[True]["pull_request"]["paths"])
+    workflow = yaml.safe_load((REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text())
+    (scope,) = [
+        step for step in workflow["jobs"]["eval-scope"]["steps"] if step.get("id") == "scope"
+    ]
+    paths = set(scope["env"]["EVAL_PATHS"].split())
     script = "import sys, stock_agent.evaluation; print(*sorted(sys.modules))"
     imported = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=True

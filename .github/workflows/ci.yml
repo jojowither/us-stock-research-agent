@@ -4,10 +4,18 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Runs the evaluation whatever the change, e.g. to check the model without a pull request.
+  workflow_dispatch:
 
 # Least privilege: the checks only read the code.
 permissions:
   contents: read
+
+# A newer push to the same pull request makes the running checks and evaluation moot: stop
+# paying for them. Other runs get a group of their own, so a push to main is never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -54,7 +62,7 @@ jobs:
         run: uv run pytest
 
       # Workflow mistakes (a bad expression, an unknown secret, a shell bug in run:) otherwise
-      # show only once pushed, and the eval workflow pays for every run.
+      # show only once pushed, and the evaluation pays for every run.
       - name: Lint workflows
         run: >-
           docker run --rm -v "$PWD:/repo" --workdir /repo
@@ -76,8 +84,8 @@ jobs:
           GITLEAKS_ENABLE_COMMENTS: false
 
   # ADR 0004: main is the live prompt, so every merge pushes the reviewed instructions
-  # to Langfuse. Only this job holds the full-access Langfuse key; the evaluation in
-  # eval.yml has its own, narrower one.
+  # to Langfuse. Only this job holds the full-access Langfuse key; the evaluation has its
+  # own, narrower one.
   # It waits for the secret scan too, so a commit that leaks a key publishes nothing.
   push-prompt:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -99,3 +107,127 @@ jobs:
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
           STOCK_AGENT_GIT_COMMIT: ${{ github.sha }}
+
+  # Whether the pull request changes what the answers depend on. A step, not a paths filter:
+  # a paths filter applies to a whole workflow, and the evaluation must wait for `check`.
+  eval-scope:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          # Every file stock-eval imports or reads; only cli.py and prompt_push.py are left out.
+          EVAL_PATHS: |
+            src/stock_agent/__init__.py
+            src/stock_agent/agent.py
+            src/stock_agent/answering.py
+            src/stock_agent/calibration.py
+            src/stock_agent/db.py
+            src/stock_agent/error_text.py
+            src/stock_agent/evaluation.py
+            src/stock_agent/experiment.py
+            src/stock_agent/facts.py
+            src/stock_agent/filing_text.py
+            src/stock_agent/filings.py
+            src/stock_agent/ingestion.py
+            src/stock_agent/instructions.txt
+            src/stock_agent/judge.py
+            src/stock_agent/mcp_server.py
+            src/stock_agent/passages.py
+            src/stock_agent/prompt.py
+            src/stock_agent/revision.py
+            src/stock_agent/schema.sql
+            src/stock_agent/sdk_logs.py
+            src/stock_agent/settings.py
+            src/stock_agent/tracing.py
+            evals/
+            pyproject.toml
+            uv.lock
+            .github/workflows/ci.yml
+        run: |
+          # printf, not <<<: a here-string adds a newline after the block's own, and the empty
+          # last line would reach git as a pathspec it refuses.
+          mapfile -t paths < <(printf '%s' "$EVAL_PATHS")
+          status=0
+          git diff --quiet "$BASE"...HEAD -- "${paths[@]}" || status=$?
+          case $status in
+            0) echo "run=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+  # Runs the golden dataset against the real model, which costs money: only once `check`
+  # passes, on pull requests that change what the answers depend on, or by hand. Never on a
+  # push to main (ADR 0005).
+  eval:
+    needs: [check, eval-scope]
+    # always(): eval-scope is skipped on a manual run, which would otherwise skip this job.
+    if: >-
+      always() && needs.check.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' || needs.eval-scope.outputs.run == 'true')
+    runs-on: ubuntu-latest
+    # Holds the only copies of the service account key and the eval Langfuse key; no other
+    # job names this environment, so no other job can read them.
+    environment: eval
+    # Eleven questions take a few minutes; a hung model call must not bill for hours.
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Postgres 18 with the pgvector extension built in, pinned by digest.
+        image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+        env:
+          POSTGRES_USER: stock
+          POSTGRES_PASSWORD: stock
+          POSTGRES_DB: stock
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U stock -d stock"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # The SDK reads the key from a file; keep it in the runner's temp directory, outside the
+      # checkout, readable by this user only.
+      - name: Write the service account key
+        env:
+          GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$GOOGLE_SERVICE_ACCOUNT_KEY" > "$RUNNER_TEMP/service-account.json"
+
+      - name: Run the golden dataset
+        run: uv run stock-eval
+        env:
+          DATABASE_URL: postgresql://stock:stock@localhost:5432/stock
+          # In the workflow, not a variable: a model change is reviewed like any other.
+          STOCK_AGENT_MODEL: google-cloud:gemini-3.6-flash
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/service-account.json
+          # Not LANGFUSE_*: the repository secrets of that name are push-prompt's full-access
+          # key, and a missing environment secret must fail, not fall back to them.
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.EVAL_LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.EVAL_LANGFUSE_SECRET_KEY }}
+          # The pull request's head, not the merge commit GitHub builds: the commit a
+          # developer can check out.
+          STOCK_AGENT_GIT_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYDANTIC_AI_NO_BANNER: "1"
+
+      - name: Remove the service account key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/service-account.json"
