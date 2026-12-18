@@ -18,6 +18,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from stock_agent import db
 from stock_agent.agent import agent
 from stock_agent.cli import build_model, main
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL
@@ -362,8 +363,8 @@ def test_cli_reports_an_unreachable_database_without_asking_the_model(monkeypatc
 @pytest.mark.parametrize(
     "emptied_by",
     [
-        "DROP TABLE share_prices, passages, financial_facts, companies",
-        "TRUNCATE share_prices, passages, financial_facts, companies",
+        db.drop_tables_sql(),
+        f"TRUNCATE {', '.join(db.TABLES)}",
     ],
     ids=["never ingested", "tables empty"],
 )

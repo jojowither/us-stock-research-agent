@@ -17,7 +17,7 @@ from pydantic import SecretStr
 from pydantic_ai import models
 from pydantic_ai.embeddings import TestEmbeddingModel
 
-from stock_agent import ingestion, price_ingestion
+from stock_agent import db, ingestion, price_ingestion
 from stock_agent.evaluation import read_snapshot
 from stock_agent.filings import SUBMISSIONS_URL
 from stock_agent.passages import EMBEDDING_DIMENSIONS
@@ -133,7 +133,7 @@ def test_database() -> str:
 def empty_database(test_database):
     """Start from a database with no tables, as on a fresh clone."""
     with psycopg.connect(test_database) as conn:
-        conn.execute("DROP TABLE IF EXISTS share_prices, passages, financial_facts, companies")
+        conn.execute(db.drop_tables_sql())
         conn.execute("DROP EXTENSION IF EXISTS vector")
     return test_database
 
