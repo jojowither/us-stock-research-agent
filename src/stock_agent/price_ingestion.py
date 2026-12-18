@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from stock_agent import db
 from stock_agent.db import Company, DailyPrice
 from stock_agent.error_text import first_line
+from stock_agent.facts import Ticker
 from stock_agent.settings import PriceIngestSettings, explain
 
 PRICES_URL = "https://api.tiingo.com/tiingo/daily/{ticker}/prices"
@@ -30,6 +31,7 @@ class TiingoDay(BaseModel):
 
 
 TIINGO_DAYS = TypeAdapter(list[TiingoDay])
+TICKER = TypeAdapter(Ticker)
 
 
 class PriceIngestionFailure(Exception):
@@ -48,7 +50,12 @@ def main(
         prog="stock-ingest-prices",
         description="Copy the daily prices of already ingested Companies from Tiingo.",
     )
-    parser.add_argument("tickers", nargs="+", metavar="TICKER", help="Companies to ingest")
+    parser.add_argument(
+        "tickers",
+        nargs="*",
+        metavar="TICKER",
+        help="Companies to ingest, already ingested by stock-ingest (default: all of them)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -73,11 +80,23 @@ def main(
                 file=sys.stderr,
             )
             return 2
+        tickers = args.tickers or [company.ticker for company in db.stored_companies(conn)]
+        if not tickers:
+            print(
+                "stock-ingest-prices: no Companies are stored yet; ingest them with "
+                "`uv run stock-ingest` first",
+                file=sys.stderr,
+            )
+            return 1
         failed = False
-        for ticker in args.tickers:
-            company = db.find_company(conn, ticker)
+        for ticker in tickers:
+            company = _stored_company(conn, ticker)
             if company is None:
-                print(f"stock-ingest-prices: {ticker}: not ingested", file=sys.stderr)
+                print(
+                    f"stock-ingest-prices: {ticker}: not ingested yet; run "
+                    f"`uv run stock-ingest {ticker}` first",
+                    file=sys.stderr,
+                )
                 failed = True
                 continue
             try:
@@ -92,10 +111,19 @@ def main(
     return 1 if failed else 0
 
 
+def _stored_company(conn: psycopg.Connection, ticker: str) -> Company | None:
+    try:
+        return db.find_company(conn, TICKER.validate_python(ticker))
+    except ValidationError:
+        return None
+
+
 def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) -> str:
     """Replace the Company's stored prices with Tiingo's full history. Returns what was
     stored; raises PriceIngestionFailure."""
     days = _history(tiingo, company.ticker)
+    if not days:
+        raise PriceIngestionFailure("Tiingo has no prices for it")
     prices = [DailyPrice(day.date.date(), day.close, day.adj_close) for day in days]
     try:
         db.save_share_prices(conn, company.cik, prices)
@@ -110,6 +138,21 @@ def _history(tiingo: httpx.Client, ticker: str) -> list[TiingoDay]:
     # Tiingo writes a share class with a hyphen (BRK-B), since a dot would read as a file
     # extension in its URLs.
     url = PRICES_URL.format(ticker=ticker.replace(".", "-"))
-    response = tiingo.get(url, params={"startDate": HISTORY_START})
-    response.raise_for_status()
-    return TIINGO_DAYS.validate_python(json.loads(response.content, parse_float=Decimal))
+    try:
+        response = tiingo.get(url, params={"startDate": HISTORY_START}).raise_for_status()
+    except httpx.HTTPStatusError as error:
+        status = error.response
+        raise PriceIngestionFailure(
+            f"Tiingo answered {status.status_code} {status.reason_phrase}"
+        ) from error
+    except httpx.TransportError as error:
+        raise PriceIngestionFailure(f"could not reach Tiingo ({error})") from error
+    try:
+        # Decimal, so a price is stored exactly as Tiingo wrote it.
+        body = json.loads(response.content, parse_float=Decimal)
+    except ValueError as error:  # json.JSONDecodeError, e.g. an HTML error page.
+        raise PriceIngestionFailure("Tiingo answered with something other than JSON") from error
+    try:
+        return TIINGO_DAYS.validate_python(body)
+    except ValidationError as error:
+        raise PriceIngestionFailure("Tiingo sent a Trading Day Ingestion cannot read") from error

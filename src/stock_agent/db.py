@@ -328,6 +328,12 @@ def find_company(conn: psycopg.Connection, ticker: str) -> Company | None:
     return None if row is None else Company(cik=row[0], ticker=row[1], name=row[2])
 
 
+def stored_companies(conn: psycopg.Connection) -> list[Company]:
+    """Every Company Ingestion has stored, by ticker."""
+    rows = conn.execute("SELECT cik, ticker, name FROM companies ORDER BY ticker").fetchall()
+    return [Company(cik=cik, ticker=ticker, name=name) for cik, ticker, name in rows]
+
+
 def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPrice]) -> None:
     """Replace one Company's prices in a single transaction: a new split or dividend restates
     every earlier Adjusted Close, so old rows are never kept beside new ones."""
