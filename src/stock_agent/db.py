@@ -4,6 +4,7 @@ from decimal import Decimal
 from importlib.resources import files
 
 import psycopg
+from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
@@ -57,6 +58,16 @@ def connect(database_url: str) -> psycopg.Connection:
 def _reason(error: psycopg.OperationalError) -> str:
     """The server's or the network's reason, without psycopg's per-address repeats."""
     return first_line(error).rsplit(" failed: ", 1)[-1].removeprefix("FATAL:").strip()
+
+
+# Every table schema.sql creates; a test keeps the two in step. One DROP or TRUNCATE
+# naming them all needs no order, since Postgres drops references among them together.
+TABLES = ("share_prices", "passages", "financial_facts", "companies")
+
+
+def drop_tables_sql() -> sql.Composed:
+    tables = sql.SQL(", ").join(map(sql.Identifier, TABLES))
+    return sql.SQL("DROP TABLE IF EXISTS {}").format(tables)
 
 
 def apply_schema(conn: psycopg.Connection) -> None:
