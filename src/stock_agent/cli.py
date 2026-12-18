@@ -16,7 +16,7 @@ from stock_agent.tracing import Tracing
 
 
 def render(answer: Answer) -> str:
-    if not answer.facts and not answer.citations and not answer.share_prices:
+    if not (answer.facts or answer.citations or answer.share_prices or answer.price_changes):
         return answer.text
     lines = [answer.text, "", "Sources:"]
     for fact in answer.facts:
@@ -26,6 +26,7 @@ def render(answer: Answer) -> str:
         )
     lines.extend(f"- {citation.describe()}" for citation in answer.citations)
     lines.extend(f"- {price.describe()}" for price in answer.share_prices)
+    lines.extend(f"- {change.describe()}" for change in answer.price_changes)
     return "\n".join(lines)
 
 

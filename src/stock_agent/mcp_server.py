@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from decimal import Decimal
 from functools import cache
 from typing import Annotated
 
@@ -11,7 +12,7 @@ from pydantic_ai import Embedder
 from stock_agent import answering, db, passages
 from stock_agent.facts import GET_FINANCIAL_FACT_TOOL, FinancialFact, FinancialMetric, Ticker
 from stock_agent.filing_text import SEARCH_FILINGS_TOOL, Passage
-from stock_agent.prices import GET_SHARE_PRICE_TOOL, SharePrice
+from stock_agent.prices import GET_PRICE_CHANGE_TOOL, GET_SHARE_PRICE_TOOL, PriceChange, SharePrice
 from stock_agent.settings import DatabaseSettings, ModelSettings
 
 mcp = FastMCP("stock-data")
@@ -144,6 +145,37 @@ def get_share_price(
         price = _trading_day_price(conn, ticker, date)
     return SharePrice(
         ticker=ticker, trading_day=price.trading_day, share_price=price.share_price, currency="USD"
+    )
+
+
+@mcp.tool(name=GET_PRICE_CHANGE_TOOL)
+def get_price_change(
+    ticker: Annotated[Ticker, Field(description="Company ticker, e.g. AAPL or MSFT.")],
+    start: Annotated[date, Field(description="The first day of the period, e.g. 2025-06-30.")],
+    end: Annotated[date, Field(description="The last day of the period, e.g. 2026-06-30.")],
+) -> PriceChange:
+    """Look up a Company's Price Change over a period: the percentage change in its
+    Adjusted Close, so it counts dividends as reinvested, not only the Share Price's move.
+
+    Each day without trading takes the last Trading Day before it, as get_share_price does;
+    the result names both Trading Days used. Use the percentage as-is; never compute one
+    yourself. When there is no price for either day, the error says why.
+    """
+    if start > end:
+        raise ToolError(
+            f"No Price Change for {ticker}: the start, {start}, is after the end, {end}."
+        )
+    with db.connect(DatabaseSettings().database_url) as conn:
+        first = _trading_day_price(conn, ticker, start)
+        last = _trading_day_price(conn, ticker, end)
+    change = (last.adjusted_close / first.adjusted_close - 1) * 100
+    return PriceChange(
+        ticker=ticker,
+        start_trading_day=first.trading_day,
+        end_trading_day=last.trading_day,
+        start_adjusted_close=first.adjusted_close,
+        end_adjusted_close=last.adjusted_close,
+        price_change_percent=change.quantize(Decimal("0.01")),
     )
 
 

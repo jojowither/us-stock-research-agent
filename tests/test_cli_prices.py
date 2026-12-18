@@ -9,7 +9,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from stock_agent.agent import agent
 from stock_agent.cli import main
-from stock_agent.prices import GET_SHARE_PRICE_TOOL
+from stock_agent.prices import GET_PRICE_CHANGE_TOOL, GET_SHARE_PRICE_TOOL
 
 QUESTION = "What did AAPL close at on 2026-06-30?"
 
@@ -95,3 +95,51 @@ def test_share_prices_never_returned_until_the_retries_run_out_is_an_agent_error
     assert exit_code == 1
     assert captured.out == ""
     assert "stock-agent: the model did not produce a valid answer" in captured.err
+
+
+CHANGE_QUESTION = "How much did AAPL change from 2026-06-26 to 2026-07-06?"
+
+
+def changing_llm(price_changes=lambda change: [change]) -> FunctionModel:
+    """Stand-in LLM: look up one Price Change, then answer listing what `price_changes`
+    picks; after a rejection, answer with the change the tool returned."""
+    returned: list[dict] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        change = tool_result(messages, GET_PRICE_CHANGE_TOOL)
+        if change is None and not returned:
+            args = {"ticker": "AAPL", "start": "2026-06-26", "end": "2026-07-06"}
+            return ModelResponse(parts=[ToolCallPart(GET_PRICE_CHANGE_TOOL, args)])
+        listed = price_changes(change) if change is not None else returned
+        if change is not None:
+            returned.append(change)
+        final = {"text": "AAPL rose 3.25%, dividends reinvested.", "facts": [],
+                 "price_changes": listed}  # fmt: skip
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, final)])
+
+    return FunctionModel(respond)
+
+
+def test_the_answer_prints_each_price_change_it_used(capfd):
+    with agent.override(model=changing_llm()):
+        exit_code = main([CHANGE_QUESTION])
+
+    out = capfd.readouterr().out
+    assert exit_code == 0
+    assert "AAPL rose 3.25%, dividends reinvested." in out
+    assert (
+        "- AAPL Price Change from 2026-06-26 to 2026-07-06: +3.25% (Adjusted Close 200.25 "
+        "to 206.75, dividends reinvested)"
+    ) in out
+
+
+def test_a_price_change_the_tool_did_not_return_is_rejected(capfd):
+    with agent.override(
+        model=changing_llm(lambda change: [{**change, "price_change_percent": "9.99"}])
+    ):
+        exit_code = main([CHANGE_QUESTION])
+
+    out = capfd.readouterr().out
+    assert exit_code == 0
+    assert "9.99" not in out
+    assert "+3.25%" in out

@@ -1,11 +1,12 @@
 """Seam: run stock-ingest-prices against a fake Tiingo, then look up through the MCP tools."""
 
 import pytest
+from conftest import tiingo_day
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from stock_agent.mcp_server import mcp
-from stock_agent.prices import GET_SHARE_PRICE_TOOL
+from stock_agent.prices import GET_PRICE_CHANGE_TOOL, GET_SHARE_PRICE_TOOL
 
 pytestmark = pytest.mark.anyio
 
@@ -101,3 +102,77 @@ async def test_a_company_without_ingested_prices_says_what_is_available(ingest):
         "No Share Price for AAPL: its prices have not been ingested, so only its "
         "Financial Facts and 10-K text are available."
     )
+
+
+async def price_change(**arguments) -> dict:
+    async with Client(mcp) as client:
+        result = await client.call_tool(GET_PRICE_CHANGE_TOOL, arguments)
+    assert result.structured_content is not None
+    return result.structured_content
+
+
+async def test_a_price_change_compares_adjusted_closes(apple_prices):
+    # Adjusted Close 200.25 -> 206.75 is +3.25%; the Share Prices (201.5 -> 208.0) would
+    # give +3.23%.
+    assert await price_change(ticker="AAPL", start="2026-06-26", end="2026-07-06") == {
+        "ticker": "AAPL",
+        "start_trading_day": "2026-06-26",
+        "end_trading_day": "2026-07-06",
+        "start_adjusted_close": "200.25",
+        "end_adjusted_close": "206.75",
+        "price_change_percent": "3.25",
+    }
+
+
+async def test_a_price_change_can_be_negative(apple_prices):
+    result = await price_change(ticker="AAPL", start="2026-06-30", end="2026-07-01")
+
+    # 203.875 -> 202.75 is -0.5518%.
+    assert result["price_change_percent"] == "-0.55"
+
+
+async def test_each_end_of_a_price_change_takes_the_last_trading_day_on_or_before_it(
+    apple_prices,
+):
+    result = await price_change(ticker="AAPL", start="2026-06-28", end="2026-07-04")
+
+    assert (result["start_trading_day"], result["end_trading_day"]) == (
+        "2026-06-26",
+        "2026-07-02",
+    )
+    # 200.25 -> 205.25 is +2.4969%.
+    assert result["price_change_percent"] == "2.50"
+
+
+async def test_a_price_change_ending_before_it_starts_is_an_error(apple_prices):
+    with pytest.raises(ToolError) as error:
+        await price_change(ticker="AAPL", start="2026-07-06", end="2026-06-26")
+
+    assert str(error.value) == (
+        "No Price Change for AAPL: the start, 2026-07-06, is after the end, 2026-06-26."
+    )
+
+
+async def test_a_price_change_without_prices_near_an_end_says_so(apple_prices):
+    with pytest.raises(ToolError) as error:
+        await price_change(ticker="AAPL", start="2026-01-02", end="2026-07-06")
+
+    assert str(error.value) == (
+        "No Share Price for AAPL on 2026-01-02: no Trading Day in the 7 days up to it. "
+        "AAPL has Share Prices from 2026-06-26 to 2026-07-06."
+    )
+
+
+async def test_a_rerun_replaces_restated_adjusted_closes(
+    apple_prices, ingest_prices, tiingo_prices
+):
+    # A dividend after 2026-07-06 restates every earlier Adjusted Close.
+    tiingo_prices["AAPL"] = [
+        tiingo_day("2026-06-26", 201.5, 199.25),
+        tiingo_day("2026-07-06", 208.0, 205.75),
+    ]
+    assert ingest_prices("AAPL") == 0
+
+    result = await price_change(ticker="AAPL", start="2026-06-26", end="2026-07-06")
+
+    assert (result["start_adjusted_close"], result["end_adjusted_close"]) == ("199.25", "205.75")
