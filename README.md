@@ -1,6 +1,6 @@
 # US Stock Research Agent
 
-An LLM agent that answers questions about US companies' reported financials and what their 10-Ks say, with every number traced back to the SEC Filing it came from and every statement about a 10-K citing the Passage it came from.
+An LLM agent that answers questions about US companies' reported financials, what their 10-Ks say and their share prices, with every number traced back to the SEC Filing it came from, every statement about a 10-K citing the Passage it came from, and every price naming the Trading Day it is from.
 
 Example (the answer's wording comes from the model and varies; the Sources lines are printed by the code):
 
@@ -17,10 +17,10 @@ It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](
 ## How it works
 
 - **CLI** (`stock-agent`) takes one question, prints the answer and its Sources, and exits.
-- **Agent** ([Pydantic AI](https://ai.pydantic.dev/) + Gemini) decides which Financial Facts to look up and writes the answer. An output validator rejects any Financial Fact the tool did not return.
-- **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads from Postgres. It exposes two tools. `get_financial_fact(ticker, metric, fiscal_year?)` returns Financial Facts. `search_filings(ticker, query)` returns the five Passages of the Company's latest 10-K that best match the query, by hybrid search: meaning (pgvector embeddings) and words (Postgres full-text search), fused by rank. Only Item 1A Risk Factors is ingested so far, so text questions are about a Company's risks. An output validator rejects any citation of a Passage the search did not return. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
+- **Agent** ([Pydantic AI](https://ai.pydantic.dev/) + Gemini) decides which Financial Facts and prices to look up and writes the answer. Output validators reject any Financial Fact, Share Price or Price Change the tools did not return.
+- **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads from Postgres. It exposes two tools. `get_financial_fact(ticker, metric, fiscal_year?)` returns Financial Facts. `search_filings(ticker, query)` returns the five Passages of the Company's latest 10-K that best match the query, by hybrid search: meaning (pgvector embeddings) and words (Postgres full-text search), fused by rank. Only Item 1A Risk Factors is ingested so far, so text questions are about a Company's risks. An output validator rejects any citation of a Passage the search did not return. `get_share_price(ticker, date?)` returns a Trading Day's Share Price (the last Trading Day on or before the date, or the latest stored one), and `get_price_change(ticker, start, end)` the percentage change in Adjusted Close, which counts dividends as reinvested. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
 - **Tracing** ([Langfuse](https://langfuse.com/), optional): each run sends one trace with every model request (tokens, latency) and tool call. The agent's instructions live in `src/stock_agent/instructions.txt`; merging a change to `main` makes CI push them to Langfuse as the new production prompt, and each trace links to the version it used. See [ADR 0004](docs/adr/0004-git-owns-the-prompt-langfuse-serves-it.md).
-- **Ingestion** (`stock-ingest`) copies Revenue and Net Income for every Fiscal Year in a Company's 10-Ks from the SEC into Postgres, ahead of any question, and cuts the latest 10-K's Item 1A into Passages, each stored with its embedding. See [ADR 0002](docs/adr/0002-ingest-before-querying.md); each value is the one the first 10-K reported, per [ADR 0003](docs/adr/0003-cite-the-first-reporting-10k.md).
+- **Ingestion** (`stock-ingest`) copies Revenue and Net Income for every Fiscal Year in a Company's 10-Ks from the SEC into Postgres, ahead of any question, and cuts the latest 10-K's Item 1A into Passages, each stored with its embedding. See [ADR 0002](docs/adr/0002-ingest-before-querying.md); each value is the one the first 10-K reported, per [ADR 0003](docs/adr/0003-cite-the-first-reporting-10k.md). Price Ingestion (`stock-ingest-prices`) copies each stored Company's daily Share Prices and Adjusted Closes from [Tiingo](https://www.tiingo.com/). Tiingo's free plan is for personal use only, so real prices never enter git and the evaluation uses synthetic ones; see [ADR 0006](docs/adr/0006-real-share-prices-never-enter-git.md).
 
 Domain terms are defined in [GLOSSARY.md](GLOSSARY.md).
 
@@ -42,6 +42,8 @@ cp .env.example .env
 
 Set `SEC_USER_AGENT` to your name and email: the SEC requires them in every request. `DATABASE_URL` already points at the Postgres from `docker-compose.yml`.
 
+For prices, set `TIINGO_API_KEY` to the API token of a free [Tiingo](https://www.tiingo.com/account/api/token) account; only `stock-ingest-prices` needs it.
+
 Then pick one way to reach Gemini. `stock-ingest` needs it too, to embed Passages with `gemini-embedding-2`:
 
 - **API key** (default): set `GOOGLE_API_KEY` to a key from [Google AI Studio](https://aistudio.google.com/apikey). `STOCK_AGENT_MODEL` (`google:<model>`) is optional.
@@ -60,13 +62,19 @@ Each Company prints how many Financial Facts it stored and which Financial Metri
 
 Embedding costs model requests: one per Passage, five at a time. A Company's Item 1A runs from about 10 Passages (BRK.B, 3k words) to about 100 (META, 30k words); the ten default Companies took 469 requests for about 137k words (roughly 180k input tokens) on a first run, under a minute with a service account; see [Vertex AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing) for the rate. A re-run embeds only Passages whose text is new. A Company whose 10-K cannot be cut, or whose embedding fails, keeps its Financial Facts and is reported on stderr.
 
+```bash
+uv run stock-ingest-prices   # every Company stock-ingest stored
+```
+
+Each Company prints how many Trading Days of prices it stored: one Tiingo request per Company fetches its full history, and a re-run replaces it, since a new split or dividend restates every earlier Adjusted Close. Pass tickers to ingest only some, e.g. `uv run stock-ingest-prices AAPL`; a ticker must be ingested by `stock-ingest` first. A Company Tiingo cannot serve keeps its previous prices and is reported on stderr. Tiingo publishes most US closing prices around 5:30 PM US Eastern and may correct them until 8 PM.
+
 ## Run
 
 ```bash
 uv run stock-agent "NVDA 去年營收多少？"
 ```
 
-The answer comes back in the question's language. If the data isn't available, the agent says what is missing. A question about what a 10-K says, e.g. `uv run stock-agent "What are Apple's main risks?"`, is answered from Passages, and its Sources list names, for each cited Passage, the Company, the 10-K, its Filing Section and the Passage. If Postgres is stopped or holds no Companies, `stock-agent` says so before asking the model. With Langfuse configured, the run's trace appears in the project's Tracing page within about 30 seconds; if Langfuse is unreachable, the answer is printed anyway with a one-line warning.
+The answer comes back in the question's language. If the data isn't available, the agent says what is missing. A question about what a 10-K says, e.g. `uv run stock-agent "What are Apple's main risks?"`, is answered from Passages, and its Sources list names, for each cited Passage, the Company, the 10-K, its Filing Section and the Passage. A price question, e.g. `uv run stock-agent "How much did NVDA change over the past year?"`, is answered from the stored prices; a "current" price is the latest stored close, never a live quote. If Postgres is stopped or holds no Companies, `stock-agent` says so before asking the model. With Langfuse configured, the run's trace appears in the project's Tracing page within about 30 seconds; if Langfuse is unreachable, the answer is printed anyway with a one-line warning.
 
 ## Evaluate
 
@@ -74,7 +82,7 @@ The answer comes back in the question's language. If the data isn't available, t
 uv run stock-eval
 ```
 
-`stock-eval` asks every question of the golden dataset, `evals/dataset.yaml`, with the instructions in this checkout, and checks each answer's Financial Facts against the expected ones, and the Filing Sections it cites against the expected ones. It ingests the SEC data snapshot in `evals/snapshot/` into a database of its own (`stock_eval` next to `stock`), embedding each 10-K's Passages on every run, so it never touches the data you ingested and never calls the SEC. An LLM judge also checks each answer against the answer rules in `evals/judge.txt` (language, Fiscal Year and period end, readable currency, plain "unavailable", and every statement about a 10-K supported by a Passage it cites); its verdicts are reported but never change the result. The exit code is 0 when every question's Financial Facts and Filing Sections are right, 1 when any is wrong, and 2 when the evaluation could not run.
+`stock-eval` asks every question of the golden dataset, `evals/dataset.yaml`, with the instructions in this checkout, and checks each answer's Financial Facts, the Filing Sections it cites, and its Share Prices and Price Changes against the expected ones. It ingests the SEC data snapshot in `evals/snapshot/` into a database of its own (`stock_eval` next to `stock`), embedding each 10-K's Passages on every run, and the made-up Share Prices in `evals/synthetic_prices/`, so it never touches the data you ingested and never calls the SEC or Tiingo. An LLM judge also checks each answer against the answer rules in `evals/judge.txt` (language, Fiscal Year and period end, readable currency, plain "unavailable", every statement about a 10-K supported by a Passage it cites, and the Trading Day of every price); its verdicts are reported but never change the result. The exit code is 0 when every question's Financial Facts, Filing Sections and prices are right, 1 when any is wrong, and 2 when the evaluation could not run.
 
 The Filing Sections check has a known limit: only Item 1A is ingested, so every Passage belongs to the expected Filing Section. It catches an answer that cites nothing or cites another Company's 10-K, not one that cites a poorly chosen Passage; the judge covers whether an answer stays faithful to the Passages it cites.
 

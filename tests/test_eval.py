@@ -1151,6 +1151,42 @@ def test_each_price_answer_gets_a_prices_score_and_the_run_its_pass_rate(
     assert run_score["datasetRunId"]
 
 
+def test_the_judge_sees_each_share_price_the_answer_relied_on(
+    model_key, capfd, evals_dir, langfuse, test_database
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_SHARE_PRICE_QUESTION)
+    llm = llm_pricing(GET_SHARE_PRICE_TOOL, {"ticker": "AAPL", "date": "2026-06-30"})
+    seen: list = []
+
+    with (
+        agent.override(model=llm),
+        judge.override(model=judge_answering(True, "Names the Trading Day.", seen)),
+    ):
+        assert run_eval(evals_dir, langfuse) == 0
+
+    _, messages = seen[0]
+    prompt = "".join(
+        str(part.content) for part in messages[0].parts if isinstance(part, UserPromptPart)
+    )
+    assert "AAPL Share Price on 2026-06-30: 205.25 USD" in prompt
+
+
+def test_save_answers_includes_the_prices_an_answer_relied_on(
+    model_key, capfd, evals_dir, langfuse, test_database, tmp_path
+):
+    (evals_dir / "dataset.yaml").write_text(APPLE_SHARE_PRICE_QUESTION)
+    llm = llm_pricing(GET_SHARE_PRICE_TOOL, {"ticker": "AAPL", "date": "2026-06-30"})
+    saved = tmp_path / "answers.yaml"
+
+    with agent.override(model=llm):
+        assert run_eval(evals_dir, langfuse, "--save-answers", str(saved)) == 0
+
+    [entry] = yaml.safe_load(saved.read_text())
+    assert entry["share_prices"] == [
+        {"ticker": "AAPL", "trading_day": "2026-06-30", "share_price": "205.25", "currency": "USD"}
+    ]
+
+
 def test_synthetic_prices_that_cannot_be_ingested_are_reported_in_one_line(
     model_key, capfd, evals_dir, langfuse, test_database
 ):

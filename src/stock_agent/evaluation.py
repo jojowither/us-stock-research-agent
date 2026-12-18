@@ -588,6 +588,8 @@ def _run_experiment(
                     judge_instructions,
                     model,
                     capabilities=[recording.capability],
+                    share_prices=result.share_prices,
+                    price_changes=result.price_changes,
                 )
             except answering.MODEL_FAILURES as error:
                 # Not retried, as for the agent: the judge never gates, so the run goes on.
@@ -713,6 +715,8 @@ def save_answers(results: list[Result], path: Path) -> None:
             answer=result.text,
             facts=result.facts,
             cited_passages=result.cited,
+            share_prices=result.share_prices,
+            price_changes=result.price_changes,
             label=None,
         )
         for result in results
