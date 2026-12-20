@@ -23,6 +23,13 @@ x-airflow: &airflow
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     # Local only: every visitor of the UI is an admin, with no login.
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    # Embedding Passages uses GOOGLE_API_KEY from .env, or a service account when started
+    # with STOCK_AGENT_MODEL=google-cloud:... and GOOGLE_APPLICATION_CREDENTIALS set to the
+    # key file on this machine, which is mounted read-only and never enters the image.
+    STOCK_AGENT_MODEL: ${STOCK_AGENT_MODEL:-google:gemini-3.8-flash}
+    GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-key
+  secrets:
+    - gcp-key
   volumes:
     - ./airflow/logs:/opt/airflow/logs
   depends_on: &airflow-depends-on
@@ -101,6 +108,10 @@ services:
       <<: *airflow-depends-on
       airflow-init:
         condition: service_completed_successfully
+
+secrets:
+  gcp-key:
+    file: ${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}
 
 volumes:
   pgdata:

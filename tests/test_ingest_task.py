@@ -92,3 +92,11 @@ def test_listing_from_an_unreachable_database_exits_75(monkeypatch, capsys):
     err = capsys.readouterr().err
     assert err.startswith("stock-ingest-task: cannot connect to the database at localhost:1 (")
     assert "secret" not in err
+
+
+def test_the_default_companies_are_listed_one_per_line(capsys):
+    assert ingest_task.main(["default-companies"]) == 0
+
+    assert capsys.readouterr().out.split() == [
+        "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK.B"
+    ]  # fmt: skip

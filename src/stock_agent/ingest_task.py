@@ -35,6 +35,7 @@ def main(
     )
     steps = parser.add_subparsers(dest="step", required=True)
     steps.add_parser("stored-companies", help="List the stored Companies' tickers")
+    steps.add_parser("default-companies", help="List the tickers stock-ingest ingests by default")
     for step, what in [("prices", "Share Prices"), ("sec", "Financial Facts and Passages")]:
         steps.add_parser(step, help=f"Ingest one Company's {what}").add_argument("ticker")
     args = parser.parse_args(argv)
@@ -43,6 +44,9 @@ def main(
         match args.step:
             case "stored-companies":
                 for ticker in _stored_tickers():
+                    print(ticker)
+            case "default-companies":
+                for ticker in ingestion.DEFAULT_TICKERS:
                     print(ticker)
             case "prices":
                 print(price_ingestion.ingest_company(args.ticker, transport=transport))

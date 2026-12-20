@@ -12,6 +12,7 @@ RETRIES = {"retries": 3, "retry_delay": timedelta(minutes=5), "retry_exponential
 # Per DAG: its schedule, then the pool of the task each Company maps to.
 EXPECTED = {
     "ingest_share_prices": ("0 20 * * 1-5", "America/New_York", "ingest_prices", "tiingo"),
+    "ingest_sec_data": ("0 6 * * 6", "America/New_York", "ingest_company", "sec"),
 }
 
 
