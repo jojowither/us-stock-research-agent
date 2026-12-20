@@ -5,6 +5,11 @@
 - 部署：GHCR + Render
 - 主力 LLM：Gemini（AI Studio 免費層）；Claude 為選配比較組
 
+### 資源原則
+
+- **本機是開發用，要輕**：服務按需啟動，平常只開 Postgres；Airflow 等較重的服務放在 compose profile 裡，用到才開。
+- **雲端只用免費方案，做作品展示**：不必完整，但技能清單上的每項技能都要有地方展示；跑不進免費方案的（例如 Airflow）留在本機，用 README 截圖和 demo 說明呈現。
+
 ---
 
 ## 技能清單
@@ -13,13 +18,13 @@
 |---|---|---|
 | Pydantic AI | Agent 框架 | deps 注入、結構化輸出、多 agent、`TestModel` 測試 |
 | MCP | 資料查詢 server | tools / resources / prompts、stdio 與 Streamable HTTP、tool 設計 |
-| Langfuse | 觀測與 prompt 管理 | OTel tracing、prompt 版本、datasets、experiments |
+| Langfuse | 觀測與 prompt 管理（Langfuse Cloud 免費方案，不自架） | OTel tracing、prompt 版本、datasets、experiments |
 | LLM Evaluation | 品質把關 | golden dataset、分層 eval、judge 校準、CI gate |
-| Docker | 本機與部署環境 | multi-stage、compose 多服務、self-host Langfuse |
+| Docker | 本機與部署環境 | multi-stage、compose 多服務與 profile |
 | GitHub Actions | CI/CD | PR 檢查、service container、eval gate、部署 |
 | Gemini | 主力 LLM 與 embedding | AI Studio 免費層 |
 | Postgres + pgvector | 唯一資料庫 | hybrid search（向量 + 全文） |
-| Airflow | 本機 ingestion | 排程與重跑 |
+| Airflow | 本機 ingestion（只在本機） | 排程與重跑、dynamic task mapping |
 | FastAPI、Pytest、uv、ruff | API 與工程基礎 | |
 | SEC EDGAR、Tiingo、Finnhub | 資料來源 | 財報、股價、新聞 |
 | GHCR、Render、Neon、Streamlit Cloud | 部署（免費） | |
@@ -37,9 +42,10 @@
 | 3 | 每次對話都有 trace；prompt 版本管理 | Langfuse | ✅ |
 | 4 | 第一批 eval 題目，在 CI 中把關 | LLM Evaluation、GitHub Actions | ✅ |
 | 5 | 10-K 文字的 RAG（hybrid search） | pgvector、Gemini embedding | ✅ |
-| 6 | 股價資料：Tiingo → Postgres → MCP tools → 回答；合成股價進 eval | Tiingo | ⬜ |
-| 7 | 排程 ingestion：SEC 與股價的 ingestion 搬進 Airflow | Airflow | ⬜ |
-| 8 | API、前端與部署（先重新評估股價來源，見 ADR 0006） | FastAPI、GHCR、Render、Streamlit | ⬜ |
+| 6 | 股價資料：Tiingo → Postgres → MCP tools → 回答；合成股價進 eval | Tiingo | ✅ |
+| 7 | 排程 ingestion：SEC 與股價的 ingestion 搬進 Airflow（只在本機，compose profile） | Airflow、Docker | ⬜ |
+| 8a | API 與 image：FastAPI 包住 agent，app image 在 CI build 並推上 GHCR；本機 `docker run` 可 demo | FastAPI、Docker、GHCR | ⬜ |
+| 8b | 部署與展示：Render + Neon + Streamlit；決定雲端資料怎麼進 Neon、股價來源（見 ADR 0006） | Render、Neon、Streamlit | ⬜ |
 
 ## 之後再排
 

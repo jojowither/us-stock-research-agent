@@ -18,3 +18,4 @@ The one call the MCP server makes outside Postgres is to the embedding model, on
 ## Revisions
 
 - 2026-12-16 (slice 5): the MCP server now embeds each search query through the model API, so "the MCP server reads only Postgres" no longer held as written. It still never calls the SEC.
+- 2026-12-20 (slice 7): Ingestion also runs on a schedule, in a local Airflow (ADR 0007). The MCP server still never calls the SEC.

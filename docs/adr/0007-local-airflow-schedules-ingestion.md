@@ -1,0 +1,20 @@
+# Ingestion is scheduled by a local Airflow, one task per Company, and Airflow owns the retries
+
+Both Ingestions run on a schedule in Airflow: Share Prices every weekday at 20:00 America/New_York, after the close; Financial Facts and Passages once a week, since a Company files one 10-K a year. Airflow runs only on the developer's machine, in Docker Compose behind the `airflow` profile, so a plain `docker compose up` still starts Postgres alone. The free cloud plans the project deploys to cannot host it.
+
+Each Company is its own task, mapped at run time over the Companies, calling the same per-Company Ingestion function the `stock-ingest` and `stock-ingest-prices` commands call. A failure that passes (HTTP 429, 5xx, no connection) is retried by Airflow with exponential backoff. A failure that cannot pass by waiting (401, 404, a Company that was never ingested) fails its task at once, without retries. The Ingestion code itself never retries.
+
+Airflow pools cap how many Companies call each source at once: one at a time for the SEC, whose 10 requests per second limit the Ingestion code paces within a single process only, and four for Tiingo.
+
+## Considered Options
+
+- **Retry inside the HTTP client, honouring `Retry-After`.** Waits exactly as long as the source asks, but stacks a second layer of retries under Airflow's, and a task that sleeps in a retry loop holds its worker. Rejected: ten Companies stay far below Tiingo's 50 requests an hour, and the SEC rarely answers 429 when paced.
+- **One task per command.** Simplest, but one Company's 429 reruns every Company, repeating SEC requests and spending Tiingo quota.
+- **Run the CLI commands from a BashOperator.** No refactoring, but Airflow sees only the exit code, which cannot tell a 429 from a 404.
+- **Catch up missed runs.** Off: each run copies the latest state, not one day's data, so a missed run is made good by the next one.
+
+## Consequences
+
+- Data stays fresh only while the developer's Airflow is running; a stopped Airflow misses its runs, and the next run catches up in full.
+- Airflow is not a dependency of the Python package: the DAGs stay thin and live outside it, the per-Company functions and the sorting of failures are tested with pytest, and CI checks that the DAGs load inside the Airflow image.
+- How the deployed database receives data is left to the deployment slice.
