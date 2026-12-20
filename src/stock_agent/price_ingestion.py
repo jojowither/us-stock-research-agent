@@ -14,6 +14,7 @@ from stock_agent import db
 from stock_agent.db import Company, DailyPrice
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
+from stock_agent.passing import status_passes
 from stock_agent.settings import PriceIngestSettings, explain
 
 PRICES_URL = "https://api.tiingo.com/tiingo/daily/{ticker}/prices"
@@ -28,11 +29,6 @@ class TiingoDay(BaseModel):
     date: datetime
     close: Decimal
     adj_close: Decimal = Field(alias="adjClose")
-
-
-def passes(status: int) -> bool:
-    """Whether an HTTP error status can clear by waiting: a rate limit or a server fault."""
-    return status == 429 or status >= 500
 
 
 TIINGO_DAYS = TypeAdapter(list[TiingoDay])
@@ -197,7 +193,7 @@ def _history(tiingo: httpx.Client, ticker: str) -> list[TiingoDay]:
         response = error.response
         raise PriceIngestionFailure(
             f"Tiingo answered {response.status_code} {response.reason_phrase}",
-            passing=passes(response.status_code),
+            passing=status_passes(response.status_code),
         ) from error
     except httpx.TransportError as error:
         raise PriceIngestionFailure(f"could not reach Tiingo ({error})", passing=True) from error
