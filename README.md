@@ -75,7 +75,8 @@ Each Company prints how many Trading Days of prices it stored: one Tiingo reques
 
 ```bash
 docker compose --profile airflow up -d --build   # Airflow UI at http://localhost:8080
-docker compose --profile airflow stop            # frees its memory; Postgres keeps running
+# Frees Airflow's memory; Postgres keeps running. `--profile airflow stop` stops Postgres too.
+docker compose stop airflow-apiserver airflow-scheduler airflow-dag-processor airflow-db
 ```
 
 | DAG | When (US Eastern) | Companies |
@@ -85,7 +86,7 @@ docker compose --profile airflow stop            # frees its memory; Postgres ke
 
 Each Company is a task of its own, so the UI shows which one failed and why. A failure that may pass (a 429 or 5xx answer, no connection, the database starting) is retried three times, waiting 5 to 10, 10 to 20, then 20 to 40 minutes; one that will not (a rejected token, an unknown ticker, a Company never ingested) fails at once. Schedules run only while Airflow is up: missed runs are not replayed, but starting Airflow runs the latest missed one of each DAG. Trigger a DAG by hand from the UI to refresh now. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
 
-Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KEY`, start it with `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS=<key file>` in the shell; the key is mounted read-only and never enters the image. Measured idle, Airflow's containers take about 1.3 GB of memory (scheduler about 780 MB). Task logs stay in `airflow/logs/`, which git ignores: run output stays off git (ADR 0006).
+Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KEY`, start it with `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS=<key file>` in the shell; the key is mounted read-only and never enters the image. Measured with `docker stats`, Airflow's containers take about 1.3 GB of memory idle and about 1.7 GB after running both DAGs, most of it the scheduler. Task logs stay in `airflow/logs/`, which git ignores: run output stays off git (ADR 0006).
 
 ## Run
 
