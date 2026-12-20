@@ -11,12 +11,13 @@ from pydantic_ai.embeddings import EmbeddingModel
 
 from stock_agent import db, ingestion, price_ingestion
 from stock_agent.error_text import first_line
-from stock_agent.ingestion import SEC_REQUEST_GAP, IngestionFailure
-from stock_agent.price_ingestion import PriceIngestionFailure
+from stock_agent.ingestion import SEC_REQUEST_GAP
+from stock_agent.passing import Failure, database_passes
 from stock_agent.settings import DatabaseSettings, IngestSettings, explain
 
 # sysexits.h's EX_TEMPFAIL: the step may succeed if run again later.
 PASSING = 75
+SETUP = 2
 LASTING = 1
 
 
@@ -50,7 +51,7 @@ def main(
                     print(ticker)
             case "prices":
                 print(price_ingestion.ingest_company(args.ticker, transport=transport))
-            case _:
+            case "sec":
                 ingestion.ingest_company(
                     args.ticker,
                     transport=transport,
@@ -58,29 +59,34 @@ def main(
                     settings=ingest_settings,
                     embedding_model=embedding_model,
                 )
-    except (PriceIngestionFailure, IngestionFailure) as error:
+            case step:
+                parser.error(f"unknown step {step!r}")
+    except Failure as error:
         print(f"stock-ingest-task: {error}", file=sys.stderr)
-        return PASSING if error.passing else LASTING
+        if error.passing:
+            return PASSING
+        return SETUP if error.setup else LASTING
     return 0
 
 
 def _stored_tickers() -> list[str]:
-    """The stored Companies' tickers, after creating the tables if needed. Raises
-    PriceIngestionFailure."""
+    """The stored Companies' tickers, after creating the tables if needed. Raises Failure."""
     try:
         settings = DatabaseSettings()
     except ValidationError as error:
         problems = "; ".join(explain(problem) for problem in error.errors())
-        raise PriceIngestionFailure(problems) from None
+        raise Failure(problems, setup=True) from None
     try:
         conn = db.connect(settings.database_url)
     except db.DatabaseUnreachable as error:
-        raise PriceIngestionFailure(str(error), passing=True) from error
+        raise Failure(str(error), passing=True, setup=True) from error
     with conn:
         try:
             db.apply_schema(conn)
             return [company.ticker for company in db.stored_companies(conn)]
         except psycopg.Error as error:
-            raise PriceIngestionFailure(
-                f"the database could not list the stored Companies ({first_line(error)})"
+            raise Failure(
+                f"the database could not list the stored Companies ({first_line(error)})",
+                passing=database_passes(error),
+                setup=True,
             ) from error

@@ -2,11 +2,12 @@
 whether waiting could help: a passing one is retried, a lasting one is not."""
 
 import httpx
+import psycopg
 import pytest
 from conftest import tiingo_day
 from test_price_ingestion import share_price
 
-from stock_agent import price_ingestion
+from stock_agent import db, price_ingestion
 
 pytestmark = pytest.mark.anyio
 
@@ -124,3 +125,26 @@ def test_a_missing_token_is_lasting_and_found_before_any_request(apple, tiingo, 
     assert str(failure.value).startswith("AAPL: TIINGO_API_KEY is not set.")
     assert not failure.value.passing
     assert tiingo.requests == []
+
+
+@pytest.mark.parametrize(
+    ("error", "passing"),
+    [
+        (psycopg.OperationalError("server closed the connection unexpectedly"), True),
+        (psycopg.errors.CheckViolation("new row violates check constraint"), False),
+    ],
+    ids=["connection-lost", "statement-refused"],
+)
+def test_a_database_error_while_storing_passes_only_if_the_connection_failed(
+    apple, tiingo, monkeypatch, error, passing
+):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(db, "save_share_prices", fail)
+
+    with pytest.raises(price_ingestion.PriceIngestionFailure) as failure:
+        price_ingestion.ingest_company("AAPL", transport=tiingo)
+
+    assert str(failure.value).startswith("AAPL: the database refused its prices (")
+    assert failure.value.passing is passing

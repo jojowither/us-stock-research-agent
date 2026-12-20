@@ -3,10 +3,11 @@ environment. Its exit code tells Airflow whether to retry: 75 (EX_TEMPFAIL) for 
 failure, 1 for a lasting one."""
 
 import httpx
+import psycopg
 import pytest
 from conftest import ingest_settings, tiingo_day
 
-from stock_agent import ingest_task
+from stock_agent import db, ingest_task
 
 
 @pytest.fixture
@@ -100,3 +101,42 @@ def test_the_default_companies_are_listed_one_per_line(capsys):
     assert capsys.readouterr().out.split() == [
         "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK.B"
     ]  # fmt: skip
+
+
+def test_a_setup_failure_exits_2(apple, tiingo, monkeypatch, capsys):
+    monkeypatch.delenv("TIINGO_API_KEY")
+
+    assert ingest_task.main(["prices", "AAPL"], transport=tiingo) == 2
+
+    assert capsys.readouterr().err.startswith("stock-ingest-task: AAPL: TIINGO_API_KEY is not set.")
+
+
+def test_listing_with_no_database_url_exits_2(monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "")
+
+    assert ingest_task.main(["stored-companies"]) == 2
+
+    assert capsys.readouterr().err.startswith("stock-ingest-task: DATABASE_URL")
+
+
+@pytest.mark.parametrize(
+    ("error", "exit_code"),
+    [
+        (psycopg.OperationalError("server closed the connection unexpectedly"), 75),
+        (psycopg.errors.InsufficientPrivilege("permission denied for table companies"), 2),
+    ],
+    ids=["connection-lost", "refused"],
+)
+def test_a_listing_the_database_cannot_answer_exits_by_whether_waiting_can_fix_it(
+    empty_database, monkeypatch, capsys, error, exit_code
+):
+    def fail(conn):
+        raise error
+
+    monkeypatch.setattr(db, "stored_companies", fail)
+
+    assert ingest_task.main(["stored-companies"]) == exit_code
+
+    assert capsys.readouterr().err == (
+        f"stock-ingest-task: the database could not list the stored Companies ({error})\n"
+    )

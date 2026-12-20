@@ -13,7 +13,8 @@ PASSING = 75
 TASK_DEFAULTS = {
     "retries": 3,
     "retry_delay": timedelta(minutes=5),
-    # Each wait doubles: 5, 10, then 20 minutes.
+    # Airflow waits between the base and twice it, the base doubling each retry: 5 to 10,
+    # 10 to 20, then 20 to 40 minutes.
     "retry_exponential_backoff": 2.0,
     "execution_timeout": timedelta(minutes=30),
 }

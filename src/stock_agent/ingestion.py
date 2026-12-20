@@ -22,7 +22,7 @@ from stock_agent.filings import (
     UnreadableSubmissions,
     latest_ten_k,
 )
-from stock_agent.passing import model_failure_passes, status_passes
+from stock_agent.passing import Failure, database_passes, model_failure_passes, status_passes
 from stock_agent.settings import IngestSettings, explain
 
 TICKER = TypeAdapter(Ticker)
@@ -140,16 +140,16 @@ def ingest_company(
         settings = settings or IngestSettings()
     except ValidationError as error:
         problems = "; ".join(explain(problem) for problem in error.errors())
-        raise IngestionFailure(f"{ticker}: {problems}") from None
+        raise IngestionFailure(f"{ticker}: {problems}", setup=True) from None
     try:
         embedding_model = embedding_model or passages.build_embedding_model(settings)
     except ValueError as error:
-        raise IngestionFailure(f"{ticker}: {error}") from None
+        raise IngestionFailure(f"{ticker}: {error}", setup=True) from None
     try:
         conn = db.connect(settings.database_url)
     except db.DatabaseUnreachable as error:
         # The database may be starting, as when Airflow and Postgres come up together.
-        raise IngestionFailure(f"{ticker}: {error}", passing=True) from error
+        raise IngestionFailure(f"{ticker}: {error}", passing=True, setup=True) from error
     with (
         conn,
         _sec_client(settings, transport, request_gap) as sec,
@@ -160,7 +160,9 @@ def ingest_company(
             db.apply_schema(conn)
         except psycopg.Error as error:
             raise IngestionFailure(
-                f"{ticker}: the database refused the schema ({first_line(error)})"
+                f"{ticker}: the database refused the schema ({first_line(error)})",
+                passing=database_passes(error),
+                setup=True,
             ) from error
         try:
             companies = _companies_by_ticker(sec)
@@ -197,7 +199,8 @@ def _ingest_ticker(
     except psycopg.Error as error:
         raise IngestionFailure(
             f"{company.ticker}: the database refused its Financial Facts "
-            f"({first_line(error)}), so nothing was stored for it"
+            f"({first_line(error)}), so nothing was stored for it",
+            passing=database_passes(error),
         ) from error
     report(
         f"{company.ticker}: stored {len(annual.facts)} Financial Facts, "
@@ -250,7 +253,8 @@ def _ingest_text(
         known = db.stored_embeddings(conn, keys)
     except psycopg.Error as error:
         raise IngestionFailure(
-            f"the database could not read the stored embeddings ({first_line(error)})"
+            f"the database could not read the stored embeddings ({first_line(error)})",
+            passing=database_passes(error),
         ) from error
     # A text repeated in the 10-K is embedded once.
     new = {key: text for text, key in zip(texts, keys, strict=True) if key not in known}
@@ -270,7 +274,8 @@ def _ingest_text(
         db.save_passages(conn, company.cik, ten_k.accession_number, _filing(ten_k), stored)
     except psycopg.Error as error:
         raise IngestionFailure(
-            f"the database refused its Passages ({first_line(error)})"
+            f"the database refused its Passages ({first_line(error)})",
+            passing=database_passes(error),
         ) from error
     return (
         f"stored {len(stored)} Passages of Item 1A from the 10-K filed {ten_k.filed_on} "
@@ -291,13 +296,8 @@ class AnnualFacts:
     notes: list[str]
 
 
-class IngestionFailure(Exception):
-    """Why one Company could not be ingested; the message reads as a clause. `passing` says
-    whether the same run could succeed later (ADR 0007)."""
-
-    def __init__(self, message: str, *, passing: bool = False) -> None:
-        super().__init__(message)
-        self.passing = passing
+class IngestionFailure(Failure):
+    """Why one Company could not be ingested; the message reads as a clause."""
 
 
 class UnreadableSecData(IngestionFailure):

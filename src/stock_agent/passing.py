@@ -1,5 +1,6 @@
 """Whether a failure can clear by waiting, so an Airflow task retries it (ADR 0007)."""
 
+import psycopg
 from pydantic_ai.exceptions import (
     ModelConnectionError,
     ModelHTTPError,
@@ -7,6 +8,23 @@ from pydantic_ai.exceptions import (
     ModelServerError,
     ModelUnavailableError,
 )
+
+
+class Failure(Exception):
+    """One Ingestion step failed; the message says why in one line. `passing` says whether
+    the same step could succeed later; `setup` that the settings or the database, not the
+    Company, are at fault."""
+
+    def __init__(self, message: str, *, passing: bool = False, setup: bool = False) -> None:
+        super().__init__(message)
+        self.passing = passing
+        self.setup = setup
+
+
+def database_passes(error: psycopg.Error) -> bool:
+    """Whether a database error can clear by waiting: the connection failed, as when
+    Postgres restarts, rather than the database refusing a statement."""
+    return isinstance(error, psycopg.OperationalError)
 
 
 def status_passes(status: int) -> bool:

@@ -2,12 +2,13 @@
 waiting could help: a passing one is retried, a lasting one is not."""
 
 import httpx
+import psycopg
 import pytest
 from conftest import AAPL_TEN_K_URL, ingest_settings
 from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
 from test_ingestion import stored_facts
 
-from stock_agent import ingestion
+from stock_agent import db, ingestion, passages
 
 
 @pytest.fixture
@@ -190,3 +191,60 @@ def test_a_missing_user_agent_is_lasting_and_found_before_any_request(
     assert str(failure.value).startswith("AAPL: SEC_USER_AGENT")
     assert not failure.value.passing
     assert requests == []
+
+
+def test_a_database_refusing_the_schema_is_a_lasting_setup_failure(ingest_company, empty_database):
+    # A view where the companies table should be: the schema cannot reference it.
+    with db.connect(empty_database) as conn:
+        conn.execute("CREATE VIEW companies AS SELECT 1::bigint AS cik")
+    try:
+        with pytest.raises(ingestion.IngestionFailure) as failure:
+            ingest_company("AAPL")
+    finally:
+        with db.connect(empty_database) as conn:
+            conn.execute("DROP VIEW companies")
+
+    assert str(failure.value) == (
+        'AAPL: the database refused the schema (referenced relation "companies" is not a table)'
+    )
+    assert not failure.value.passing
+    assert failure.value.setup
+
+
+def test_an_embedding_model_that_cannot_be_built_is_a_lasting_setup_failure(
+    empty_database, sec, monkeypatch
+):
+    def refuse(settings):
+        raise ValueError("STOCK_AGENT_EMBEDDING_MODEL: no such model")
+
+    monkeypatch.setattr(passages, "build_embedding_model", refuse)
+
+    with pytest.raises(ingestion.IngestionFailure) as failure:
+        ingestion.ingest_company("AAPL", transport=sec, settings=ingest_settings())
+
+    assert str(failure.value) == "AAPL: STOCK_AGENT_EMBEDDING_MODEL: no such model"
+    assert not failure.value.passing
+    assert failure.value.setup
+
+
+@pytest.mark.parametrize(
+    ("error", "passing"),
+    [
+        (psycopg.OperationalError("server closed the connection unexpectedly"), True),
+        (psycopg.errors.CheckViolation("new row violates check constraint"), False),
+    ],
+    ids=["connection-lost", "statement-refused"],
+)
+def test_a_database_error_while_storing_passes_only_if_the_connection_failed(
+    ingest_company, monkeypatch, error, passing
+):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(db, "save_company", fail)
+
+    with pytest.raises(ingestion.IngestionFailure) as failure:
+        ingest_company("AAPL")
+
+    assert str(failure.value).startswith("AAPL: the database refused its Financial Facts (")
+    assert failure.value.passing is passing
