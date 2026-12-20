@@ -18,6 +18,7 @@ dependencies = [
 stock-agent = "stock_agent.cli:main"
 stock-ingest = "stock_agent.ingestion:main"
 stock-ingest-prices = "stock_agent.price_ingestion:main"
+stock-ingest-task = "stock_agent.ingest_task:main"
 stock-prompt = "stock_agent.prompt_push:main"
 stock-eval = "stock_agent.evaluation:main"
 stock-judge-calibrate = "stock_agent.calibration:main"

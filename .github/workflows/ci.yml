@@ -69,6 +69,21 @@ jobs:
           rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           -color
 
+  # ADR 0007: the Airflow image builds, its DAGs load, and their schedules, retries and
+  # pools are the ADR's. Airflow is not a dependency of the package, so this runs in the image.
+  airflow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the Airflow image
+        run: docker build -f airflow/Dockerfile -t stock-agent-airflow .
+
+      - name: Check the DAGs
+        run: >-
+          docker run --rm -e AIRFLOW__CORE__LOAD_EXAMPLES=false --entrypoint python
+          stock-agent-airflow /opt/airflow/check_dags.py
+
   secrets:
     runs-on: ubuntu-latest
     steps:

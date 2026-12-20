@@ -16,3 +16,6 @@ chatbot-*.json
 
 # macOS
 .DS_Store
+
+# Airflow (ADR 0007): task logs may hold real Share Prices (ADR 0006)
+airflow/logs/
