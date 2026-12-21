@@ -47,7 +47,7 @@ services:
       POSTGRES_PASSWORD: stock
       POSTGRES_DB: stock
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       # Postgres 18+ images keep data under a versioned subdirectory of this path.
       - pgdata:/var/lib/postgresql
@@ -87,7 +87,7 @@ services:
     <<: *airflow
     command: api-server
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       <<: *airflow-depends-on
       airflow-init:
