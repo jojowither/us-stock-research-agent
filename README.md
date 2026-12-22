@@ -12,6 +12,10 @@ Sources:
 - MSFT revenue FY2026 (period ended 2026-06-30): 331,839,000,000 USD — 10-K filed 2026-07-29
 ```
 
+The same agent behind a local web page:
+
+![The web page answering a question about Apple's revenue, with the 10-K behind the number](docs/images/web-page.png)
+
 It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](docs/ROADMAP.md). It gives no investment advice.
 
 ## How it works
@@ -101,6 +105,8 @@ docker compose stop airflow-apiserver airflow-scheduler airflow-dag-processor ai
 |---|---|---|
 | `ingest_share_prices` | weekdays at 8 PM, after the close | every stored Company, four at a time |
 | `ingest_sec_data` | Saturdays at 6 AM | the default Companies, one at a time |
+
+![A scheduled run of ingest_share_prices in the Airflow UI: one successful task per Company](docs/images/airflow-run.png)
 
 Each Company is a task of its own, so the UI shows which one failed and why. A failure that may pass (a 429 or 5xx answer, no connection, the database starting) is retried three times, waiting 5 to 10, 10 to 20, then 20 to 40 minutes; one that will not (a rejected token, an unknown ticker, a Company never ingested) fails at once. Schedules run only while Airflow is up: missed runs are not replayed, but starting Airflow runs the latest missed one of each DAG. Trigger a DAG by hand from the UI to refresh now. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
 
