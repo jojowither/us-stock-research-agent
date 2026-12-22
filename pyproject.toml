@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "An LLM agent that answers US stock research questions from SEC filings."
 requires-python = ">=3.14"
 dependencies = [
+    "fastapi>=0.168.4",
     "fastmcp>=4.2.5",
     "google-auth>=2.63.1",
     "httpx>=0.28.1",
@@ -12,10 +13,12 @@ dependencies = [
     "pydantic-ai-slim[google,mcp]>=2.73.0",
     "pydantic-settings>=2.16.3",
     "pyyaml>=6.0.4",
+    "uvicorn>=0.54.0",
 ]
 
 [project.scripts]
 stock-agent = "stock_agent.cli:main"
+stock-api = "stock_agent.api:main"
 stock-ingest = "stock_agent.ingestion:main"
 stock-ingest-prices = "stock_agent.price_ingestion:main"
 stock-ingest-task = "stock_agent.ingest_task:main"
@@ -36,6 +39,14 @@ dev = [
     "ruff>=0.17.6",
     "types-pyyaml>=6.0.12.20261206",
 ]
+# The local web page (ui/): it calls the API over HTTP and does not import the package.
+ui = [
+    "httpx>=0.28.1",
+    "streamlit>=1.69.0",
+]
+
+[tool.uv]
+default-groups = ["dev", "ui"]
 
 [tool.ruff]
 line-length = 100
@@ -44,7 +55,7 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.pyright]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "scripts", "ui"]
 # A new Auth variant without a branch in build_model fails the check.
 reportMatchNotExhaustive = "error"
 

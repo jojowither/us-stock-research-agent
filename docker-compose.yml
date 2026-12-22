@@ -2,7 +2,8 @@
 # survives `docker compose down`; only `docker compose down -v` deletes it.
 #
 # Airflow schedules Ingestion (ADR 0007) and starts only with its profile, so a plain
-# `docker compose up` stays light: `docker compose --profile airflow up -d`.
+# `docker compose up` stays light: `docker compose --profile airflow up -d`. The API and the web
+# page have a profile too: `docker compose --profile app up -d --build`.
 
 x-airflow: &airflow
   build:
@@ -108,6 +109,42 @@ services:
       <<: *airflow-depends-on
       airflow-init:
         condition: service_completed_successfully
+
+  api:
+    build:
+      context: .
+      target: api
+    image: stock-agent-api
+    profiles: ["app"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://stock:stock@postgres:5432/stock
+      # As for Airflow above: GOOGLE_API_KEY from .env, or a service account.
+      STOCK_AGENT_MODEL: ${STOCK_AGENT_MODEL:-google:gemini-3.8-flash}
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-key
+    secrets:
+      - gcp-key
+    # No login, and every question spends model quota: this machine only.
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ui:
+    build:
+      context: .
+      target: ui
+    image: stock-agent-ui
+    profiles: ["app"]
+    environment:
+      STOCK_API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      - api
 
 secrets:
   gcp-key:

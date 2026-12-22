@@ -2,32 +2,22 @@ import argparse
 import asyncio
 import sys
 
-import psycopg
 from opentelemetry.sdk.trace.export import SpanExporter
 from pydantic import ValidationError
 
-from stock_agent import answering, db
+from stock_agent import answering
 from stock_agent.agent import Answer
 from stock_agent.answering import build_model
-from stock_agent.error_text import first_line
 from stock_agent.prompt import FetchPrompt, instructions_for_run
 from stock_agent.settings import Settings, explain
 from stock_agent.tracing import Tracing
 
 
 def render(answer: Answer) -> str:
-    if not (answer.facts or answer.citations or answer.share_prices or answer.price_changes):
+    sources = answering.describe_sources(answer)
+    if not sources:
         return answer.text
-    lines = [answer.text, "", "Sources:"]
-    for fact in answer.facts:
-        lines.append(
-            f"- {fact.ticker} {fact.metric} FY{fact.fiscal_year} (period ended {fact.period_end}): "
-            f"{fact.value:,} {fact.unit} — {fact.filing.form} filed {fact.filing.filed_on}"
-        )
-    lines.extend(f"- {citation.describe()}" for citation in answer.citations)
-    lines.extend(f"- {price.describe()}" for price in answer.share_prices)
-    lines.extend(f"- {change.describe()}" for change in answer.price_changes)
-    return "\n".join(lines)
+    return "\n".join([answer.text, "", "Sources:", *(f"- {source}" for source in sources)])
 
 
 def main(
@@ -50,7 +40,7 @@ def main(
         for problem in error.errors():
             print(f"stock-agent: {explain(problem)}", file=sys.stderr)
         return 2
-    if (problem := _database_problem(settings.database_url)) is not None:
+    if (problem := answering.database_problem(settings.database_url)) is not None:
         print(f"stock-agent: {problem}", file=sys.stderr)
         return 2
     try:
@@ -89,17 +79,3 @@ def main(
             file=sys.stderr,
         )
     return exit_code
-
-
-def _database_problem(database_url: str) -> str | None:
-    """Why the agent cannot answer from the database, checked before any model request,
-    so a stopped or empty database is not answered as "no data"."""
-    try:
-        with db.connect(database_url) as conn:
-            if not db.any_company_stored(conn):
-                return "no Companies are stored yet; ingest them with `uv run stock-ingest`"
-    except db.DatabaseUnreachable as error:
-        return str(error)
-    except psycopg.Error as error:
-        return f"the database is reachable but could not be read ({first_line(error)})"
-    return None

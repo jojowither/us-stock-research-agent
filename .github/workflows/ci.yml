@@ -84,6 +84,55 @@ jobs:
           docker run --rm -e AIRFLOW__CORE__LOAD_EXAMPLES=false --entrypoint python
           stock-agent-airflow /opt/airflow/check_dags.py
 
+  # Both images build and start. Without a database the API still serves, and says so (503).
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the images
+        run: |
+          docker build --target api -t stock-agent-api .
+          docker build --target ui -t stock-agent-ui .
+
+      - name: Check that both start
+        run: |
+          docker run -d --name api -p 8000:8000 -e GOOGLE_API_KEY=unused \
+            -e DATABASE_URL=postgresql://stock:stock@localhost:1/stock stock-agent-api
+          docker run -d --name ui -p 8501:8501 stock-agent-ui
+          retry=(--silent --show-error --retry 30 --retry-delay 1 --retry-all-errors)
+          curl "${retry[@]}" --fail http://localhost:8000/openapi.json > /dev/null
+          curl "${retry[@]}" --fail http://localhost:8501/_stcore/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/health)" = 503
+
+      - name: Show the logs
+        if: failure()
+        run: docker logs api; docker logs ui
+
+  # Only main publishes, and only the API: the image holds code, no key and no data.
+  push-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check, secrets, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/us-stock-research-agent-api
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to GHCR
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        run: |
+          docker build --target api --build-arg GIT_COMMIT="$GITHUB_SHA" \
+            -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
+          docker push --all-tags "$IMAGE"
+
   secrets:
     runs-on: ubuntu-latest
     steps:
@@ -138,7 +187,8 @@ jobs:
       - id: scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          # Every file stock-eval imports or reads; only cli.py and prompt_push.py are left out.
+          # Every file stock-eval imports or reads; only api.py, cli.py,
+          # ingest_task.py and prompt_push.py are left out.
           EVAL_PATHS: |
             src/stock_agent/__init__.py
             src/stock_agent/agent.py
