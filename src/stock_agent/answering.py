@@ -122,6 +122,10 @@ def describe_model_failure(error: ModelFailure) -> str:
 def _load_service_account(path: Path) -> service_account.Credentials:
     try:
         return service_account.Credentials.from_service_account_file(path)
+    except OSError as error:
+        raise ValueError(
+            f"GOOGLE_APPLICATION_CREDENTIALS: {path} cannot be read ({error.strerror})"
+        ) from error
     except ValueError as error:
         raise ValueError(
             f"GOOGLE_APPLICATION_CREDENTIALS: {path} is not a valid service account key "

@@ -1,8 +1,11 @@
 import json
+import socket
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
 from google.auth.exceptions import RefreshError
+from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr
 from pydantic_ai.exceptions import ModelHTTPError
@@ -107,7 +110,10 @@ def test_health_is_ok_once_a_company_is_stored(ingest):
 
 def langfuse(exporter: InMemorySpanExporter) -> Tracing:
     settings = LangfuseSettings(
-        public_key="pk-test", secret_key=SecretStr("sk-test"), base_url="http://127.0.0.1:1"
+        # The SDK reuses one client per public key, so each test needs its own.
+        public_key=f"pk-{uuid.uuid4()}",
+        secret_key=SecretStr("sk-test"),
+        base_url="http://127.0.0.1:1",
     )
     return Tracing(settings, exporter)
 
@@ -122,6 +128,19 @@ def test_each_question_is_traced_and_sent_by_the_time_the_server_stops(ingest):
 
     roots = [span for span in spans.get_finished_spans() if span.parent is None]
     assert [span.name for span in roots] == ["stock-agent", "stock-agent"]
+
+
+def test_traces_langfuse_refuses_leave_the_answer_and_warn_as_the_server_stops(ingest, caplog):
+    class Refusing(InMemorySpanExporter):
+        def export(self, spans):
+            return SpanExportResult.FAILURE
+
+    assert ingest("AAPL") == 0
+
+    with client(tracing=langfuse(Refusing()), fetch_prompt=lambda: ("Be brief.", 7)) as app:
+        assert app.post("/ask", json=QUESTION).status_code == 200
+
+    assert "some traces were not sent to Langfuse" in caplog.text
 
 
 def test_a_prompt_that_cannot_be_fetched_does_not_stop_the_answer(ingest, caplog):
@@ -155,7 +174,7 @@ def test_the_server_does_not_start_with_bad_settings(
     (tmp_path / "pyproject.toml").write_text("not a key")
     for name, value in variables.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(api.uvicorn, "run", lambda *args, **kwargs: pytest.fail("started"))
+    monkeypatch.setattr(api.uvicorn.Server, "run", lambda *args, **kwargs: pytest.fail("started"))
 
     assert api.main([]) == 2
 
@@ -164,11 +183,49 @@ def test_the_server_does_not_start_with_bad_settings(
     assert expected in err
 
 
-def test_the_server_starts_on_localhost_by_default(monkeypatch):
+@pytest.fixture
+def served(monkeypatch):
+    """The addresses `main` starts serving on, without serving. Restores the commit it sets."""
+    addresses = []
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
-    started = {}
-    monkeypatch.setattr(api.uvicorn, "run", lambda app, **kwargs: started.update(kwargs))
+    monkeypatch.setenv("STOCK_AGENT_GIT_COMMIT", "abc123")
+    monkeypatch.setattr(
+        api.uvicorn.Server, "run", lambda _, sockets: addresses.append(sockets[0].getsockname())
+    )
+    return addresses
 
-    assert api.main([]) == 0
 
-    assert started == {"host": "127.0.0.1", "port": 8000}
+def test_the_server_listens_on_localhost_by_default(served):
+    assert api.main(["--port", "0"]) == 0
+
+    assert served[0][0] == "127.0.0.1"
+
+
+def test_a_port_in_use_is_one_line_and_exit_2(served, capsys):
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        port = other.getsockname()[1]
+        assert api.main(["--port", str(port)]) == 2
+
+    assert served == []
+    assert f"stock-api: cannot listen on 127.0.0.1:{port}" in capsys.readouterr().err
+
+
+def test_with_only_one_langfuse_key_the_server_starts_and_says_why(served, monkeypatch, capsys):
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+
+    assert api.main(["--port", "0"]) == 0
+
+    assert len(served) == 1
+    assert "stock-api: LANGFUSE_SECRET_KEY is not set" in capsys.readouterr().err
+
+
+def test_an_unreadable_service_account_key_is_one_line_and_exit_2(
+    monkeypatch, capsys, service_account_file
+):
+    service_account_file.chmod(0)
+    monkeypatch.setenv("STOCK_AGENT_MODEL", "google-cloud:gemini-3.6-flash")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(service_account_file))
+
+    assert api.main(["--port", "0"]) == 2
+
+    assert "cannot be read (Permission denied)" in capsys.readouterr().err

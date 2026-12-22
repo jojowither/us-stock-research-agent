@@ -1,4 +1,5 @@
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -62,6 +63,8 @@ def test_an_answer_is_shown_with_its_sources_and_dollar_signs_as_written(api):
         (503, b'{"detail": "no Companies are stored yet"}', "no Companies are stored yet"),
         (422, b'{"detail": [{"msg": "too long"}]}', "refused the question"),
         (500, b"Internal Server Error", "HTTP 500"),
+        (200, b"<html></html>", "cannot read"),
+        (200, b"{}", "cannot read"),
     ],
 )
 def test_a_failure_is_explained(api, status, content, expected):
@@ -79,7 +82,21 @@ def test_an_api_that_is_not_running_is_explained(monkeypatch):
     page = ask("What was Apple's revenue?")
 
     assert not page.exception
-    assert "is not running" in page.error[0].value
+    assert "cannot be reached" in page.error[0].value
+
+
+def test_a_lost_connection_is_explained(monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def hang_up():
+            server.accept()[0].close()
+
+        threading.Thread(target=hang_up, daemon=True).start()
+        monkeypatch.setenv("STOCK_API_URL", f"http://127.0.0.1:{server.getsockname()[1]}")
+        page = ask("What was Apple's revenue?")
+
+    assert not page.exception
+    assert "connection to the API was lost" in page.error[0].value
 
 
 def test_an_api_that_never_answers_is_given_up_on(monkeypatch, silent_server):

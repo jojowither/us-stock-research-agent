@@ -114,6 +114,9 @@ services:
     build:
       context: .
       target: api
+      args:
+        # The commit each trace names; the README's command sets it.
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
     image: stock-agent-api
     profiles: ["app"]
     env_file:

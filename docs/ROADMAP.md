@@ -21,7 +21,7 @@
 | Langfuse | 觀測與 prompt 管理（Langfuse Cloud 免費方案，不自架） | OTel tracing、prompt 版本、datasets、experiments |
 | LLM Evaluation | 品質把關 | golden dataset、分層 eval、judge 校準、CI gate |
 | Docker | 本機與部署環境 | multi-stage、compose 多服務與 profile |
-| GitHub Actions | CI/CD | PR 檢查、service container、eval gate、部署 |
+| GitHub Actions | CI/CD | PR 檢查、service container、eval gate、image 發佈 |
 | Gemini | 主力 LLM 與 embedding | AI Studio 免費層 |
 | Postgres + pgvector | 唯一資料庫 | hybrid search（向量 + 全文） |
 | Airflow | 本機 ingestion（只在本機） | 排程與重跑、dynamic task mapping |
@@ -51,4 +51,4 @@
 ## 之後再排
 
 - **雲端部署**：Render + Neon + Streamlit Cloud。2026-12-22 決定延後，先在本機展示。開始前要決定資料怎麼進 Neon，以及能公開展示的股價來源（見 ADR 0006）。
-- **多輪對話**：目前一次 `stock-agent` 呼叫只回答一個問題。之後改成可以追問的 chatbot，配一個簡單的前端對話介面。每一輪是一條 trace，同一段對話用 `session_id`（加進 `propagate_attributes`）串起來，在 Langfuse 的 Sessions 頁面看整段對話。（切片 3 決定先做單輪）
+- **多輪對話**：目前一次 `stock-agent` 呼叫只回答一個問題。之後改成可以追問的 chatbot，把現有的 Streamlit 頁面改成對話介面。每一輪是一條 trace，同一段對話用 `session_id`（加進 `propagate_attributes`）串起來，在 Langfuse 的 Sessions 頁面看整段對話。（切片 3 決定先做單輪）

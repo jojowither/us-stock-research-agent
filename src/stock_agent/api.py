@@ -2,6 +2,8 @@
 
 import argparse
 import logging
+import os
+import socket
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,10 +18,12 @@ from pydantic_ai.models import Model
 from stock_agent import answering
 from stock_agent.agent import Answer
 from stock_agent.prompt import FetchPrompt, instructions_for_run
+from stock_agent.revision import GIT_COMMIT_VARIABLE, git_commit
 from stock_agent.settings import Settings, explain
 from stock_agent.tracing import Tracing
 
-# Far longer than any real question; a longer one only spends model tokens.
+# Far longer than any real question; a longer one only spends model tokens. The page
+# (ui/app.py) has the same limit.
 MAX_QUESTION_LENGTH = 1000
 
 # uvicorn's own logger, the only one it configures: warnings appear next to its request log.
@@ -126,5 +130,15 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app(
         settings, model, tracing, None if tracing is None else tracing.fetch_production_prompt
     )
-    uvicorn.run(app, host=args.host, port=args.port)
+    # The code this process loaded: the checkout may move on while the server runs.
+    os.environ[GIT_COMMIT_VARIABLE] = git_commit()
+    try:
+        listener = socket.create_server((args.host, args.port))
+    except OSError as error:
+        reason = error.strerror or error
+        print(f"stock-api: cannot listen on {args.host}:{args.port} ({reason})", file=sys.stderr)
+        return 2
+    with listener:
+        print(f"stock-api: listening on http://{args.host}:{args.port}", file=sys.stderr)
+        uvicorn.Server(uvicorn.Config(app)).run(sockets=[listener])
     return 0

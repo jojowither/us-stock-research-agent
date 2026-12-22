@@ -24,10 +24,12 @@ flowchart LR
     agent <--> gemini["Gemini"]
     agent <-->|MCP over stdio| mcp["MCP server<br/>(FastMCP)"]
     mcp --> db[("Postgres<br/>+ pgvector")]
+    mcp -->|embeds queries| gemini
     agent -.->|traces| langfuse["Langfuse"]
     langfuse -.->|prompt| agent
     airflow["Airflow"] -->|schedules| ingest["Ingestion"]
     sources["SEC EDGAR, Tiingo"] --> ingest --> db
+    ingest -->|embeds Passages| gemini
     ci["GitHub Actions"] -->|evaluation gate| agent
 ```
 
@@ -109,11 +111,12 @@ Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KE
 In the browser, with the API and the page in containers:
 
 ```bash
-docker compose --profile app up -d --build   # page at http://localhost:8501, API docs at http://localhost:8000/docs
-docker compose stop api ui                   # Postgres keeps running
+# Page at http://localhost:8501, API docs at http://localhost:8000/docs
+GIT_COMMIT=$(git rev-parse HEAD) docker compose --profile app up -d --build
+docker compose stop api ui   # Postgres keeps running
 ```
 
-Both read the data you ingested and the model settings in `.env` (for a service account, start them as described for Airflow above). They have no login and every question spends model quota, so they are published on this machine only. `POST /ask` takes `{"question": "..."}` and returns the answer and its sources; an invalid question is a 422, a model failure a 502, and a database that is stopped or holds no Companies a 503, which `GET /health` reports without calling the model. Merging to `main` pushes the API image to `ghcr.io/jojowither/us-stock-research-agent-api`.
+The API reads the data you ingested and the settings in `.env` (for a service account, start it as described for Airflow above); each trace names the commit in `GIT_COMMIT`. Neither service has a login and every question spends model quota, so both are published on this machine only. `POST /ask` takes `{"question": "..."}`, up to 1,000 characters, and returns the answer and its sources; an invalid question is a 422, a model failure a 502, and a database that is stopped or holds no Companies a 503, which `GET /health` reports without calling the model. Merging to `main` pushes the API image to `ghcr.io/jojowither/us-stock-research-agent-api`.
 
 From the terminal:
 
@@ -147,6 +150,6 @@ uv run ruff format --check .
 uv run pyright
 ```
 
-Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history, and checks that the API, page and Airflow images build. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
+Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history, and builds the API, page and Airflow images, starts the first two and checks the DAGs. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
 
 A pull request that changes the instructions, the agent, the data server, the facts model, prompt handling, the evaluation, `evals/` or `uv.lock` also runs `stock-eval` against the real model (the `eval` job in `.github/workflows/ci.yml`), once the `check` job has passed; it can be started by hand from the Actions tab (the CI workflow), and never runs on a push to `main`. That job runs in the GitHub Environment `eval`, which holds its secrets: `GOOGLE_SERVICE_ACCOUNT_KEY` (the service account's JSON key), and `EVAL_LANGFUSE_PUBLIC_KEY` and `EVAL_LANGFUSE_SECRET_KEY` (a Langfuse key with the Developer permission preset).

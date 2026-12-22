@@ -20,15 +20,16 @@ class AskFailed(Exception):
     """The API gave no Answer; the message says why in one line."""
 
 
-def ask(question: str) -> dict:
+def ask(question: str) -> tuple[str, list[str]]:
+    """The Answer's text and its sources. Raises AskFailed."""
     try:
         response = httpx.post(
             f"{API_URL}/ask",
             json={"question": question},
             timeout=httpx.Timeout(ANSWER_TIMEOUT, connect=5),
         )
-    except httpx.ConnectError as error:
-        raise AskFailed(f"The API at {API_URL} is not running.") from error
+    except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+        raise AskFailed(f"The API at {API_URL} cannot be reached. Is it running?") from error
     except httpx.TimeoutException as error:
         raise AskFailed(f"The API gave no answer within {ANSWER_TIMEOUT:g} seconds.") from error
     except httpx.TransportError as error:
@@ -37,11 +38,14 @@ def ask(question: str) -> dict:
         raise AskFailed("The API refused the question: it is empty or too long.")
     try:
         body = response.json()
-    except ValueError:
-        body = {}
-    if not response.is_success:
-        raise AskFailed(body.get("detail") or f"The API answered HTTP {response.status_code}.")
-    return body
+        if response.is_success:
+            return body["answer"]["text"], body["sources"]
+        detail = body["detail"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise AskFailed(
+            f"The API answered HTTP {response.status_code} with a body this page cannot read."
+        ) from error
+    raise AskFailed(detail)
 
 
 def plain(text: str) -> str:
@@ -61,13 +65,13 @@ with st.form("ask", border=False):
 if asked and question.strip():
     try:
         with st.spinner("Looking up filings and prices…"):
-            reply = ask(question)
+            text, sources = ask(question)
     except AskFailed as failure:
         st.error(plain(str(failure)))
     else:
-        st.markdown(plain(reply["answer"]["text"]))
-        if reply["sources"]:
+        st.markdown(plain(text))
+        if sources:
             st.subheader("Sources")
-            st.markdown("\n".join(f"- {plain(source)}" for source in reply["sources"]))
+            st.markdown("\n".join(f"- {plain(source)}" for source in sources))
 elif asked:
     st.warning("Type a question first.")
