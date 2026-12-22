@@ -46,7 +46,7 @@
 | 5 | 10-K 文字的 RAG（hybrid search） | pgvector、Gemini embedding | ✅ |
 | 6 | 股價資料：Tiingo → Postgres → MCP tools → 回答；合成股價進 eval | Tiingo | ✅ |
 | 7 | 排程 ingestion：SEC 與股價的 ingestion 搬進 Airflow（只在本機，compose profile） | Airflow、Docker | ✅ |
-| 8 | API 與網頁：FastAPI 包住 agent，Streamlit 頁面用 HTTP 呼叫它；image 在 CI build，API image 推上 GHCR；README 架構圖與截圖 | FastAPI、Streamlit、Docker、GHCR | ⬜ |
+| 8 | API 與網頁：FastAPI 包住 agent，Streamlit 頁面用 HTTP 呼叫它；image 在 CI build，API image 推上 GHCR；README 架構圖與截圖 | FastAPI、Streamlit、Docker、GHCR | ✅ |
 
 ## 之後再排
 

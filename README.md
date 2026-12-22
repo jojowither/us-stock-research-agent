@@ -45,6 +45,10 @@ flowchart LR
 - **Ingestion** (`stock-ingest`) copies Revenue and Net Income for every Fiscal Year in a Company's 10-Ks from the SEC into Postgres, ahead of any question, and cuts the latest 10-K's Item 1A into Passages, each stored with its embedding. See [ADR 0002](docs/adr/0002-ingest-before-querying.md); each value is the one the first 10-K reported, per [ADR 0003](docs/adr/0003-cite-the-first-reporting-10k.md). Price Ingestion (`stock-ingest-prices`) copies each stored Company's daily Share Prices and Adjusted Closes from [Tiingo](https://www.tiingo.com/). Tiingo's free plan is for personal use only, so real prices never enter git and the evaluation uses synthetic ones; see [ADR 0006](docs/adr/0006-real-share-prices-never-enter-git.md).
 - **Scheduling** ([Airflow](https://airflow.apache.org/), optional, local only) runs both Ingestions on a schedule, one task per Company, in an image where the package has a virtual environment of its own. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
 
+A trace of one question about NVIDIA's supply chain risks: two searches of its 10-K, each asked for by the model, then the answer, with the time and cost of every step:
+
+![The Langfuse trace of one answer: three Gemini calls and two search_filings calls](docs/images/langfuse-trace.png)
+
 Domain terms are defined in [GLOSSARY.md](GLOSSARY.md).
 
 ## Install
