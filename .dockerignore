@@ -1,0 +1,9 @@
+# Only what the images need: the build context is the repository, which holds .env and keys.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!airflow/dags/
+!airflow/check_dags.py
+**/__pycache__

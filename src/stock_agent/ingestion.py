@@ -1,7 +1,7 @@
 import argparse
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -22,6 +22,7 @@ from stock_agent.filings import (
     UnreadableSubmissions,
     latest_ten_k,
 )
+from stock_agent.passing import Failure, database_passes, model_failure_passes, status_passes
 from stock_agent.settings import IngestSettings, explain
 
 TICKER = TypeAdapter(Ticker)
@@ -92,15 +93,9 @@ def main(
         print(f"stock-ingest: {error}", file=sys.stderr)
         return 2
 
-    headers = {"User-Agent": settings.sec_user_agent}
     with (
         conn,
-        httpx.Client(
-            headers=headers,
-            transport=transport,
-            timeout=30,
-            event_hooks={"request": [_Spacer(request_gap)]},
-        ) as sec,
+        _sec_client(settings, transport, request_gap) as sec,
         passages.DocumentEmbedder(embedding_model) as embedder,
     ):
         try:
@@ -121,48 +116,116 @@ def main(
             return 1
         failed = False
         for ticker in args.tickers or DEFAULT_TICKERS:
-            company = _find(companies, ticker)
-            if company is None:
-                print(f"stock-ingest: {ticker}: no SEC Company has this ticker", file=sys.stderr)
-                failed = True
-                continue
             try:
-                annual = annual_facts(
-                    company, _get_json(sec, COMPANY_FACTS_URL.format(cik=company.cik))
-                )
+                _ingest_ticker(sec, conn, companies, ticker, embedder, print)
             except IngestionFailure as error:
-                print(
-                    f"stock-ingest: {company.ticker}: {error}, so nothing was stored for it",
-                    file=sys.stderr,
-                )
-                failed = True
-                continue
-            try:
-                db.save_company(conn, company, annual.facts)
-            except psycopg.Error as error:
-                print(
-                    f"stock-ingest: {company.ticker}: the database refused its Financial Facts "
-                    f"({first_line(error)}), so nothing was stored for it",
-                    file=sys.stderr,
-                )
-                failed = True
-                continue
-            print(
-                f"{company.ticker}: stored {len(annual.facts)} Financial Facts, "
-                f"skipped {len(annual.skipped)} Financial Metrics"
-            )
-            for note in annual.notes:
-                print(f"{company.ticker}: {note}")
-            try:
-                print(f"{company.ticker}: {_ingest_text(sec, conn, company, embedder)}")
-            except IngestionFailure as error:
-                # The Financial Facts above stay stored: the text is a separate source.
-                print(
-                    f"stock-ingest: {company.ticker}: Passages not updated: {error}",
-                    file=sys.stderr,
-                )
+                print(f"stock-ingest: {error}", file=sys.stderr)
                 failed = True
     return 1 if failed else 0
+
+
+def ingest_company(
+    ticker: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    request_gap: float = SEC_REQUEST_GAP,
+    settings: IngestSettings | None = None,
+    embedding_model: EmbeddingModel | None = None,
+    report: Callable[[str], object] = print,
+) -> None:
+    """Ingest one Company's Financial Facts and Passages, as an Airflow task does: set up,
+    fetch the SEC's tickers file, then ingest. Reports each stored part through `report`;
+    raises IngestionFailure, whose message starts with the ticker."""
+    try:
+        settings = settings or IngestSettings()
+    except ValidationError as error:
+        problems = "; ".join(explain(problem) for problem in error.errors())
+        raise IngestionFailure(f"{ticker}: {problems}", setup=True) from None
+    try:
+        embedding_model = embedding_model or passages.build_embedding_model(settings)
+    except ValueError as error:
+        raise IngestionFailure(f"{ticker}: {error}", setup=True) from None
+    try:
+        conn = db.connect(settings.database_url)
+    except db.DatabaseUnreachable as error:
+        # The database may be starting, as when Airflow and Postgres come up together.
+        raise IngestionFailure(f"{ticker}: {error}", passing=True, setup=True) from error
+    with (
+        conn,
+        _sec_client(settings, transport, request_gap) as sec,
+        passages.DocumentEmbedder(embedding_model) as embedder,
+    ):
+        try:
+            # The SEC pool runs one Company at a time, so no two tasks race to create tables.
+            db.apply_schema(conn)
+        except psycopg.Error as error:
+            raise IngestionFailure(
+                f"{ticker}: the database refused the schema ({first_line(error)})",
+                passing=database_passes(error),
+                setup=True,
+            ) from error
+        try:
+            companies = _companies_by_ticker(sec)
+        except IngestionFailure as error:
+            raise IngestionFailure(
+                f"{ticker}: {error} for its tickers file, so nothing was stored for it",
+                passing=error.passing,
+            ) from error
+        _ingest_ticker(sec, conn, companies, ticker, embedder, report)
+
+
+def _ingest_ticker(
+    sec: httpx.Client,
+    conn: psycopg.Connection,
+    companies: dict[str, Company],
+    ticker: str,
+    embedder: passages.DocumentEmbedder,
+    report: Callable[[str], object],
+) -> None:
+    """Ingest one Company's Financial Facts, then its Passages, reporting each stored part.
+    Raises IngestionFailure, whose message starts with the ticker; Financial Facts stored
+    before a Passages failure stay stored."""
+    company = _find(companies, ticker)
+    if company is None:
+        raise IngestionFailure(f"{ticker}: no SEC Company has this ticker")
+    try:
+        annual = annual_facts(company, _get_json(sec, COMPANY_FACTS_URL.format(cik=company.cik)))
+    except IngestionFailure as error:
+        raise IngestionFailure(
+            f"{company.ticker}: {error}, so nothing was stored for it", passing=error.passing
+        ) from error
+    try:
+        db.save_company(conn, company, annual.facts)
+    except psycopg.Error as error:
+        raise IngestionFailure(
+            f"{company.ticker}: the database refused its Financial Facts "
+            f"({first_line(error)}), so nothing was stored for it",
+            passing=database_passes(error),
+        ) from error
+    report(
+        f"{company.ticker}: stored {len(annual.facts)} Financial Facts, "
+        f"skipped {len(annual.skipped)} Financial Metrics"
+    )
+    for note in annual.notes:
+        report(f"{company.ticker}: {note}")
+    try:
+        report(f"{company.ticker}: {_ingest_text(sec, conn, company, embedder)}")
+    except IngestionFailure as error:
+        # The Financial Facts above stay stored: the text is a separate source.
+        raise IngestionFailure(
+            f"{company.ticker}: Passages not updated: {error}", passing=error.passing
+        ) from error
+
+
+def _sec_client(
+    settings: IngestSettings, transport: httpx.BaseTransport | None, request_gap: float
+) -> httpx.Client:
+    return httpx.Client(
+        headers={"User-Agent": settings.sec_user_agent},
+        transport=transport,
+        timeout=30,
+        event_hooks={"request": [_Spacer(request_gap)]},
+    )
 
 
 def _ingest_text(
@@ -190,7 +253,8 @@ def _ingest_text(
         known = db.stored_embeddings(conn, keys)
     except psycopg.Error as error:
         raise IngestionFailure(
-            f"the database could not read the stored embeddings ({first_line(error)})"
+            f"the database could not read the stored embeddings ({first_line(error)})",
+            passing=database_passes(error),
         ) from error
     # A text repeated in the 10-K is embedded once.
     new = {key: text for text, key in zip(texts, keys, strict=True) if key not in known}
@@ -198,7 +262,8 @@ def _ingest_text(
         vectors = embedder.embed([text.text for text in new.values()])
     except answering.MODEL_FAILURES as error:
         raise IngestionFailure(
-            f"embedding failed: {answering.describe_model_failure(error)}"
+            f"embedding failed: {answering.describe_model_failure(error)}",
+            passing=model_failure_passes(error),
         ) from error
     known.update(zip(new, vectors, strict=True))
     stored = [
@@ -209,7 +274,8 @@ def _ingest_text(
         db.save_passages(conn, company.cik, ten_k.accession_number, _filing(ten_k), stored)
     except psycopg.Error as error:
         raise IngestionFailure(
-            f"the database refused its Passages ({first_line(error)})"
+            f"the database refused its Passages ({first_line(error)})",
+            passing=database_passes(error),
         ) from error
     return (
         f"stored {len(stored)} Passages of Item 1A from the 10-K filed {ten_k.filed_on} "
@@ -230,7 +296,7 @@ class AnnualFacts:
     notes: list[str]
 
 
-class IngestionFailure(Exception):
+class IngestionFailure(Failure):
     """Why one Company could not be ingested; the message reads as a clause."""
 
 
@@ -463,10 +529,11 @@ def _get(sec: httpx.Client, url: str) -> httpx.Response:
     except httpx.HTTPStatusError as error:
         status = error.response
         raise SecUnavailable(
-            f"the SEC answered {status.status_code} {status.reason_phrase}"
+            f"the SEC answered {status.status_code} {status.reason_phrase}",
+            passing=status_passes(status.status_code),
         ) from error
     except httpx.TransportError as error:
-        raise SecUnavailable(f"could not reach the SEC ({error})") from error
+        raise SecUnavailable(f"could not reach the SEC ({error})", passing=True) from error
 
 
 def _get_json(sec: httpx.Client, url: str) -> Any:

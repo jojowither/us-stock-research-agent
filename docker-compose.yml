@@ -1,5 +1,43 @@
 # Local Postgres for development and tests. Data lives on the named volume, so it
 # survives `docker compose down`; only `docker compose down -v` deletes it.
+#
+# Airflow schedules Ingestion (ADR 0007) and starts only with its profile, so a plain
+# `docker compose up` stays light: `docker compose --profile airflow up -d`.
+
+x-airflow: &airflow
+  build:
+    context: .
+    dockerfile: airflow/Dockerfile
+  image: stock-agent-airflow
+  profiles: ["airflow"]
+  env_file:
+    - path: .env
+      required: false
+  environment: &airflow-env
+    # The project's Postgres by its service name: localhost inside a container is itself.
+    DATABASE_URL: postgresql://stock:stock@postgres:5432/stock
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@airflow-db/airflow
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: local-only-jwt-secret
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    # Local only: every visitor of the UI is an admin, with no login.
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    # Embedding Passages uses GOOGLE_API_KEY from .env, or a service account when started
+    # with STOCK_AGENT_MODEL=google-cloud:... and GOOGLE_APPLICATION_CREDENTIALS set to the
+    # key file on this machine, which is mounted read-only and never enters the image.
+    STOCK_AGENT_MODEL: ${STOCK_AGENT_MODEL:-google:gemini-3.8-flash}
+    GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-key
+  secrets:
+    - gcp-key
+  volumes:
+    - ./airflow/logs:/opt/airflow/logs
+  depends_on: &airflow-depends-on
+    airflow-db:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
 services:
   postgres:
     # Postgres 18 with the pgvector extension built in, pinned by digest.
@@ -9,7 +47,7 @@ services:
       POSTGRES_PASSWORD: stock
       POSTGRES_DB: stock
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       # Postgres 18+ images keep data under a versioned subdirectory of this path.
       - pgdata:/var/lib/postgresql
@@ -19,5 +57,62 @@ services:
       timeout: 3s
       retries: 15
 
+  # Airflow's own state (runs, task instances, pools), kept apart from the project's data.
+  airflow-db:
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    profiles: ["airflow"]
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  airflow-init:
+    <<: *airflow
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate &&
+        airflow pools set sec 1 "SEC: one Company at a time, under its 10 requests a second" &&
+        airflow pools set tiingo 4 "Tiingo: at most four Companies at a time"
+
+  airflow-apiserver:
+    <<: *airflow
+    command: api-server
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: dag-processor
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+secrets:
+  gcp-key:
+    file: ${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}
+
 volumes:
   pgdata:
+  airflow-db:

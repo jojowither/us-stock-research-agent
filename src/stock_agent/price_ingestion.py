@@ -14,6 +14,7 @@ from stock_agent import db
 from stock_agent.db import Company, DailyPrice
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
+from stock_agent.passing import Failure, database_passes, status_passes
 from stock_agent.settings import PriceIngestSettings, explain
 
 PRICES_URL = "https://api.tiingo.com/tiingo/daily/{ticker}/prices"
@@ -34,7 +35,7 @@ TIINGO_DAYS = TypeAdapter(list[TiingoDay])
 TICKER = TypeAdapter(Ticker)
 
 
-class PriceIngestionFailure(Exception):
+class PriceIngestionFailure(Failure):
     """One Company's prices could not be ingested; the message says why in one line."""
 
 
@@ -99,36 +100,54 @@ def main(
         failed = False
         for ticker in tickers:
             try:
-                company = _stored_company(conn, TICKER.validate_python(ticker))
-            except ValidationError:
-                print(f"stock-ingest-prices: {ticker}: not a ticker", file=sys.stderr)
-                failed = True
-                continue
+                print(_ingest_ticker(tiingo, conn, ticker))
             except PriceIngestionFailure as error:
-                print(
-                    f"stock-ingest-prices: {ticker}: {error}, so its previous prices were kept",
-                    file=sys.stderr,
-                )
-                failed = True
-                continue
-            if company is None:
-                print(
-                    f"stock-ingest-prices: {ticker}: not ingested yet; run "
-                    f"`uv run stock-ingest {ticker}` first",
-                    file=sys.stderr,
-                )
-                failed = True
-                continue
-            try:
-                print(f"{company.ticker}: {_ingest(tiingo, conn, company)}")
-            except PriceIngestionFailure as error:
-                print(
-                    f"stock-ingest-prices: {company.ticker}: {error}, so its previous prices "
-                    "were kept",
-                    file=sys.stderr,
-                )
+                print(f"stock-ingest-prices: {error}", file=sys.stderr)
                 failed = True
     return 1 if failed else 0
+
+
+def ingest_company(
+    ticker: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    settings: PriceIngestSettings | None = None,
+) -> str:
+    """Ingest one Company's prices, as an Airflow task does: set up, then ingest. Returns
+    what was stored; raises PriceIngestionFailure, whose message starts with the ticker."""
+    try:
+        settings = settings or PriceIngestSettings()
+    except ValidationError as error:
+        problems = "; ".join(explain(problem) for problem in error.errors())
+        raise PriceIngestionFailure(f"{ticker}: {problems}", setup=True) from None
+    try:
+        conn = db.connect(settings.database_url)
+    except db.DatabaseUnreachable as error:
+        # The database may be starting, as when Airflow and Postgres come up together.
+        raise PriceIngestionFailure(f"{ticker}: {error}", passing=True, setup=True) from error
+    headers = {"Authorization": f"Token {settings.tiingo_api_key.get_secret_value()}"}
+    with conn, httpx.Client(headers=headers, transport=transport, timeout=30) as tiingo:
+        return _ingest_ticker(tiingo, conn, ticker)
+
+
+def _ingest_ticker(tiingo: httpx.Client, conn: psycopg.Connection, ticker: str) -> str:
+    """Ingest one Company's prices. Returns the line to print; raises PriceIngestionFailure,
+    whose message starts with the ticker."""
+    try:
+        valid = TICKER.validate_python(ticker)
+    except ValidationError:
+        raise PriceIngestionFailure(f"{ticker}: not a ticker") from None
+    try:
+        company = _stored_company(conn, valid)
+        if company is not None:
+            return f"{company.ticker}: {_ingest(tiingo, conn, company)}"
+    except PriceIngestionFailure as error:
+        raise PriceIngestionFailure(
+            f"{valid}: {error}, so its previous prices were kept", passing=error.passing
+        ) from error
+    raise PriceIngestionFailure(
+        f"{ticker}: not ingested yet; run `uv run stock-ingest {ticker}` first"
+    )
 
 
 def _stored_company(conn: psycopg.Connection, ticker: str) -> Company | None:
@@ -139,7 +158,8 @@ def _stored_company(conn: psycopg.Connection, ticker: str) -> Company | None:
             return db.find_company(conn, ticker)
     except psycopg.Error as error:
         raise PriceIngestionFailure(
-            f"the database could not look it up ({first_line(error)})"
+            f"the database could not look it up ({first_line(error)})",
+            passing=database_passes(error),
         ) from error
 
 
@@ -154,7 +174,8 @@ def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) ->
         db.save_share_prices(conn, company.cik, prices)
     except psycopg.Error as error:
         raise PriceIngestionFailure(
-            f"the database refused its prices ({first_line(error)})"
+            f"the database refused its prices ({first_line(error)})",
+            passing=database_passes(error),
         ) from error
     return f"stored the prices of {len(prices)} Trading Days"
 
@@ -168,10 +189,11 @@ def _history(tiingo: httpx.Client, ticker: str) -> list[TiingoDay]:
     except httpx.HTTPStatusError as error:
         response = error.response
         raise PriceIngestionFailure(
-            f"Tiingo answered {response.status_code} {response.reason_phrase}"
+            f"Tiingo answered {response.status_code} {response.reason_phrase}",
+            passing=status_passes(response.status_code),
         ) from error
     except httpx.TransportError as error:
-        raise PriceIngestionFailure(f"could not reach Tiingo ({error})") from error
+        raise PriceIngestionFailure(f"could not reach Tiingo ({error})", passing=True) from error
     try:
         # Decimal, so a price is stored exactly as Tiingo wrote it.
         body = json.loads(response.content, parse_float=Decimal)

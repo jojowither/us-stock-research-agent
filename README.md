@@ -21,6 +21,7 @@ It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](
 - **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads from Postgres. It exposes four tools. `get_financial_fact(ticker, metric, fiscal_year?)` returns Financial Facts. `search_filings(ticker, query)` returns the five Passages of the Company's latest 10-K that best match the query, by hybrid search: meaning (pgvector embeddings) and words (Postgres full-text search), fused by rank. Only Item 1A Risk Factors is ingested so far, so text questions are about a Company's risks. An output validator rejects any citation of a Passage the search did not return. `get_share_price(ticker, date?)` returns a Trading Day's Share Price (the last Trading Day on or before the date, or the latest stored one), and `get_price_change(ticker, start, end)` the percentage change in Adjusted Close, which counts dividends as reinvested. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
 - **Tracing** ([Langfuse](https://langfuse.com/), optional): each run sends one trace with every model request (tokens, latency) and tool call. The agent's instructions live in `src/stock_agent/instructions.txt`; merging a change to `main` makes CI push them to Langfuse as the new production prompt, and each trace links to the version it used. See [ADR 0004](docs/adr/0004-git-owns-the-prompt-langfuse-serves-it.md).
 - **Ingestion** (`stock-ingest`) copies Revenue and Net Income for every Fiscal Year in a Company's 10-Ks from the SEC into Postgres, ahead of any question, and cuts the latest 10-K's Item 1A into Passages, each stored with its embedding. See [ADR 0002](docs/adr/0002-ingest-before-querying.md); each value is the one the first 10-K reported, per [ADR 0003](docs/adr/0003-cite-the-first-reporting-10k.md). Price Ingestion (`stock-ingest-prices`) copies each stored Company's daily Share Prices and Adjusted Closes from [Tiingo](https://www.tiingo.com/). Tiingo's free plan is for personal use only, so real prices never enter git and the evaluation uses synthetic ones; see [ADR 0006](docs/adr/0006-real-share-prices-never-enter-git.md).
+- **Scheduling** ([Airflow](https://airflow.apache.org/), optional, local only) runs both Ingestions on a schedule, one task per Company, in an image where the package has a virtual environment of its own. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
 
 Domain terms are defined in [GLOSSARY.md](GLOSSARY.md).
 
@@ -67,6 +68,25 @@ uv run stock-ingest-prices   # every Company stock-ingest stored
 ```
 
 Each Company prints how many Trading Days of prices it stored: one Tiingo request per Company fetches its full history, and a re-run replaces it, since a new split or dividend restates every earlier Adjusted Close. Pass tickers to ingest only some, e.g. `uv run stock-ingest-prices AAPL`; a ticker must be ingested by `stock-ingest` first. A Company Tiingo cannot serve keeps its previous prices and is reported on stderr. Tiingo publishes most US closing prices around 5:30 PM US Eastern and may correct them until 8 PM.
+
+## Schedule Ingestion with Airflow (optional)
+
+[Airflow](https://airflow.apache.org/) runs both Ingestions on a schedule, on your machine only. It starts only when asked, so a plain `docker compose up` still starts Postgres alone:
+
+```bash
+docker compose --profile airflow up -d --build   # Airflow UI at http://localhost:8080
+# Frees Airflow's memory; Postgres keeps running. `--profile airflow stop` stops Postgres too.
+docker compose stop airflow-apiserver airflow-scheduler airflow-dag-processor airflow-db
+```
+
+| DAG | When (US Eastern) | Companies |
+|---|---|---|
+| `ingest_share_prices` | weekdays at 8 PM, after the close | every stored Company, four at a time |
+| `ingest_sec_data` | Saturdays at 6 AM | the default Companies, one at a time |
+
+Each Company is a task of its own, so the UI shows which one failed and why. A failure that may pass (a 429 or 5xx answer, no connection, the database starting) is retried three times, waiting 5 to 10, 10 to 20, then 20 to 40 minutes; one that will not (a rejected token, an unknown ticker, a Company never ingested) fails at once. Schedules run only while Airflow is up: missed runs are not replayed, but starting Airflow runs the latest missed one of each DAG. Trigger a DAG by hand from the UI to refresh now. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
+
+Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KEY`, start it with `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS=<key file>` in the shell; the key is mounted read-only and never enters the image. Measured with `docker stats`, Airflow's containers take about 1.3 GB of memory idle and about 1.7 GB after running both DAGs, most of it the scheduler. Task logs stay in `airflow/logs/`, which git ignores: run output stays off git (ADR 0006).
 
 ## Run
 
