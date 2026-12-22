@@ -16,7 +16,23 @@ It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](
 
 ## How it works
 
+```mermaid
+flowchart LR
+    page["Web page<br/>(Streamlit)"] -->|HTTP| api["API<br/>(FastAPI)"]
+    cli["CLI"] --> agent
+    api --> agent["Agent<br/>(Pydantic AI)"]
+    agent <--> gemini["Gemini"]
+    agent <-->|MCP over stdio| mcp["MCP server<br/>(FastMCP)"]
+    mcp --> db[("Postgres<br/>+ pgvector")]
+    agent -.->|traces| langfuse["Langfuse"]
+    langfuse -.->|prompt| agent
+    airflow["Airflow"] -->|schedules| ingest["Ingestion"]
+    sources["SEC EDGAR, Tiingo"] --> ingest --> db
+    ci["GitHub Actions"] -->|evaluation gate| agent
+```
+
 - **CLI** (`stock-agent`) takes one question, prints the answer and its Sources, and exits.
+- **API** (`stock-api`, [FastAPI](https://fastapi.tiangolo.com/)) answers one question per request. It responds once the whole answer has passed the output validators, so it never shows text that is later rejected. The **web page** (`ui/`, [Streamlit](https://streamlit.io/)) calls it over HTTP.
 - **Agent** ([Pydantic AI](https://ai.pydantic.dev/) + Gemini) decides which Financial Facts and prices to look up and writes the answer. Output validators reject any Financial Fact, Share Price or Price Change the tools did not return.
 - **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads from Postgres. It exposes four tools. `get_financial_fact(ticker, metric, fiscal_year?)` returns Financial Facts. `search_filings(ticker, query)` returns the five Passages of the Company's latest 10-K that best match the query, by hybrid search: meaning (pgvector embeddings) and words (Postgres full-text search), fused by rank. Only Item 1A Risk Factors is ingested so far, so text questions are about a Company's risks. An output validator rejects any citation of a Passage the search did not return. `get_share_price(ticker, date?)` returns a Trading Day's Share Price (the last Trading Day on or before the date, or the latest stored one), and `get_price_change(ticker, start, end)` the percentage change in Adjusted Close, which counts dividends as reinvested. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
 - **Tracing** ([Langfuse](https://langfuse.com/), optional): each run sends one trace with every model request (tokens, latency) and tool call. The agent's instructions live in `src/stock_agent/instructions.txt`; merging a change to `main` makes CI push them to Langfuse as the new production prompt, and each trace links to the version it used. See [ADR 0004](docs/adr/0004-git-owns-the-prompt-langfuse-serves-it.md).
@@ -90,6 +106,17 @@ Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KE
 
 ## Run
 
+In the browser, with the API and the page in containers:
+
+```bash
+docker compose --profile app up -d --build   # page at http://localhost:8501, API docs at http://localhost:8000/docs
+docker compose stop api ui                   # Postgres keeps running
+```
+
+Both read the data you ingested and the model settings in `.env` (for a service account, start them as described for Airflow above). They have no login and every question spends model quota, so they are published on this machine only. `POST /ask` takes `{"question": "..."}` and returns the answer and its sources; an invalid question is a 422, a model failure a 502, and a database that is stopped or holds no Companies a 503, which `GET /health` reports without calling the model. Merging to `main` pushes the API image to `ghcr.io/jojowither/us-stock-research-agent-api`.
+
+From the terminal:
+
 ```bash
 uv run stock-agent "NVDA 去年營收多少？"
 ```
@@ -120,6 +147,6 @@ uv run ruff format --check .
 uv run pyright
 ```
 
-Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history. On `main` it also runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
+Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history, and checks that the API, page and Airflow images build. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
 
 A pull request that changes the instructions, the agent, the data server, the facts model, prompt handling, the evaluation, `evals/` or `uv.lock` also runs `stock-eval` against the real model (the `eval` job in `.github/workflows/ci.yml`), once the `check` job has passed; it can be started by hand from the Actions tab (the CI workflow), and never runs on a push to `main`. That job runs in the GitHub Environment `eval`, which holds its secrets: `GOOGLE_SERVICE_ACCOUNT_KEY` (the service account's JSON key), and `EVAL_LANGFUSE_PUBLIC_KEY` and `EVAL_LANGFUSE_SECRET_KEY` (a Langfuse key with the Developer permission preset).
