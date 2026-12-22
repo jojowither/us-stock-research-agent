@@ -12,16 +12,42 @@ Sources:
 - MSFT revenue FY2026 (period ended 2026-06-30): 331,839,000,000 USD — 10-K filed 2026-07-29
 ```
 
+The same agent behind a local web page:
+
+![The web page answering a question about Apple's revenue, with the 10-K behind the number](docs/images/web-page.png)
+
 It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](docs/ROADMAP.md). It gives no investment advice.
 
 ## How it works
 
+```mermaid
+flowchart LR
+    page["Web page<br/>(Streamlit)"] -->|HTTP| api["API<br/>(FastAPI)"]
+    cli["CLI"] --> agent
+    api --> agent["Agent<br/>(Pydantic AI)"]
+    agent <--> gemini["Gemini"]
+    agent <-->|MCP over stdio| mcp["MCP server<br/>(FastMCP)"]
+    mcp --> db[("Postgres<br/>+ pgvector")]
+    mcp -->|embeds queries| gemini
+    agent -.->|traces| langfuse["Langfuse"]
+    langfuse -.->|prompt| agent
+    airflow["Airflow"] -->|schedules| ingest["Ingestion"]
+    sources["SEC EDGAR, Tiingo"] --> ingest --> db
+    ingest -->|embeds Passages| gemini
+    ci["GitHub Actions"] -->|evaluation gate| agent
+```
+
 - **CLI** (`stock-agent`) takes one question, prints the answer and its Sources, and exits.
+- **API** (`stock-api`, [FastAPI](https://fastapi.tiangolo.com/)) answers one question per request. It responds once the whole answer has passed the output validators, so it never shows text that is later rejected. The **web page** (`ui/`, [Streamlit](https://streamlit.io/)) calls it over HTTP.
 - **Agent** ([Pydantic AI](https://ai.pydantic.dev/) + Gemini) decides which Financial Facts and prices to look up and writes the answer. Output validators reject any Financial Fact, Share Price or Price Change the tools did not return.
 - **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads from Postgres. It exposes four tools. `get_financial_fact(ticker, metric, fiscal_year?)` returns Financial Facts. `search_filings(ticker, query)` returns the five Passages of the Company's latest 10-K that best match the query, by hybrid search: meaning (pgvector embeddings) and words (Postgres full-text search), fused by rank. Only Item 1A Risk Factors is ingested so far, so text questions are about a Company's risks. An output validator rejects any citation of a Passage the search did not return. `get_share_price(ticker, date?)` returns a Trading Day's Share Price (the last Trading Day on or before the date, or the latest stored one), and `get_price_change(ticker, start, end)` the percentage change in Adjusted Close, which counts dividends as reinvested. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
 - **Tracing** ([Langfuse](https://langfuse.com/), optional): each run sends one trace with every model request (tokens, latency) and tool call. The agent's instructions live in `src/stock_agent/instructions.txt`; merging a change to `main` makes CI push them to Langfuse as the new production prompt, and each trace links to the version it used. See [ADR 0004](docs/adr/0004-git-owns-the-prompt-langfuse-serves-it.md).
 - **Ingestion** (`stock-ingest`) copies Revenue and Net Income for every Fiscal Year in a Company's 10-Ks from the SEC into Postgres, ahead of any question, and cuts the latest 10-K's Item 1A into Passages, each stored with its embedding. See [ADR 0002](docs/adr/0002-ingest-before-querying.md); each value is the one the first 10-K reported, per [ADR 0003](docs/adr/0003-cite-the-first-reporting-10k.md). Price Ingestion (`stock-ingest-prices`) copies each stored Company's daily Share Prices and Adjusted Closes from [Tiingo](https://www.tiingo.com/). Tiingo's free plan is for personal use only, so real prices never enter git and the evaluation uses synthetic ones; see [ADR 0006](docs/adr/0006-real-share-prices-never-enter-git.md).
 - **Scheduling** ([Airflow](https://airflow.apache.org/), optional, local only) runs both Ingestions on a schedule, one task per Company, in an image where the package has a virtual environment of its own. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
+
+A trace of one question about NVIDIA's supply chain risks: two searches of its 10-K, each asked for by the model, then the answer, with the time and cost of every step:
+
+![The Langfuse trace of one answer: three Gemini calls and two search_filings calls](docs/images/langfuse-trace.png)
 
 Domain terms are defined in [GLOSSARY.md](GLOSSARY.md).
 
@@ -84,11 +110,25 @@ docker compose stop airflow-apiserver airflow-scheduler airflow-dag-processor ai
 | `ingest_share_prices` | weekdays at 8 PM, after the close | every stored Company, four at a time |
 | `ingest_sec_data` | Saturdays at 6 AM | the default Companies, one at a time |
 
+![A scheduled run of ingest_share_prices in the Airflow UI: one successful task per Company](docs/images/airflow-run.png)
+
 Each Company is a task of its own, so the UI shows which one failed and why. A failure that may pass (a 429 or 5xx answer, no connection, the database starting) is retried three times, waiting 5 to 10, 10 to 20, then 20 to 40 minutes; one that will not (a rejected token, an unknown ticker, a Company never ingested) fails at once. Schedules run only while Airflow is up: missed runs are not replayed, but starting Airflow runs the latest missed one of each DAG. Trigger a DAG by hand from the UI to refresh now. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
 
 Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KEY`, start it with `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS=<key file>` in the shell; the key is mounted read-only and never enters the image. Measured with `docker stats`, Airflow's containers take about 1.3 GB of memory idle and about 1.7 GB after running both DAGs, most of it the scheduler. Task logs stay in `airflow/logs/`, which git ignores: run output stays off git (ADR 0006).
 
 ## Run
+
+In the browser, with the API and the page in containers:
+
+```bash
+# Page at http://localhost:8501, API docs at http://localhost:8000/docs
+GIT_COMMIT=$(git rev-parse HEAD) docker compose --profile app up -d --build
+docker compose stop api ui   # Postgres keeps running
+```
+
+The API reads the data you ingested and the settings in `.env` (for a service account, start it as described for Airflow above); each trace names the commit in `GIT_COMMIT`. Neither service has a login and every question spends model quota, so both are published on this machine only. `POST /ask` takes `{"question": "..."}`, up to 1,000 characters, and returns the answer and its sources; an invalid question is a 422, a model failure a 502, and a database that is stopped or holds no Companies a 503, which `GET /health` reports without calling the model. Merging to `main` pushes the API image to `ghcr.io/jojowither/us-stock-research-agent-api`.
+
+From the terminal:
 
 ```bash
 uv run stock-agent "NVDA 去年營收多少？"
@@ -120,6 +160,6 @@ uv run ruff format --check .
 uv run pyright
 ```
 
-Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history. On `main` it also runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
+Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history, and builds the API, page and Airflow images, starts the first two and checks the DAGs. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
 
 A pull request that changes the instructions, the agent, the data server, the facts model, prompt handling, the evaluation, `evals/` or `uv.lock` also runs `stock-eval` against the real model (the `eval` job in `.github/workflows/ci.yml`), once the `check` job has passed; it can be started by hand from the Actions tab (the CI workflow), and never runs on a push to `main`. That job runs in the GitHub Environment `eval`, which holds its secrets: `GOOGLE_SERVICE_ACCOUNT_KEY` (the service account's JSON key), and `EVAL_LANGFUSE_PUBLIC_KEY` and `EVAL_LANGFUSE_SECRET_KEY` (a Langfuse key with the Developer permission preset).

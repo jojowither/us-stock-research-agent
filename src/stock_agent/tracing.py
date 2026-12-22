@@ -17,7 +17,7 @@ from stock_agent.settings import LangfuseSettings
 
 TRACE_NAME = "stock-agent"
 # Seconds to wait for Langfuse when sending a trace or fetching the prompt, so an outage
-# barely delays the CLI. A fresh process has no prompt cache, so every run fetches.
+# barely delays an answer. A fresh process has no prompt cache, so every CLI run fetches.
 LANGFUSE_TIMEOUT = 2
 PROMPT_FETCH_RETRIES = 0
 

@@ -2,7 +2,7 @@
 
 美股研究 Agent：用 SEC 財報、股價和新聞回答美股研究問題的 LLM agent。
 
-- 部署：GHCR + Render
+- 展示：本機 Compose；API image 推上 GHCR；雲端部署延後
 - 主力 LLM：Gemini（AI Studio 免費層）；Claude 為選配比較組
 
 ### 資源原則
@@ -21,13 +21,15 @@
 | Langfuse | 觀測與 prompt 管理（Langfuse Cloud 免費方案，不自架） | OTel tracing、prompt 版本、datasets、experiments |
 | LLM Evaluation | 品質把關 | golden dataset、分層 eval、judge 校準、CI gate |
 | Docker | 本機與部署環境 | multi-stage、compose 多服務與 profile |
-| GitHub Actions | CI/CD | PR 檢查、service container、eval gate、部署 |
+| GitHub Actions | CI/CD | PR 檢查、service container、eval gate、image 發佈 |
 | Gemini | 主力 LLM 與 embedding | AI Studio 免費層 |
 | Postgres + pgvector | 唯一資料庫 | hybrid search（向量 + 全文） |
 | Airflow | 本機 ingestion（只在本機） | 排程與重跑、dynamic task mapping |
 | FastAPI、Pytest、uv、ruff | API 與工程基礎 | |
 | SEC EDGAR、Tiingo、Finnhub | 資料來源 | 財報、股價、新聞 |
-| GHCR、Render、Neon、Streamlit Cloud | 部署（免費） | |
+| Streamlit | 本機網頁 | 用 HTTP 呼叫 API |
+| GHCR | API image | 只從 `main` 推 |
+| Render、Neon、Streamlit Cloud | 雲端部署（免費，延後） | |
 
 ---
 
@@ -43,10 +45,10 @@
 | 4 | 第一批 eval 題目，在 CI 中把關 | LLM Evaluation、GitHub Actions | ✅ |
 | 5 | 10-K 文字的 RAG（hybrid search） | pgvector、Gemini embedding | ✅ |
 | 6 | 股價資料：Tiingo → Postgres → MCP tools → 回答；合成股價進 eval | Tiingo | ✅ |
-| 7 | 排程 ingestion：SEC 與股價的 ingestion 搬進 Airflow（只在本機，compose profile） | Airflow、Docker | ⬜ |
-| 8a | API 與 image：FastAPI 包住 agent，app image 在 CI build 並推上 GHCR；本機 `docker run` 可 demo | FastAPI、Docker、GHCR | ⬜ |
-| 8b | 部署與展示：Render + Neon + Streamlit；決定雲端資料怎麼進 Neon、股價來源（見 ADR 0006） | Render、Neon、Streamlit | ⬜ |
+| 7 | 排程 ingestion：SEC 與股價的 ingestion 搬進 Airflow（只在本機，compose profile） | Airflow、Docker | ✅ |
+| 8 | API 與網頁：FastAPI 包住 agent，Streamlit 頁面用 HTTP 呼叫它；image 在 CI build，API image 推上 GHCR；README 架構圖與截圖 | FastAPI、Streamlit、Docker、GHCR | ✅ |
 
 ## 之後再排
 
-- **多輪對話**：目前一次 `stock-agent` 呼叫只回答一個問題。之後改成可以追問的 chatbot，配一個簡單的前端對話介面。每一輪是一條 trace，同一段對話用 `session_id`（加進 `propagate_attributes`）串起來，在 Langfuse 的 Sessions 頁面看整段對話。（切片 3 決定先做單輪）
+- **雲端部署**：Render + Neon + Streamlit Cloud。2026-12-22 決定延後，先在本機展示。開始前要決定資料怎麼進 Neon，以及能公開展示的股價來源（見 ADR 0006）。
+- **多輪對話**：目前一次 `stock-agent` 呼叫只回答一個問題。之後改成可以追問的 chatbot，把現有的 Streamlit 頁面改成對話介面。每一輪是一條 trace，同一段對話用 `session_id`（加進 `propagate_attributes`）串起來，在 Langfuse 的 Sessions 頁面看整段對話。（切片 3 決定先做單輪）

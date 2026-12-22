@@ -4,6 +4,7 @@
 !uv.lock
 !README.md
 !src/
+!ui/
 !airflow/dags/
 !airflow/check_dags.py
 **/__pycache__

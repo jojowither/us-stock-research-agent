@@ -1,9 +1,11 @@
-"""Answering one question with the real agent: the path `stock-agent` and `stock-eval` share."""
+"""Answering one question with the real agent: the path `stock-agent`, `stock-api` and
+`stock-eval` share."""
 
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import psycopg
 from google.auth.exceptions import GoogleAuthError
 from google.oauth2 import service_account
 from pydantic_ai.agent import AgentRunResult
@@ -14,6 +16,7 @@ from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 
+from stock_agent import db
 from stock_agent.agent import Answer, agent, data_server
 from stock_agent.error_text import first_line
 from stock_agent.prompt import Instructions
@@ -57,6 +60,34 @@ async def answer(
     return result
 
 
+def database_problem(database_url: str) -> str | None:
+    """Why the agent cannot answer from the database, checked before any model request,
+    so a stopped or empty database is not answered as "no data"."""
+    try:
+        with db.connect(database_url) as conn:
+            if not db.any_company_stored(conn):
+                return "no Companies are stored yet; ingest them with `uv run stock-ingest`"
+    except db.DatabaseUnreachable as error:
+        return str(error)
+    except psycopg.Error as error:
+        return f"the database is reachable but could not be read ({first_line(error)})"
+    return None
+
+
+def describe_sources(answer: Answer) -> list[str]:
+    """One line for each Financial Fact, Citation and price the answer relied on."""
+    return [
+        *(
+            f"{fact.ticker} {fact.metric} FY{fact.fiscal_year} (period ended {fact.period_end}): "
+            f"{fact.value:,} {fact.unit} — {fact.filing.form} filed {fact.filing.filed_on}"
+            for fact in answer.facts
+        ),
+        *(citation.describe() for citation in answer.citations),
+        *(price.describe() for price in answer.share_prices),
+        *(change.describe() for change in answer.price_changes),
+    ]
+
+
 def build_model(settings: ModelSettings) -> GoogleModel:
     """The Gemini model the settings name. Raises ValueError for an unreadable key file."""
     return GoogleModel(settings.gemini_model_name, provider=google_provider(settings))
@@ -91,6 +122,10 @@ def describe_model_failure(error: ModelFailure) -> str:
 def _load_service_account(path: Path) -> service_account.Credentials:
     try:
         return service_account.Credentials.from_service_account_file(path)
+    except OSError as error:
+        raise ValueError(
+            f"GOOGLE_APPLICATION_CREDENTIALS: {path} cannot be read ({error.strerror})"
+        ) from error
     except ValueError as error:
         raise ValueError(
             f"GOOGLE_APPLICATION_CREDENTIALS: {path} is not a valid service account key "

@@ -16,7 +16,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/stock-agent/.venv \
 COPY --chown=airflow:0 pyproject.toml uv.lock README.md /opt/stock-agent/
 COPY --chown=airflow:0 src /opt/stock-agent/src
 RUN cd /opt/stock-agent \
-    && uv sync --frozen --no-dev --no-editable --no-cache --python "$(command -v python)" \
+    && uv sync --frozen --no-default-groups --no-editable --no-cache --python "$(command -v python)" \
     && /opt/stock-agent/.venv/bin/stock-ingest-task --help > /dev/null
 
 COPY --chown=airflow:0 airflow/dags /opt/airflow/dags
