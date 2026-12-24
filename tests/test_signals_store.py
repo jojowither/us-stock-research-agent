@@ -62,6 +62,7 @@ def test_the_latest_report_is_the_newest(earnings_database):
             models=[],
             results=[],
             improvements=[],
+            notes=[],
         )
 
     with psycopg.connect(earnings_database) as conn:
