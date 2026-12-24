@@ -610,24 +610,35 @@ def _release(sec: httpx.Client, cik: int, filing: ListedFiling) -> _Release:
 # A heading: capitalised wherever it stands in its line, or in small letters at the start.
 _START = r"^(?i:(?:(?:condensed|consolidated|unaudited|interim) )*)"
 _INCOME = r"(?i:tatements? of (?:\w+ ){0,3}(?:operations|income|earnings|loss))\b"
-_BALANCE_SHEET = re.compile(rf"(?:\bB|{_START}b)(?i:alance sheets?)\b")
+_POSITION = r"(?i:tatements? of (?:\w+ ){0,3}(?:position|condition))\b"
+_BALANCE_SHEET = re.compile(rf"(?:\bB|{_START}b)(?i:alance sheets?)\b|(?:\bS|{_START}s){_POSITION}")
 _INCOME_STATEMENT = re.compile(
     rf"(?:\bS|{_START}s){_INCOME}|(?:\bI|{_START}i)(?i:ncome statements?)\b"
 )
 # "Chipco Inc. and Subsidiaries Condensed Consolidated ... (in millions, except ...)".
 HEADING_MAX_WORDS = 30
+FULL_RELEASE_LENGTH = 10_000
+FULL_RELEASE_RESULTS = 4
+_RESULT = re.compile(
+    r"\bnet (?:income|loss|earnings|\(loss\))|\b(?:loss|earnings|income) per (?:\w+ )?share",
+    re.IGNORECASE,
+)
 
 
 def has_statements(text: str) -> bool:
-    """Whether the text holds the financial statements, not only words about them."""
+    """Whether the text is a full Earnings Release: it holds the financial statements, or is as
+    long and as full of results as one. Words about statements to come are not enough."""
     headings = [
         line
         for line in text.splitlines()
         if not line.endswith((".", ",", ";", "!", "?")) and len(line.split()) <= HEADING_MAX_WORDS
     ]
-    return any(map(_BALANCE_SHEET.search, headings)) and any(
-        map(_INCOME_STATEMENT.search, headings)
-    )
+    if any(map(_BALANCE_SHEET.search, headings)) and any(map(_INCOME_STATEMENT.search, headings)):
+        return True
+    # A shareholder letter or an unusual heading: thirteen of the ninety Companies had no line
+    # like the ones above. All but one of 434 real releases were 13,000 characters or longer
+    # and named their profit or loss at least four times; preliminary results are short.
+    return len(text) >= FULL_RELEASE_LENGTH and len(_RESULT.findall(text)) >= FULL_RELEASE_RESULTS
 
 
 # On one line only: a header's second row, "2026 2025", does not belong to one date.
