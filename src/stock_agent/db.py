@@ -364,10 +364,13 @@ class StoredHistory:
 
 
 def newest_trading_days(conn: psycopg.Connection) -> list[StoredHistory]:
-    """How far every stored Company's prices reach: those without any first, then the oldest
-    first. Of those up to the same day, the ones stored before the open and volume were kept
-    come first, and those the source had the newest day's open or volume missing for last: they
-    are asked for on every run, and must not take the others' turn."""
+    """How far every stored Company's prices reach, in the order to ask for newer ones.
+
+    Those without any open or volume come first, as they have no prices or were stored before
+    these were kept; before the oldest prices, since a delisted Company's stay the oldest for
+    good. Then the oldest prices first. Of those up to the same day, the ones whose newest day
+    lacks the open or volume come last: they are asked for on every run, and must not take the
+    others' turn."""
     rows = conn.execute(
         """
         SELECT ticker, newest.trading_day,
@@ -377,12 +380,12 @@ def newest_trading_days(conn: psycopg.Connection) -> list[StoredHistory]:
             WHERE share_prices.cik = companies.cik
             ORDER BY trading_day DESC LIMIT 1
         ) AS newest ON true
-        ORDER BY newest.trading_day NULLS FIRST,
-                 EXISTS (
+        ORDER BY EXISTS (
                      SELECT FROM share_prices
                      WHERE share_prices.cik = companies.cik
                        AND (adjusted_open IS NOT NULL OR volume IS NOT NULL)
                  ),
+                 newest.trading_day NULLS FIRST,
                  complete DESC,
                  ticker
         """

@@ -290,6 +290,24 @@ def test_98_companies_stored_before_get_open_and_volume_in_two_runs(
     assert _fetched(tiingo) == tickers[:3]
 
 
+def test_delisted_companies_do_not_keep_the_others_from_their_open_and_volume(
+    four_companies, empty_database, tiingo
+):
+    # Three delisted Companies have the oldest prices, and nothing newer will ever come.
+    four_companies("2026-07-01")
+    four_companies("2026-07-02", "WMT")
+    assert price_ingestion.main([], transport=tiingo) == 0
+    _as_stored_before(empty_database)
+    _fetched(tiingo)
+
+    asked = []
+    for _ in range(2):
+        price_ingestion.main([], transport=_limited_to(tiingo, 3))
+        asked.append(_fetched(tiingo))
+
+    assert asked == [["AAPL", "BRK-B", "JPM"], ["WMT", "AAPL", "BRK-B"]]
+
+
 @pytest.mark.parametrize("missing", ["adjOpen", "volume"])
 def test_a_company_whose_newest_day_lacks_a_figure_is_asked_for_after_the_others(
     four_companies, ingest_prices, tiingo, tiingo_prices, missing
@@ -305,14 +323,16 @@ def test_a_company_whose_newest_day_lacks_a_figure_is_asked_for_after_the_others
     assert _fetched(tiingo) == ["BRK-B", "JPM", "WMT", "AAPL"]
 
 
-def test_a_company_tiingo_never_has_the_figure_for_leaves_the_others_their_turn(
-    four_companies, empty_database, tiingo, tiingo_prices
+@pytest.mark.parametrize("missing", ["adjOpen", "volume"])
+def test_a_company_tiingo_never_has_a_figure_for_leaves_the_others_their_turn(
+    four_companies, empty_database, tiingo, tiingo_prices, missing
 ):
     four_companies("2026-07-01")
     four_companies("2026-07-02")
     assert price_ingestion.main([], transport=tiingo) == 0
     _as_stored_before(empty_database)
-    tiingo_prices["AAPL"][-1]["volume"] = None
+    for day in tiingo_prices["AAPL"]:
+        day[missing] = None
     _fetched(tiingo)
 
     asked = []
