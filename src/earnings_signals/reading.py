@@ -27,6 +27,7 @@ from pydantic_ai.exceptions import (
     ModelConnectionError,
     ModelHTTPError,
     ModelRequestTimeout,
+    UnexpectedModelBehavior,
 )
 from pydantic_ai.models import Model
 from pydantic_ai.models.google import GoogleModel
@@ -51,12 +52,13 @@ EASTERN = ZoneInfo("America/New_York")
 # Earlier calls only serve as the previous call.
 ANNOUNCED_FROM = date(2026, 4, 1)
 DEFAULT_CONCURRENCY = 3
-# Each retry sends every text again, so a call costs at most three times one request.
+# Each correction sends every text again: three requests for a call at most, or twelve when
+# the provider also fails as often as REQUEST_RETRIES allows, since each retry starts over.
 OUTPUT_RETRIES = 2
 # A rate limit is counted per minute, so the waits together last longer than one.
 REQUEST_RETRIES = 3
 FIRST_WAIT_SECONDS = 10
-# Failures of single calls in a row that point to a problem of every call.
+# Requests the provider refuses in a row that point to a problem of every call.
 MAX_FAILURES_IN_A_ROW = 3
 # The readings of --output quote transcripts, and git ignores this folder.
 LOCAL_FOLDER = Path("local")
@@ -238,7 +240,7 @@ class Run:
         except answering.MODEL_FAILURES as error:
             problem = f"{texts.name}: {first_line(answering.describe_model_failure(error))}"
             if _concerns_one_call(error):
-                self._fail(problem)
+                self._fail(problem, answered=isinstance(error, UnexpectedModelBehavior))
             else:
                 self._stop(problem)
             return
@@ -293,15 +295,16 @@ class Run:
         finally:
             self.usage.incr(usage)
 
-    def _fail(self, problem: str) -> None:
-        """Give up on one call, and on the run when the calls before it failed as well."""
+    def _fail(self, problem: str, *, answered: bool) -> None:
+        """Give up on one call, and on the run when the provider refused the ones before it as
+        well. A call the model answered, only not well enough, shows that the provider works."""
         self.failed += 1
-        self.failed_in_a_row += 1
+        self.failed_in_a_row = 0 if answered else self.failed_in_a_row + 1
         if self.stopped:
             return
         _complain(problem)
         if self.failed_in_a_row == MAX_FAILURES_IN_A_ROW:
-            self._halt(f"{MAX_FAILURES_IN_A_ROW} calls in a row failed.")
+            self._halt(f"{MAX_FAILURES_IN_A_ROW} calls in a row were refused.")
 
     def _stop(self, problem: str) -> None:
         self.failed += 1
@@ -620,12 +623,20 @@ def _estimate(calls: Sequence[CallTexts], model_name: str) -> str:
 
 def _summary(run: Run, chosen: int) -> str:
     usage = run.usage
+    # No list of failures is kept: running the command again is the retry.
+    again = (
+        f"\n{_count(run.failed, 'call')} failed; the next run tries "
+        f"{'it' if run.failed == 1 else 'them'} again, and pays for "
+        f"{'it' if run.failed == 1 else 'them'} again."
+        if run.failed and run.output is None
+        else ""
+    )
     return (
         f"Read {run.read} of {_count(chosen, 'call')}, {run.failed} failed, "
         f"{chosen - run.read - run.failed} not started.\n"
         f"{_count(usage.requests, 'request')}, {usage.input_tokens:,} input tokens and "
         f"{usage.output_tokens:,} output tokens: "
-        f"{_cost(run.model_name, usage.input_tokens, usage.output_tokens)}."
+        f"{_cost(run.model_name, usage.input_tokens, usage.output_tokens)}.{again}"
     )
 
 

@@ -69,8 +69,8 @@ def test_a_quote_may_differ_in_spaces_and_in_the_form_of_its_marks(quote):
         ('we\'re seeing "pushouts" - two large customers', "is not in call"),
         ("We're seeing pushouts - two large customers", "is not in call"),
         ("two big customers moved 10,000 units", "is not in call"),
-        ("two large customers moved", "is too short"),
-        ("We don't expect that to", "is too short"),
+        ("large customers moved", "is too short"),
+        ("We don't expect it", "is too short"),
         (" ", "is too short"),
         ("large customers moved 10,000 unit", "middle of a word or number"),
         ("wo large customers moved 10,000 units", "middle of a word or number"),
@@ -79,7 +79,7 @@ def test_a_quote_may_differ_in_spaces_and_in_the_form_of_its_marks(quote):
         ('Pat (CEO): We\'re seeing "pushouts"', "a speaker's name or into another"),
         ("moved 10,000 units... Sam (CFO): We don't expect", "a speaker's name or into another"),
         ("It sounds like customers are cancelling orders.", "was said by Kim (Equity Analyst)"),
-        ("Good afternoon and welcome to the call today.", "was said by Operator ()"),
+        ("Good afternoon and welcome to the call today.", "was said by Operator (no title)"),
         ("That was the last question we have today.", "was said by Lee (Operator)"),
     ],
 )
@@ -87,6 +87,52 @@ def test_a_refused_quote_is_named_with_the_reason(quote, reason):
     [problem] = problems(("call", quote))
     assert problem.startswith(f"customer_delay: the quote {quote!r} ")
     assert reason in problem
+
+
+def test_a_short_whole_statement_is_enough():
+    said = "We are withdrawing guidance."
+    assert problems(("call", said), texts=with_turns(turn("Pat", "CEO", said))) == []
+
+
+def with_turns(*turns: Turn) -> CallTexts:
+    return CallTexts(1, CALL.model_copy(update={"turns": list(turns)}), PREVIOUS, RELEASE)
+
+
+STATEMENT = "Customers are moving their orders out."
+
+
+@pytest.mark.parametrize(
+    "title", ["Conference Operator", "SENIOR ANALYST", "Research analyst, Big Bank", "", "  "]
+)
+def test_only_a_management_title_makes_a_statement_managements(title):
+    texts = with_turns(turn("Kim", title, STATEMENT), turn("Pat", "CEO", "Thank you."))
+    [problem] = problems(("call", STATEMENT), texts=texts)
+    assert "was said by Kim (" in problem
+    assert "who is not known to be management" in problem
+
+
+def test_a_speaker_titled_elsewhere_in_the_call_needs_no_title_again():
+    texts = with_turns(turn("Pat", "CEO", "Welcome."), turn("PAT ", "", STATEMENT))
+    assert problems(("call", STATEMENT), texts=texts) == []
+
+
+@pytest.mark.parametrize(
+    ("said", "quote"),
+    [
+        ("Cus\u00adtomers are\u200b moving their orders out.", STATEMENT),
+        (STATEMENT, "Customers are mov\u00ading their\ufeff orders out."),
+        (f"That was in 2026.{STATEMENT}", STATEMENT),
+    ],
+    ids=["unseen-in-text", "unseen-in-quote", "lost-space-after-a-number"],
+)
+def test_unseen_characters_and_a_lost_space_do_not_matter(said, quote):
+    assert problems(("call", quote), texts=with_turns(turn("Pat", "CEO", said))) == []
+
+
+def test_a_quote_never_starts_inside_a_number():
+    texts = with_turns(turn("Pat", "CEO", "We will spend 1.5 million dollars more on it."))
+    [problem] = problems(("call", "5 million dollars more on it."), texts=texts)
+    assert "middle of a word or number" in problem
 
 
 def test_words_management_repeats_after_an_analyst_are_managements():

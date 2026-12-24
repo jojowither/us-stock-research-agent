@@ -597,9 +597,24 @@ def test_three_failed_calls_in_a_row_stop_the_run(three_calls, capfd):
     captured = capfd.readouterr()
     assert len(gemini.requests) == 3
     assert captured.err.splitlines()[3:] == [
-        "signals-read: 3 calls in a row failed. The run stopped; the readings made so far are kept."
+        "signals-read: 3 calls in a row were refused. The run stopped; "
+        "the readings made so far are kept."
     ]
     assert "3 failed, 1 not started." in captured.out
+
+
+def test_calls_with_refused_answers_never_keep_a_run_from_the_older_ones(three_calls, capfd):
+    add_an_older_call(three_calls)
+    invented = found(signal("Something nobody said on this call."))
+
+    assert read(FakeGemini(*[invented] * 9, found()), "--concurrency", "1") == 1
+
+    captured = capfd.readouterr()
+    assert set(readings(three_calls)) == {"2026Q4"}
+    assert len(captured.err.splitlines()) == 3
+    assert captured.out.splitlines()[-1] == (
+        "3 calls failed; the next run tries them again, and pays for them again."
+    )
 
 
 def test_a_reading_between_failures_keeps_the_run_going(three_calls, capfd):

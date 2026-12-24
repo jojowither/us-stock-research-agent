@@ -9,8 +9,8 @@ from earnings_signals.calls import FiscalQuarter, Transcript, Turn
 from earnings_signals.signals import CallSignal, Evidence, Source
 
 # Shorter quotes ("we expect") are found in almost any call and show nothing.
-MIN_QUOTE_WORDS = 5
-MIN_QUOTE_CHARACTERS = 25
+MIN_QUOTE_WORDS = 4
+MIN_QUOTE_CHARACTERS = 20
 
 # Characters a model often swaps for their plain form when it copies a sentence.
 PLAIN_CHARACTERS = str.maketrans(
@@ -19,12 +19,16 @@ PLAIN_CHARACTERS = str.maketrans(
         **dict.fromkeys("\u201c\u201d\u201e\u201f", '"'),
         **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
         "\u2026": "...",
+        # Soft hyphens and zero-width characters, which nobody sees.
+        **dict.fromkeys("\u00ad\u200b\u200c\u200d\u2060\ufeff", ""),
     }
 )
 QUOTATION_MARKS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019"}
 WORD = re.compile(r"\w+(?:['.,]\w+)*")
-# Not in the middle of a word ("don't") or of a number ("1.5", "10,000").
-BEFORE_QUOTE = r"(?<!\w)(?<!\w')(?<!\d[.,])"
+# Not in the middle of a word ("don't") or of a number ("1.5", "10,000"). A word may follow a
+# number's full stop ("in 2026.We"), where a transcript lost the space between sentences.
+BEFORE_QUOTE = r"(?<!\w)(?<!\w')"
+BEFORE_DIGIT = r"(?<!\d[.,])"
 AFTER_QUOTE = r"(?!\w)(?!'\w)(?![.,]\d)"
 
 
@@ -154,15 +158,20 @@ def _quote_problem(evidence: Evidence, texts: CallTexts) -> str | None:
         )
     # A quote that starts or ends with a mark cuts no word there.
     before = BEFORE_QUOTE if quote[0].isalnum() else ""
+    before += BEFORE_DIGIT if quote[0].isdigit() else ""
     after = AFTER_QUOTE if quote[-1].isalnum() else ""
     whole = re.compile(before + re.escape(quote) + after)
     turns = [(turn, _plain(turn.text)) for turn in texts.turns(source)]
     speakers = [turn for turn, text in turns if whole.search(text)]
-    if any(_is_management(turn) for turn in speakers):
+    if source is Source.RELEASE and speakers:
+        return None
+    management = {_key(turn.speaker) for turn, _ in turns if _has_management_title(turn)}
+    if any(_is_management(turn, management) for turn in speakers):
         return None
     if speakers:
         return (
-            f"was said by {speakers[0].speaker} ({speakers[0].title}), an analyst or the operator. "
+            f"was said by {speakers[0].speaker} ({speakers[0].title or 'no title'}), who is not "
+            "known to be management. "
             "Quote management's own words."
         )
     if any(quote in text for _, text in turns):
@@ -175,9 +184,25 @@ def _quote_problem(evidence: Evidence, texts: CallTexts) -> str | None:
     return f"is not in {source}. Copy the words exactly as they are there."
 
 
-def _is_management(turn: Turn) -> bool:
-    speaker, title = turn.speaker.strip().casefold(), turn.title.strip().casefold()
-    return "operator" not in (speaker, title) and "analyst" not in title
+def _is_management(turn: Turn, management: set[str]) -> bool:
+    """Whether management speaks; `management` names who has such a title somewhere in the call,
+    for the turns where the transcript leaves it out."""
+    if _key(turn.speaker) == "operator":
+        return False
+    return _has_management_title(turn) or (
+        not turn.title.strip() and _key(turn.speaker) in management
+    )
+
+
+def _has_management_title(turn: Turn) -> bool:
+    # An analyst titled only "Managing Director, Big Bank" passes: no simple rule tells another
+    # firm from the Company's own divisions. The instructions ask for management's words.
+    title = _key(turn.title)
+    return bool(title) and "operator" not in title and "analyst" not in title
+
+
+def _key(name: str) -> str:
+    return name.strip().casefold()
 
 
 def _plain(text: str) -> str:
