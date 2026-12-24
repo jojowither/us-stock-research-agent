@@ -5,9 +5,9 @@ from datetime import UTC, datetime, timedelta
 import psycopg
 import pytest
 import yaml
-from google.auth.exceptions import RefreshError
+from google.auth.exceptions import RefreshError, TransportError
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import ModelAPIError, ModelConnectionError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, call
@@ -16,15 +16,13 @@ from earnings_signals import reading as reading_module
 from earnings_signals import store
 from earnings_signals.calls import Announcement, Transcript
 from earnings_signals.reading import (
-    CallTexts,
-    evidence_problems,
     instructions_hash,
     main,
     reader,
     reading_instructions,
 )
 from earnings_signals.settings import ReadingSettings
-from earnings_signals.signals import CallReading, CallSignal, Evidence, Guidance, SignalKind, Source
+from earnings_signals.signals import CallReading, CallSignal, Guidance, SignalKind, Source
 from stock_agent.db import Company
 
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
@@ -76,9 +74,18 @@ class FakeGemini:
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, answer)])
 
 
-def read(gemini: FakeGemini, *argv: str, exporter: InMemorySpanExporter | None = None) -> int:
+def read(
+    gemini: FakeGemini,
+    *argv: str,
+    exporter: InMemorySpanExporter | None = None,
+    waits: list[float] | None = None,
+) -> int:
+    async def sleep(seconds: float) -> None:
+        if waits is not None:
+            waits.append(seconds)
+
     with reader.override(model=FunctionModel(gemini.respond)):
-        return main(list(argv), span_exporter=exporter)
+        return main(list(argv), span_exporter=exporter, sleep=sleep)
 
 
 @pytest.fixture(autouse=True)
@@ -133,9 +140,9 @@ def made_reading(
         release_guidance=Guidance.NONE,
         signals=[],
         model=model,
-        instructions_hash=made_under or instructions_hash(reading_instructions()),
-        had_previous_call=False,
-        had_release=False,
+        instructions_hash=made_under or instructions_hash(),
+        had_previous_call=True,
+        had_release=True,
     )
 
 
@@ -171,7 +178,7 @@ def test_a_call_is_read_with_its_previous_call_and_release_and_the_reading_is_st
         release_guidance=Guidance.MAINTAINED,
         signals=[CallSignal.model_validate(signal())],
         model=DEFAULT_MODEL,
-        instructions_hash=instructions_hash(reading_instructions()),
+        instructions_hash=instructions_hash(),
         had_previous_call=True,
         had_release=True,
     )
@@ -184,7 +191,7 @@ def test_a_call_is_read_with_its_previous_call_and_release_and_the_reading_is_st
 def test_a_call_without_the_other_texts_is_read_alone(earnings_database, transcript):
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 1, transcript, NOW)
-    gemini = FakeGemini(found(guidance="lowered"))
+    gemini = FakeGemini(found(signal(), guidance="lowered"))
 
     assert read(gemini, "--quarter", "2027Q3") == 0
 
@@ -192,6 +199,8 @@ def test_a_call_without_the_other_texts_is_read_alone(earnings_database, transcr
     assert "No <release> is available." in gemini.requests[0]
     stored = readings(earnings_database)["2027Q3"]
     assert (stored.had_previous_call, stored.had_release) == (False, False)
+    # Nothing to compare with, so nothing counts as new, whatever the model says.
+    assert [s.new_in_call for s in stored.signals] == [False]
     # There was no release to take an outlook from, whatever the model says.
     assert stored.release_guidance is Guidance.NONE
 
@@ -229,6 +238,12 @@ def test_a_quote_that_is_not_in_the_call_is_sent_back_and_the_corrected_one_stor
     assert "2 requests, " in capfd.readouterr().out
 
 
+def test_a_quote_is_stored_without_the_marks_the_model_put_around_it(stored_call):
+    assert read(FakeGemini(found(signal(f'"{DELAY_QUOTE}"')))) == 0
+
+    assert readings(stored_call)["2027Q3"].signals[0].evidence[0].quote == DELAY_QUOTE
+
+
 def test_a_call_whose_quotes_stay_wrong_is_not_stored_and_the_next_one_is_read(three_calls, capfd):
     invented = found(signal("Never said."))
     gemini = FakeGemini(invented, invented, invented, found())
@@ -244,71 +259,6 @@ def test_a_call_whose_quotes_stay_wrong_is_not_stored_and_the_next_one_is_read(t
     assert "Read 2 of 3 calls, 1 failed, 0 not started." in captured.out
     # The rejected answers were paid for as well.
     assert "5 requests, " in captured.out
-
-
-# Checking the evidence
-
-TEXTS = CallTexts(
-    cik=1,
-    ticker="NVDA",
-    fiscal_quarter="2027Q3",
-    call="Pat (CEO): We\u2019re seeing \u201cpushouts\u201d \u2014 two large\ncustomers  moved.",
-    previous_call="Pat (CEO): Orders are on schedule.",
-    release=None,
-)
-
-
-def checked(*evidence: tuple[str, str], kinds: int = 1) -> list[str]:
-    one = CallSignal(
-        kind=SignalKind.CUSTOMER_DELAY,
-        new_in_call=True,
-        explanation="Made up.",
-        evidence=[Evidence(source=Source(source), quote=quote) for source, quote in evidence],
-    )
-    return evidence_problems([one] * kinds, TEXTS)
-
-
-@pytest.mark.parametrize(
-    "quote",
-    [
-        "We\u2019re seeing \u201cpushouts\u201d \u2014 two large\ncustomers  moved.",
-        'We\'re seeing "pushouts" - two large customers moved.',
-    ],
-    ids=["exact", "plain-characters"],
-)
-def test_a_quote_may_differ_in_whitespace_quotes_and_dashes_only(quote):
-    assert checked(("call", quote)) == []
-
-
-@pytest.mark.parametrize(
-    "quote",
-    ["we're seeing", "We're seeing pushouts", "two big customers", "customers moved!", " "],
-    ids=["case", "dropped-quotes", "other-word", "other-punctuation", "blank"],
-)
-def test_any_other_difference_is_named(quote):
-    [problem] = checked(("call", quote))
-    assert "customer_delay: this quote is not in call" in problem
-    assert repr(quote) in problem
-
-
-def test_a_quote_must_be_in_the_text_it_names():
-    [problem] = checked(("call", "two large customers"), ("previous_call", "two large customers"))
-    assert "not in previous_call" in problem
-
-
-def test_a_text_that_was_not_given_cannot_be_cited():
-    [problem] = checked(("call", "two large customers"), ("release", "two large customers"))
-    assert "cites release, which was not given" in problem
-
-
-def test_a_signal_needs_a_quote_from_the_call_itself():
-    [problem] = checked(("previous_call", "Orders are on schedule."))
-    assert "has no quote from the call" in problem
-
-
-def test_a_kind_is_listed_once():
-    [problem] = checked(("call", "two large customers"), kinds=2)
-    assert "customer_delay is listed more than once" in problem
 
 
 # The instructions
@@ -474,6 +424,30 @@ def test_a_stored_reading_of_an_older_shape_counts_as_outdated(stored_call, capf
     assert len(gemini.requests) == 1
 
 
+def test_a_reading_that_missed_a_text_is_made_again_once_it_is_stored(
+    earnings_database, transcript, previous_transcript, announcement
+):
+    gemini = FakeGemini(found())
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_transcript(conn, 1, no_transcript("2027Q2"), NOW)
+    assert read(gemini, "--quarter", "2027Q3") == 0
+
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement)
+    assert read(gemini) == 0
+    assert readings(earnings_database)["2027Q3"].had_release
+
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, previous_transcript, NOW)
+        store.save_transcript(conn, 1, no_transcript("2027Q1"), NOW)
+    assert read(gemini) == 0
+    assert readings(earnings_database)["2027Q3"].had_previous_call
+
+    assert read(gemini) == 0
+    assert len(gemini.requests) == 3
+
+
 # One million input tokens and the 4,000 output tokens guessed for a call.
 @pytest.mark.parametrize(
     ("model", "cost"),
@@ -542,18 +516,29 @@ def test_each_reading_is_committed_before_the_next_call_is_read(three_calls):
 
 
 @pytest.mark.parametrize(
-    ("error", "reason"),
+    ("error", "reason", "retries"),
     [
-        (ModelHTTPError(429, "gemini", {"error": {"message": "Quota.\nMore"}}), "HTTP 429: Quota."),
-        (ModelHTTPError(503, "gemini", "overloaded"), "HTTP 503: overloaded"),
-        (RefreshError("invalid_grant"), "authentication with the service account failed"),
+        (
+            ModelHTTPError(429, "gemini", {"error": {"message": "Quota.\nMore"}}),
+            "HTTP 429: Quota.",
+            3,
+        ),
+        (ModelHTTPError(503, "gemini", "overloaded"), "HTTP 503: overloaded", 3),
+        (ModelConnectionError("gemini", "refused"), "refused", 3),
+        (TransportError("no route"), "authentication with the service account failed", 3),
+        (RefreshError("invalid_grant"), "authentication with the service account failed", 0),
+        (ModelHTTPError(403, "gemini", "forbidden"), "HTTP 403: forbidden", 0),
+        (ModelHTTPError(404, "gemini", "no such model"), "HTTP 404: no such model", 0),
     ],
-    ids=["rate-limit", "outage", "auth"],
+    ids=["rate-limit", "outage", "connection", "auth-connection", "auth", "forbidden", "model"],
 )
-def test_a_model_outage_stops_the_run_and_keeps_what_was_read(error, reason, three_calls, capfd):
+def test_a_model_outage_stops_the_run_and_keeps_what_was_read(
+    error, reason, retries, three_calls, capfd
+):
     gemini = FakeGemini(found(), error)
+    waits: list[float] = []
 
-    assert read(gemini, "--concurrency", "1") == 1
+    assert read(gemini, "--concurrency", "1", waits=waits) == 1
 
     captured = capfd.readouterr()
     [line] = captured.err.splitlines()
@@ -561,8 +546,77 @@ def test_a_model_outage_stops_the_run_and_keeps_what_was_read(error, reason, thr
     assert reason in line
     assert "The run stopped" in line
     assert set(readings(three_calls)) == {"2027Q3"}
-    assert len(gemini.requests) == 2
+    assert len(gemini.requests) == 2 + retries
+    assert len(waits) == retries
+    # Each wait is at least twice the one before without jitter, and over a minute in all.
+    assert all(10 * 2**i <= wait <= 15 * 2**i for i, wait in enumerate(waits))
     assert "Read 1 of 3 calls, 1 failed, 1 not started." in captured.out
+
+
+def test_an_outage_that_passes_costs_only_a_wait(three_calls, capfd):
+    outage = ModelHTTPError(503, "gemini", "overloaded")
+    waits: list[float] = []
+
+    assert read(FakeGemini(outage, outage, found()), "--concurrency", "1", waits=waits) == 0
+
+    assert len(waits) == 2
+    assert len(readings(three_calls)) == 3
+    assert error_lines(capfd) == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ModelHTTPError(400, "gemini", "too long"), ModelAPIError("gemini", "odd answer")],
+    ids=["bad-request", "other"],
+)
+def test_a_refused_call_fails_alone(error, three_calls, capfd):
+    waits: list[float] = []
+
+    assert read(FakeGemini(error, found()), "--concurrency", "1", waits=waits) == 1
+
+    [line] = error_lines(capfd)
+    assert line.startswith("signals-read: NVDA 2027Q3: the model request failed (")
+    assert "stopped" not in line
+    assert waits == []
+    assert set(readings(three_calls)) == {"2027Q1", "2027Q2"}
+
+
+def add_an_older_call(database: str) -> None:
+    with psycopg.connect(database) as conn:
+        store.save_transcript(conn, 1, call("2026Q4", "Call of 2026Q4."), NOW)
+        store.save_transcript(conn, 1, no_transcript("2026Q3"), NOW)
+        store.save_announcement(conn, 1, announced("2026Q4", datetime(2026, 7, 1, 21)))
+
+
+def test_three_failed_calls_in_a_row_stop_the_run(three_calls, capfd):
+    add_an_older_call(three_calls)
+    gemini = FakeGemini(ModelHTTPError(400, "gemini", "bad request"))
+
+    assert read(gemini, "--concurrency", "1") == 1
+
+    captured = capfd.readouterr()
+    assert len(gemini.requests) == 3
+    assert captured.err.splitlines()[3:] == [
+        "signals-read: 3 calls in a row failed. The run stopped; the readings made so far are kept."
+    ]
+    assert "3 failed, 1 not started." in captured.out
+
+
+def test_a_reading_between_failures_keeps_the_run_going(three_calls, capfd):
+    add_an_older_call(three_calls)
+    bad = ModelHTTPError(400, "gemini", "bad request")
+
+    assert read(FakeGemini(bad, bad, found(), bad), "--concurrency", "1") == 1
+
+    assert set(readings(three_calls)) == {"2027Q1"}
+    assert "in a row" not in capfd.readouterr().err
+
+
+def test_an_unexpected_error_is_one_line(three_calls, capfd):
+    assert read(FakeGemini(KeyError("surprise"))) == 1
+
+    [line] = error_lines(capfd)
+    assert "unexpected KeyError ('surprise')" in line
 
 
 def test_calls_that_fail_together_give_one_line(three_calls, capfd):
@@ -603,7 +657,8 @@ def test_output_writes_the_same_calls_to_a_file_and_stores_nothing(
 
 
 def test_output_never_replaces_a_file(three_calls, tmp_path, capfd):
-    file = tmp_path / "labels.yaml"
+    file = tmp_path / "local" / "labels.yaml"
+    file.parent.mkdir()
     file.write_text("precious")
     gemini = FakeGemini(found())
 
@@ -611,6 +666,18 @@ def test_output_never_replaces_a_file(three_calls, tmp_path, capfd):
 
     assert error_lines(capfd) == [f"signals-read: {file} already exists; name a new file"]
     assert file.read_text() == "precious"
+    assert gemini.requests == []
+
+
+@pytest.mark.parametrize("path", ["neon.yaml", "local/../neon.yaml", "local", "/tmp/neon.yaml"])
+def test_output_outside_local_is_refused(path, three_calls, tmp_path, capfd):
+    gemini = FakeGemini(found())
+
+    assert read(gemini, "--output", path) == 2
+
+    assert error_lines(capfd) == [
+        "signals-read: --output must name a file in local/, which git ignores"
+    ]
     assert gemini.requests == []
 
 

@@ -1,0 +1,150 @@
+"""Each refusal of a quote, with the reason the model is told."""
+
+import pytest
+
+from earnings_signals.calls import Transcript, Turn
+from earnings_signals.evidence import CallTexts, evidence_problems, without_added_marks
+from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
+
+SAID = (
+    "We\u2019re seeing \u201cpushouts\u201d \u2014 two large\ncustomers  moved 10,000 units\u2026"
+)
+PLAIN = 'We\'re seeing "pushouts" -- two large customers moved 10,000 units...'
+RELEASE = "Two customers moved their orders into next year."
+
+
+def turn(speaker: str, title: str, text: str) -> Turn:
+    return Turn(speaker=speaker, title=title, text=text)
+
+
+CALL = Transcript(
+    ticker="NVDA",
+    fiscal_quarter="2027Q3",
+    turns=[
+        turn("Operator", "", "Good afternoon and welcome to the call today."),
+        turn("Pat", "CEO", SAID),
+        turn("Sam", "CFO", "We don't expect that to change this year."),
+        turn("Kim", "Equity Analyst", "It sounds like customers are cancelling orders."),
+        turn("Lee", "Operator", "That was the last question we have today."),
+    ],
+)
+PREVIOUS = Transcript(
+    ticker="NVDA",
+    fiscal_quarter="2027Q2",
+    turns=[turn("Pat", "CEO", "All of our orders are right on schedule.")],
+)
+TEXTS = CallTexts(cik=1, call=CALL, previous_call=PREVIOUS, release=RELEASE)
+
+
+def signal(*evidence: tuple[str, str], new: bool = True) -> CallSignal:
+    return CallSignal(
+        kind=SignalKind.CUSTOMER_DELAY,
+        new_in_call=new,
+        explanation="Made up.",
+        evidence=[Evidence(source=Source(source), quote=quote) for source, quote in evidence],
+    )
+
+
+def problems(*evidence: tuple[str, str], new: bool = True, texts: CallTexts = TEXTS) -> list[str]:
+    return evidence_problems([signal(*evidence, new=new)], texts)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        SAID,
+        PLAIN,
+        'We\'re seeing "pushouts"\u2014two large customers moved 10,000 units',
+        "\u201cpushouts\u201d \u2014 two large customers moved",
+        "two large customers moved 10,000 units...",
+    ],
+)
+def test_a_quote_may_differ_in_spaces_and_in_the_form_of_its_marks(quote):
+    assert problems(("call", quote)) == []
+
+
+@pytest.mark.parametrize(
+    ("quote", "reason"),
+    [
+        ('we\'re seeing "pushouts" - two large customers', "is not in call"),
+        ("We're seeing pushouts - two large customers", "is not in call"),
+        ("two big customers moved 10,000 units", "is not in call"),
+        ("two large customers moved", "is too short"),
+        ("We don't expect that to", "is too short"),
+        (" ", "is too short"),
+        ("large customers moved 10,000 unit", "middle of a word or number"),
+        ("wo large customers moved 10,000 units", "middle of a word or number"),
+        ('We\'re seeing "pushouts" - two large customers moved 10', "middle of a word or number"),
+        ("t expect that to change this year", "middle of a word or number"),
+        ('Pat (CEO): We\'re seeing "pushouts"', "a speaker's name or into another"),
+        ("moved 10,000 units... Sam (CFO): We don't expect", "a speaker's name or into another"),
+        ("It sounds like customers are cancelling orders.", "was said by Kim (Equity Analyst)"),
+        ("Good afternoon and welcome to the call today.", "was said by Operator ()"),
+        ("That was the last question we have today.", "was said by Lee (Operator)"),
+    ],
+)
+def test_a_refused_quote_is_named_with_the_reason(quote, reason):
+    [problem] = problems(("call", quote))
+    assert problem.startswith(f"customer_delay: the quote {quote!r} ")
+    assert reason in problem
+
+
+def test_words_management_repeats_after_an_analyst_are_managements():
+    repeated = "It sounds like customers are cancelling orders."
+    turns = [*CALL.turns, turn("Pat", "CEO", f"Yes. {repeated}")]
+    texts = CallTexts(1, CALL.model_copy(update={"turns": turns}), PREVIOUS, RELEASE)
+
+    assert problems(("call", repeated), texts=texts) == []
+
+
+def test_a_quote_must_be_in_the_text_it_names():
+    [problem] = problems(("call", PLAIN), ("previous_call", PLAIN), new=False)
+    assert "is not in previous_call" in problem
+
+
+def test_a_text_that_was_not_given_cannot_be_cited():
+    texts = CallTexts(1, CALL, PREVIOUS, None)
+    [problem] = problems(("call", PLAIN), ("release", RELEASE), new=False, texts=texts)
+    assert "cites release, which was not given to you" in problem
+
+
+def test_a_signal_needs_a_quote_from_the_call_itself():
+    [problem] = problems(("release", RELEASE), new=False)
+    assert "it has no quote from the call" in problem
+
+
+def test_what_is_new_may_quote_the_call_only():
+    [problem] = problems(("call", PLAIN), ("release", RELEASE))
+    assert "new_in_call is true, so it may quote the call only" in problem
+
+
+def test_what_is_not_new_needs_the_quote_that_says_it_already():
+    [problem] = problems(("call", PLAIN), new=False)
+    assert "new_in_call is false, so add the quote from the release or the previous" in problem
+    assert problems(("call", PLAIN), ("release", RELEASE), new=False) == []
+    earlier = "All of our orders are right on schedule."
+    assert problems(("call", PLAIN), ("previous_call", earlier), new=False) == []
+
+
+@pytest.mark.parametrize("new", [True, False])
+def test_without_a_text_to_compare_new_in_call_is_not_checked(new):
+    assert problems(("call", PLAIN), new=new, texts=CallTexts(1, CALL, None, None)) == []
+
+
+def test_a_kind_is_listed_once():
+    [problem] = evidence_problems([signal(("call", PLAIN))] * 2, TEXTS)
+    assert "customer_delay is listed more than once" in problem
+
+
+@pytest.mark.parametrize(
+    ("quote", "kept"),
+    [
+        ('"two large customers moved"', "two large customers moved"),
+        ("\u201ctwo large customers moved\u201d", "two large customers moved"),
+        ("two large customers moved", "two large customers moved"),
+        ('"pushouts" from two customers', '"pushouts" from two customers'),
+    ],
+)
+def test_marks_put_around_a_whole_quote_are_taken_off(quote, kept):
+    [cleaned] = without_added_marks([signal(("call", quote))])
+    assert cleaned.evidence[0].quote == kept

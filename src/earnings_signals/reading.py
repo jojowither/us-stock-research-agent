@@ -4,8 +4,9 @@ every quote has been found in the text it is said to come from (ADR 0008)."""
 import argparse
 import asyncio
 import hashlib
+import random
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -16,12 +17,17 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 import yaml
+from google.auth.exceptions import GoogleAuthError, TransportError
 from langfuse import propagate_attributes
 from opentelemetry.sdk.trace.export import SpanExporter
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.capabilities import AbstractCapability, Instrumentation
-from pydantic_ai.exceptions import ModelContextWindowExceededError, UnexpectedModelBehavior
+from pydantic_ai.exceptions import (
+    ModelConnectionError,
+    ModelHTTPError,
+    ModelRequestTimeout,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.instrumented import InstrumentationSettings
@@ -29,8 +35,9 @@ from pydantic_ai.usage import RunUsage
 
 from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter, StoredCall, previous_quarter
+from earnings_signals.evidence import CallTexts, evidence_problems, without_added_marks
 from earnings_signals.settings import ReadingSettings
-from earnings_signals.signals import CallReading, CallSignal, Guidance, Source
+from earnings_signals.signals import CallReading, CallSignal, Guidance
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -46,6 +53,13 @@ ANNOUNCED_FROM = date(2026, 4, 1)
 DEFAULT_CONCURRENCY = 3
 # Each retry sends every text again, so a call costs at most three times one request.
 OUTPUT_RETRIES = 2
+# A rate limit is counted per minute, so the waits together last longer than one.
+REQUEST_RETRIES = 3
+FIRST_WAIT_SECONDS = 10
+# Failures of single calls in a row that point to a problem of every call.
+MAX_FAILURES_IN_A_ROW = 3
+# The readings of --output quote transcripts, and git ignores this folder.
+LOCAL_FOLDER = Path("local")
 
 
 @dataclass(frozen=True)
@@ -71,15 +85,6 @@ TICKER = TypeAdapter(Ticker)
 QUARTER = TypeAdapter(FiscalQuarter)
 NEVER_ANNOUNCED = datetime.min.replace(tzinfo=UTC)
 
-# Characters a model often swaps for their plain form when it copies a sentence.
-PLAIN_CHARACTERS = str.maketrans(
-    {
-        **dict.fromkeys("\u2018\u2019\u201a\u201b", "'"),
-        **dict.fromkeys("\u201c\u201d\u201e\u201f", '"'),
-        **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
-    }
-)
-
 
 class TracedReadingSettings(ReadingSettings, Settings):
     """What `signals-read` needs, with the Langfuse keys `stock-agent` traces with."""
@@ -97,38 +102,6 @@ class ReadSignals(BaseModel):
     )
 
 
-@dataclass(frozen=True)
-class CallTexts:
-    """One Earnings Call to read, with the texts that tell what is new in it."""
-
-    cik: int
-    ticker: str
-    fiscal_quarter: FiscalQuarter
-    call: str
-    previous_call: str | None
-    release: str | None
-
-    @property
-    def name(self) -> str:
-        return f"{self.ticker} {self.fiscal_quarter}"
-
-    def given(self) -> dict[Source, str]:
-        """The texts the model is given, by the name it cites them under."""
-        texts = {
-            Source.RELEASE: self.release,
-            Source.PREVIOUS_CALL: self.previous_call,
-            Source.CALL: self.call,
-        }
-        return {source: text for source, text in texts.items() if text is not None}
-
-    def prompt(self) -> str:
-        given = self.given()
-        parts = [f"Company: {self.ticker}. Fiscal quarter of the call: {self.fiscal_quarter}."]
-        parts += [f"<{source}>\n{text}\n</{source}>" for source, text in given.items()]
-        parts += [f"No <{source}> is available." for source in Source if source not in given]
-        return "\n\n".join(parts)
-
-
 # No model or instructions here, as in `stock_agent.agent`: the command passes both.
 reader = Agent(
     None,
@@ -143,53 +116,23 @@ reader = Agent(
 def evidence_must_come_from_the_texts(
     ctx: RunContext[CallTexts], output: ReadSignals
 ) -> ReadSignals:
-    if problems := evidence_problems(output.signals, ctx.deps):
+    signals = without_added_marks(output.signals)
+    if problems := evidence_problems(signals, ctx.deps):
         raise ModelRetry("\n".join(problems))
-    return output
-
-
-def evidence_problems(signals: Sequence[CallSignal], texts: CallTexts) -> list[str]:
-    """What the model has to correct, one line for each problem; empty when all is well."""
-    given = {source: _plain(text) for source, text in texts.given().items()}
-    problems = []
-    kinds = [signal.kind for signal in signals]
-    for kind in dict.fromkeys(kinds):
-        if kinds.count(kind) > 1:
-            problems.append(f"{kind} is listed more than once; merge its entries into one.")
-    for signal in signals:
-        if all(evidence.source is not Source.CALL for evidence in signal.evidence):
-            problems.append(
-                f"{signal.kind} has no quote from the call; add one, or drop the signal."
-            )
-        for evidence in signal.evidence:
-            quote = _plain(evidence.quote)
-            if evidence.source not in given:
-                problems.append(
-                    f"{signal.kind} cites {evidence.source}, which was not given to you."
-                )
-            elif not quote or quote not in given[evidence.source]:
-                problems.append(
-                    f"{signal.kind}: this quote is not in {evidence.source}: {evidence.quote!r}. "
-                    "Copy the words exactly from the text, or drop the signal."
-                )
-    return problems
-
-
-def _plain(text: str) -> str:
-    return " ".join(text.translate(PLAIN_CHARACTERS).split())
+    return output.model_copy(update={"signals": signals})
 
 
 def reading_instructions() -> str:
     return files("earnings_signals").joinpath("reading_instructions.txt").read_text("utf-8")
 
 
-def instructions_hash(instructions: str) -> str:
-    return hashlib.sha256(instructions.encode()).hexdigest()[:12]
+def instructions_hash() -> str:
+    """Names the current instructions: a reading made under others has another hash."""
+    return hashlib.sha256(reading_instructions().encode()).hexdigest()[:12]
 
 
 async def read_call(
     texts: CallTexts,
-    instructions: str,
     model: Model,
     model_name: str,
     usage: RunUsage,
@@ -201,18 +144,22 @@ async def read_call(
         texts.prompt(),
         deps=texts,
         model=model,
-        instructions=instructions,
+        instructions=reading_instructions(),
         usage=usage,
         capabilities=list(capabilities),
     )
     output = result.output
+    signals = output.signals
+    if not texts.can_tell_what_is_new:
+        # Nothing to compare with, so no signal may count as new; had_* says why.
+        signals = [signal.model_copy(update={"new_in_call": False}) for signal in signals]
     return CallReading(
         ticker=texts.ticker,
         fiscal_quarter=texts.fiscal_quarter,
         release_guidance=Guidance.NONE if texts.release is None else output.release_guidance,
-        signals=output.signals,
+        signals=signals,
         model=model_name,
-        instructions_hash=instructions_hash(instructions),
+        instructions_hash=instructions_hash(),
         had_previous_call=texts.previous_call is not None,
         had_release=texts.release is not None,
     )
@@ -229,12 +176,12 @@ class ReadingTracing(Tracing):
         )
 
     @asynccontextmanager
-    async def trace_call(self, texts: CallTexts, instructions: str) -> AsyncIterator[None]:
+    async def trace_call(self, texts: CallTexts) -> AsyncIterator[None]:
         metadata = {
             "git_commit": git_commit(),
             "ticker": texts.ticker,
             "fiscal_quarter": texts.fiscal_quarter,
-            "instructions_hash": instructions_hash(instructions),
+            "instructions_hash": instructions_hash(),
         }
         failure: BaseException | None = None
         with (
@@ -252,21 +199,25 @@ class ReadingTracing(Tracing):
             raise failure
 
 
+type Sleep = Callable[[float], Awaitable[None]]
+
+
 @dataclass
 class Run:
-    """Reads calls a few at a time and stores each reading as it arrives."""
+    """Reads calls a few at a time and keeps each reading as it arrives."""
 
     conn: psycopg.Connection
-    instructions: str
     model: Model
     model_name: str
     tracing: ReadingTracing | None
     # Where the readings go instead of the database, when set.
-    output: Path | None = None
+    output: Path | None
+    sleep: Sleep
     written: list[CallReading] = field(default_factory=list)
     usage: RunUsage = field(default_factory=RunUsage)
     read: int = 0
     failed: int = 0
+    failed_in_a_row: int = 0
     # Set by the first problem that would meet every other call too.
     stopped: bool = False
 
@@ -282,28 +233,28 @@ class Run:
                 group.create_task(work())
 
     async def _read_one(self, texts: CallTexts) -> None:
-        usage = RunUsage()
         try:
-            reading = await self._reading(texts, usage)
+            reading = await self._reading_with_retries(texts)
         except answering.MODEL_FAILURES as error:
-            self.failed += 1
             problem = f"{texts.name}: {first_line(answering.describe_model_failure(error))}"
-            if isinstance(error, UnexpectedModelBehavior | ModelContextWindowExceededError):
-                _complain(problem)
+            if _concerns_one_call(error):
+                self._fail(problem)
             else:
                 self._stop(problem)
             return
-        finally:
-            self.usage.incr(usage)
+        except Exception as error:
+            # A bug rather than a failure to expect; its kind is what a report of it needs.
+            self._stop(f"{texts.name}: unexpected {type(error).__name__} ({first_line(error)}).")
+            return
         try:
             self._keep(texts, reading)
         except (psycopg.Error, OSError) as error:
-            self.failed += 1
             # Going on would pay for readings that cannot be kept.
             keeper = "the database" if self.output is None else self.output
-            self._stop(f"{texts.name}: {keeper} refused its reading ({first_line(error)})")
+            self._stop(f"{texts.name}: {keeper} refused its reading ({first_line(error)}).")
             return
         self.read += 1
+        self.failed_in_a_row = 0
         found = [f"{s.kind}{' (new)' if s.new_in_call else ''}" for s in reading.signals]
         print(f"{texts.name}: {', '.join(found) or 'no signals'}", flush=True)
 
@@ -319,29 +270,75 @@ class Run:
             yaml.safe_dump(raw, allow_unicode=True, sort_keys=False, width=100), encoding="utf-8"
         )
 
-    async def _reading(self, texts: CallTexts, usage: RunUsage) -> CallReading:
-        if self.tracing is None:
-            return await read_call(texts, self.instructions, self.model, self.model_name, usage)
-        async with self.tracing.trace_call(texts, self.instructions):
-            return await read_call(
-                texts,
-                self.instructions,
-                self.model,
-                self.model_name,
-                usage,
-                [self.tracing.capability],
-            )
+    async def _reading_with_retries(self, texts: CallTexts) -> CallReading:
+        for retry in range(REQUEST_RETRIES):
+            try:
+                return await self._reading(texts)
+            except answering.MODEL_FAILURES as error:
+                if self.stopped or not _may_pass(error):
+                    raise
+            # Jitter, so calls refused together do not come back together.
+            await self.sleep(FIRST_WAIT_SECONDS * 2**retry * random.uniform(1, 1.5))
+        return await self._reading(texts)
+
+    async def _reading(self, texts: CallTexts) -> CallReading:
+        # Counted per attempt: a failed one was paid for as well.
+        usage = RunUsage()
+        try:
+            if self.tracing is None:
+                return await read_call(texts, self.model, self.model_name, usage)
+            async with self.tracing.trace_call(texts):
+                capabilities = [self.tracing.capability]
+                return await read_call(texts, self.model, self.model_name, usage, capabilities)
+        finally:
+            self.usage.incr(usage)
+
+    def _fail(self, problem: str) -> None:
+        """Give up on one call, and on the run when the calls before it failed as well."""
+        self.failed += 1
+        self.failed_in_a_row += 1
+        if self.stopped:
+            return
+        _complain(problem)
+        if self.failed_in_a_row == MAX_FAILURES_IN_A_ROW:
+            self._halt(f"{MAX_FAILURES_IN_A_ROW} calls in a row failed.")
 
     def _stop(self, problem: str) -> None:
-        # Calls already with the model finish; only the first problem is worth a line.
+        self.failed += 1
+        self._halt(problem)
+
+    def _halt(self, reason: str) -> None:
+        # Calls already with the model finish; only the first reason is worth a line.
         if not self.stopped:
-            _complain(f"{problem} The run stopped; the readings made so far are kept.")
+            _complain(f"{reason} The run stopped; the readings made so far are kept.")
         self.stopped = True
 
 
-def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = None) -> int:
+def _may_pass(error: answering.ModelFailure) -> bool:
+    """Whether the same request may succeed a little later."""
+    if isinstance(error, ModelHTTPError):
+        return error.status_code in (408, 429) or error.status_code >= 500
+    return isinstance(error, ModelConnectionError | ModelRequestTimeout | TransportError)
+
+
+def _concerns_one_call(error: answering.ModelFailure) -> bool:
+    """Whether another call may still be read: not after an outage, or a refusal of the
+    credentials or the model's name."""
+    if isinstance(error, GoogleAuthError):
+        return False
+    if isinstance(error, ModelHTTPError):
+        return not _may_pass(error) and error.status_code not in (401, 403, 404)
+    return not _may_pass(error)
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    span_exporter: SpanExporter | None = None,
+    sleep: Sleep = asyncio.sleep,
+) -> int:
     """Read the stored calls. Tests replace Langfuse: `span_exporter` receives the traces, and
-    is used only when keys are set."""
+    is used only when keys are set; and `sleep`, which waits before a retry."""
     args = _parser().parse_args(argv)
     try:
         tickers = [_valid(TICKER, ticker, "a ticker") for ticker in args.tickers]
@@ -351,6 +348,8 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
         for name in ("limit", "concurrency"):
             if (value := getattr(args, name)) is not None and value < 1:
                 raise ValueError(f"--{name} must be at least 1")
+        if args.output is not None and not _is_local(args.output):
+            raise ValueError(f"--output must name a file in {LOCAL_FOLDER}/, which git ignores")
         settings = TracedReadingSettings()
         if ":" in settings.signals_model or not settings.signals_model.strip():
             raise ValueError(
@@ -365,7 +364,6 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
         _complain(str(error))
         return 2
 
-    instructions = reading_instructions()
     try:
         conn = db.connect(settings.database_url)
     except db.DatabaseUnreachable as error:
@@ -391,11 +389,9 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
             stored = [call for call in stored if not tickers or call.ticker in tickers]
             waiting: set[tuple[str, str]] = set()
             if quarter is None:
-                stored = [call for call in stored if _counts(call)]
+                stored = [call for call in stored if can_be_validated(call)]
                 waiting = _waiting(conn, stored)
-            unread, outdated = _to_read(
-                conn, stored, settings.signals_model, instructions_hash(instructions)
-            )
+            unread, outdated = _to_read(conn, stored, settings.signals_model)
             if args.output is not None:
                 # Stored readings do not matter, so two models are given the same calls.
                 unread, outdated = stored, []
@@ -424,7 +420,7 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
                 "instructions or an older format); --redo reads those calls again"
             )
         if args.dry_run:
-            print(_estimate(calls, instructions, settings.signals_model))
+            print(_estimate(calls, settings.signals_model))
             return 1 if missing else 0
         if not calls:
             print("No calls to read.")
@@ -452,7 +448,7 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
             _complain(f"{key} is not set, so this run is not traced")
         langfuse = settings.langfuse
         tracing = None if langfuse is None else ReadingTracing(langfuse, span_exporter)
-        run = Run(conn, instructions, model, settings.signals_model, tracing, args.output)
+        run = Run(conn, model, settings.signals_model, tracing, args.output, sleep)
         asyncio.run(run.read_all(calls, args.concurrency))
 
     print(_summary(run, len(calls)))
@@ -493,7 +489,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="FILE",
         help="write the readings to a new YAML file instead of the database, whether or not the "
-        "calls were read before, to compare models; it quotes transcripts, so keep it in local/",
+        "calls were read before, to compare models; only in local/, since it quotes transcripts",
     )
     parser.add_argument(
         "--concurrency",
@@ -512,7 +508,7 @@ def _valid(adapter: TypeAdapter[str], value: str, what: str) -> str:
         raise ValueError(f"{value!r} is not {what}") from None
 
 
-def _counts(call: StoredCall) -> bool:
+def can_be_validated(call: StoredCall) -> bool:
     """Whether the validation can count the call, by its announcement's date in New York."""
     return (
         call.announced_at is not None
@@ -531,36 +527,57 @@ def _waiting(conn: psycopg.Connection, calls: Sequence[StoredCall]) -> set[tuple
     }
 
 
-def _to_read(
-    conn: psycopg.Connection, stored: Sequence[StoredCall], model_name: str, current_hash: str
-) -> tuple[list[StoredCall], list[StoredCall]]:
-    """The calls without a reading, and those whose reading was made with another model or other
-    instructions, or no longer has the shape of a Call Reading."""
-    # Not store.find_readings, which fails on the first reading of an older shape.
+def stored_readings(conn: psycopg.Connection) -> dict[tuple[str, str], CallReading | None]:
+    """Every stored Call Reading by ticker and Fiscal Quarter; None for one stored in an older
+    format, on which store.find_readings fails."""
     rows = conn.execute(
         "SELECT c.ticker, r.fiscal_quarter, r.reading "
-        "FROM earnings.readings r JOIN companies c USING (cik)"
+        "FROM earnings.readings r JOIN companies c USING (cik) ORDER BY 1, 2"
     ).fetchall()
-    current = {
-        (ticker, quarter)
-        for ticker, quarter, raw in rows
-        if _is_current(raw, model_name, current_hash)
-    }
-    unread = [call for call in stored if not call.has_reading]
-    outdated = [
-        call
-        for call in stored
-        if call.has_reading and (call.ticker, call.fiscal_quarter) not in current
-    ]
+    readings: dict[tuple[str, str], CallReading | None] = {}
+    for ticker, quarter, raw in rows:
+        try:
+            readings[ticker, quarter] = CallReading.model_validate(raw)
+        except ValidationError:
+            readings[ticker, quarter] = None
+    return readings
+
+
+def _to_read(
+    conn: psycopg.Connection, stored: Sequence[StoredCall], model_name: str
+) -> tuple[list[StoredCall], list[StoredCall]]:
+    """The calls to read: without a reading, or whose reading missed a text stored since. And
+    those read already, but with another model or other instructions, or in an older format."""
+    readings = stored_readings(conn)
+    current = (model_name, instructions_hash())
+    unread, outdated = [], []
+    for call in stored:
+        reading = readings.get((call.ticker, call.fiscal_quarter))
+        if not call.has_reading or (reading is not None and _missed_a_text(conn, reading)):
+            unread.append(call)
+        elif reading is None or (reading.model, reading.instructions_hash) != current:
+            outdated.append(call)
     return unread, outdated
 
 
-def _is_current(raw: object, model_name: str, current_hash: str) -> bool:
-    try:
-        reading = CallReading.model_validate(raw)
-    except ValidationError:
-        return False
-    return (reading.model, reading.instructions_hash) == (model_name, current_hash)
+def _missed_a_text(conn: psycopg.Connection, reading: CallReading) -> bool:
+    """Whether the release or the previous call the reading was made without is stored now."""
+    ticker, quarter = reading.ticker, reading.fiscal_quarter
+    return (not reading.had_release and find_release(conn, ticker, quarter) is not None) or (
+        not reading.had_previous_call
+        and store.find_transcript(conn, ticker, previous_quarter(quarter)) is not None
+    )
+
+
+def find_release(conn: psycopg.Connection, ticker: str, quarter: FiscalQuarter) -> str | None:
+    """The stored release; None also when the Company published none through the SEC, which is
+    stored as an empty text."""
+    texts = {a.fiscal_quarter: a.release_text for a in store.find_announcements(conn, ticker)}
+    return texts.get(quarter, "").strip() or None
+
+
+def _is_local(path: Path) -> bool:
+    return LOCAL_FOLDER.resolve() in path.resolve().parents
 
 
 def _newest_first(calls: Sequence[StoredCall]) -> list[StoredCall]:
@@ -577,29 +594,18 @@ def _texts(conn: psycopg.Connection, call: StoredCall) -> CallTexts:
     transcript = store.find_transcript(conn, call.ticker, call.fiscal_quarter)
     if company is None or transcript is None:
         raise RuntimeError(f"{call.ticker} {call.fiscal_quarter} was listed but is not stored")
-    previous = store.find_transcript(conn, call.ticker, previous_quarter(call.fiscal_quarter))
-    release = next(
-        (
-            announcement.release_text
-            for announcement in store.find_announcements(conn, call.ticker)
-            if announcement.fiscal_quarter == call.fiscal_quarter
-            # Empty when the Company published no release through the SEC.
-            and announcement.release_text.strip()
-        ),
-        None,
-    )
     return CallTexts(
         cik=company.cik,
-        ticker=call.ticker,
-        fiscal_quarter=call.fiscal_quarter,
-        call=transcript.text,
-        previous_call=None if previous is None else previous.text,
-        release=release,
+        call=transcript,
+        previous_call=store.find_transcript(
+            conn, call.ticker, previous_quarter(call.fiscal_quarter)
+        ),
+        release=find_release(conn, call.ticker, call.fiscal_quarter),
     )
 
 
-def _estimate(calls: Sequence[CallTexts], instructions: str, model_name: str) -> str:
-    characters = sum(len(instructions) + len(call.prompt()) for call in calls)
+def _estimate(calls: Sequence[CallTexts], model_name: str) -> str:
+    characters = sum(len(reading_instructions()) + len(call.prompt()) for call in calls)
     input_tokens = characters // CHARACTERS_PER_TOKEN
     output_tokens = OUTPUT_TOKENS_PER_CALL * len(calls)
     return (

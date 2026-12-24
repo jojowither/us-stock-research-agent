@@ -48,7 +48,12 @@ def stored_readings(earnings_database, transcript, previous_transcript, announce
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 1, transcript, NOW)
         store.save_transcript(conn, 1, previous_transcript, NOW)
-        store.save_announcement(conn, 1, announcement)
+        # As if published without a release: only the first call has one to export.
+        for item in (
+            announcement,
+            announcement.model_copy(update={"fiscal_quarter": "2027Q2", "release_text": ""}),
+        ):
+            store.save_announcement(conn, 1, item)
         two = made_reading("2027Q3", SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE)
         store.save_reading(conn, 1, two, NOW)
         store.save_reading(conn, 1, made_reading("2027Q2"), NOW)
@@ -79,6 +84,8 @@ def test_export_writes_the_readings_with_empty_fields_to_fill_in(stored_readings
         "ticker": "NVDA",
         "fiscal_quarter": "2027Q2",
         "texts": str(sheet.parent / "calls" / "NVDA-2027Q2.txt"),
+        "model": "test-model",
+        "instructions_hash": "test",
         "signals": [],
         "missed": [],
         "checked": None,
@@ -256,7 +263,8 @@ def test_a_count_below_one_is_one_line(sheet, capfd):
 
 
 def entry(quarter: str, *signals: str, missed: str = "[]", checked: str = "yes") -> str:
-    head = f"- ticker: NVDA\n  fiscal_quarter: {quarter}\n  texts: x\n  signals:"
+    head = f"- ticker: NVDA\n  fiscal_quarter: {quarter}\n  texts: x\n"
+    head += "  model: test-model\n  instructions_hash: test\n  signals:"
     head += "" if signals else " []"
     return "\n".join([head, *signals, f"  missed: {missed}", f"  checked: {checked}"])
 
@@ -274,7 +282,68 @@ def write(sheet: Path, *entries: str) -> None:
     sheet.write_text("\n".join(entries) + "\n")
 
 
-def test_score_gives_each_kinds_precision_misses_and_agreement(sheet, capfd):
+@pytest.fixture
+def scored_readings(earnings_database) -> None:
+    """The readings the sheets below are about."""
+    delay, tone = SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE
+    with psycopg.connect(earnings_database) as conn:
+        for quarter in ("2027Q1", "2027Q2", "2027Q3", "2027Q4"):
+            store.save_reading(conn, 1, made_reading(quarter, delay), NOW)
+        store.save_reading(conn, 1, made_reading("2028Q1", tone), NOW)
+        store.save_reading(conn, 1, made_reading("2028Q2"), NOW)
+
+
+@pytest.mark.parametrize(
+    "now_stored",
+    [
+        made_reading("2028Q2").model_copy(update={"model": "other-model"}),
+        made_reading("2028Q2").model_copy(update={"instructions_hash": "other"}),
+        made_reading("2028Q2", SignalKind.CAUTIOUS_TONE),
+        None,
+    ],
+    ids=["model", "instructions", "signals", "older-format"],
+)
+def test_a_label_about_a_reading_that_has_changed_is_refused(
+    now_stored, scored_readings, earnings_database, sheet, capfd
+):
+    write(sheet, entry("2027Q1", labelled("customer_delay", "yes", "yes")), entry("2028Q2"))
+    with psycopg.connect(earnings_database) as conn:
+        if now_stored is None:
+            conn.execute(
+                "UPDATE earnings.readings SET reading = '{}' WHERE fiscal_quarter='2028Q2'"
+            )
+        else:
+            store.save_reading(conn, 1, now_stored, NOW)
+
+    assert main(["score"], labels=sheet) == 2
+
+    line = error_line(capfd)
+    assert "differs from the one on the sheet for NVDA 2028Q2; " in line
+
+
+def test_score_without_a_database_is_one_line(sheet, monkeypatch, capfd):
+    write(sheet, entry("2027Q1"))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@127.0.0.1:1/stock")
+
+    assert main(["score"], labels=sheet) == 2
+    assert "cannot connect to the database" in error_line(capfd)
+
+
+def test_calls_the_validation_leaves_out_are_sampled_only_for_their_quarter(
+    stored_readings, announcement, sheet, capfd
+):
+    early = announcement.model_copy(update={"announced_at": datetime(2026, 3, 31, 21, tzinfo=UTC)})
+    with psycopg.connect(stored_readings) as conn:
+        store.save_announcement(conn, 1, early)
+
+    main(["export"], labels=sheet)
+    assert [c.fiscal_quarter for c in load_sheet(sheet)] == ["2027Q2"]
+
+    main(["export", "--quarter", "2027Q3"], labels=sheet)
+    assert [c.fiscal_quarter for c in load_sheet(sheet)] == ["2027Q3"]
+
+
+def test_score_gives_each_kinds_precision_misses_and_agreement(scored_readings, sheet, capfd):
     write(
         sheet,
         entry("2027Q1", labelled("customer_delay", "yes", "yes")),

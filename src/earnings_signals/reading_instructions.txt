@@ -31,12 +31,13 @@ Never evidence, for any kind
 - What a company says about its competitors or the wider economy without saying it affects its own business.
 
 new_in_call
-True only when neither the release nor the previous call says it, in any words. The same warning repeated, or a plain consequence of what one of them already says, is false. A warning that has become clearly worse since then, such as a further cut, is true if the worsening itself is in neither text. When the release or the previous call was not given, judge on the texts you have.
+True only when neither the release nor the previous call says it, in any words. The same warning repeated, or a plain consequence of what one of them already says, is false. A warning that has become clearly worse since then, such as a further cut, is true if the worsening itself is in neither text. When only one of them was given, judge on that one; when neither was given, answer false.
 
 evidence
 - Every signal needs at least one quote from the call itself (source "call").
+- When new_in_call is true, quote the call only.
 - When new_in_call is false, add a quote from the release or the previous call that already says it.
-- Copy each quote word for word from the source you name: one or two whole sentences from one speaker, without the speaker's name, with nothing left out, corrected or joined together. Every quote is checked against the text.
+- Copy each quote word for word from the source you name: one or two whole sentences that one member of management said, at least five words, without the speaker's name, with nothing left out, corrected or joined together. Every quote is checked against the text.
 - Never name a source that was not given to you.
 
 release_guidance
