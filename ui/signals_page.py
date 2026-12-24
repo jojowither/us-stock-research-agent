@@ -208,7 +208,12 @@ def show_progress(industries: list[Industry]) -> None:
 
 
 def show_list(calls: list[Call]) -> None:
-    late = any(call.newer_unread for call in calls)
+    if late := sum(call.newer_unread is not None for call in calls):
+        have = "has" if late == 1 else "have"
+        st.caption(
+            f"{late} of the companies below {have} a newer announced fiscal quarter that is not "
+            "read yet, so an older one is listed. See the column “Not read yet”."
+        )
     st.dataframe(
         [
             {

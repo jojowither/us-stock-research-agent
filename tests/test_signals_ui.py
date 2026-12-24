@@ -229,6 +229,7 @@ def test_a_reading_of_an_older_quarter_says_which_newer_one_is_not_read(api):
 
     assert not page.exception
     assert list(page.dataframe[0].value["Not read yet"]) == ["2026Q3", ""]
+    assert "1 of the companies below has a newer announced fiscal quarter" in words(page)
     notice = "2026Q3 was announced on 2026-11-03 and is not read yet"
     assert notice in page.warning[0].value
     assert not page.selectbox[1].set_value("NVDA").run().warning
@@ -281,14 +282,15 @@ def test_the_validation_leads_with_the_main_comparison(api):
     assert "**No difference shown: the 95% interval includes zero.**" in shown
     assert "95% interval: -0.40 to +1.50" in shown
     assert "Calls only the signals avoided: 14" in shown
-    assert "Baseline: no difference shown: the 95% interval includes zero." in shown
+    assert "Published numbers: no difference shown: the 95% interval includes zero." in shown
     assert "too few" not in shown.lower()
     assert "no interval" not in shown
-    assert "Baseline plus signals: the kept calls did better" in shown
+    assert "Numbers + signals: the kept calls did better" in shown
     assert [metric.value for metric in page.metric] == ["+0.60 pts", "+0.90 pts", "+1.50 pts"]
     assert "Calls avoided: 12, kept: 34" in shown
     assert "46 calls measured, 7 left out" in shown
-    _, all_rules, later, macro, costs, excluded = (table.value for table in page.dataframe)
+    _, all_rules, macro, later, costs, excluded = (table.value for table in page.dataframe)
+    assert list(all_rules["Rule"]) == ["Published numbers", "Numbers + signals"]
     assert list(all_rules["95% interval"]) == ["-0.80 to +2.70", "+0.10 to +3.00"]
     assert list(later["Spread"]) == ["+2.10"]
     assert list(macro["95% interval"]) == ["Too few calls"]
@@ -322,13 +324,13 @@ def test_the_other_improvements_are_in_the_secondary_section(api):
     table = open_page(VALIDATION).dataframe[0].value
 
     assert list(table["Calls"]) == [
-        "All weeks, 20 trading days",
         "Fed or inflation weeks, 5 trading days",
         "Quiet weeks, 5 trading days",
+        "All weeks, 20 trading days",
     ]
-    assert list(table["Change in spread"]) == ["+1.10", "–", "+0.50"]
-    assert list(table["95% interval"]) == ["-2.00 to +4.00", "Too few calls", "-0.60 to +1.40"]
-    assert list(table["Newly avoided"]) == [13, 2, 0]
+    assert list(table["Change in spread"]) == ["–", "+0.50", "+1.10"]
+    assert list(table["95% interval"]) == ["Too few calls", "-0.60 to +1.40", "-2.00 to +4.00"]
+    assert list(table["Newly avoided"]) == [2, 0, 13]
 
 
 @pytest.mark.parametrize(
@@ -350,6 +352,33 @@ def test_the_main_question_is_answered_from_the_improvement(api, improvements, e
     assert expected in words(open_page(VALIDATION))
 
 
+def test_the_horizons_are_the_reports_own_and_the_shortest_leads(api):
+    results = [
+        result("baseline", 2.0, 1.0, 3.0, days=10),
+        result("baseline", 0.9, 0.2, 2.7, days=3),
+        result("baseline", 0.4, 0.1, 0.7, weeks="quiet", days=3),
+    ]
+    improvements = [improvement(1.1, -2, 4, days=10), improvement(0.6, -0.4, 1.5, days=3)]
+    api.serve("/signals/validation", report(*results, improvements=improvements))
+
+    page = open_page(VALIDATION)
+
+    shown = words(page)
+    assert [metric.label for metric in page.metric] == [
+        "Change in spread after 3 trading days",
+        "Published numbers: spread",
+    ]
+    assert page.metric[0].value == "+0.60 pts"
+    assert "The main measure is 3 trading days" in shown
+    assert "**All weeks, 10 trading days**" in shown
+    assert "**Quiet weeks, 3 trading days**" in shown
+    others, *_, costs, _ = (table.value for table in page.dataframe)
+    assert list(others["Calls"]) == ["All weeks, 10 trading days"]
+    assert list(costs["Trading days"]) == [3, 10]
+    assert "5 trading days" not in shown
+    assert "20 trading days" not in shown
+
+
 def test_kept_calls_that_did_worse_are_reported_as_such(api):
     results = [
         result("baseline", -1.0, -2.0, -0.1),
@@ -357,7 +386,7 @@ def test_kept_calls_that_did_worse_are_reported_as_such(api):
     ]
     api.serve("/signals/validation", report(*results))
 
-    assert "Baseline: the kept calls did worse" in words(open_page(VALIDATION))
+    assert "Published numbers: the kept calls did worse" in words(open_page(VALIDATION))
 
 
 @pytest.mark.parametrize(
