@@ -9,6 +9,7 @@ import psycopg
 from pydantic import ValidationError
 from pydantic_ai.embeddings import EmbeddingModel
 
+from earnings_signals import call_ingestion
 from stock_agent import db, ingestion, price_ingestion
 from stock_agent.error_text import first_line
 from stock_agent.ingestion import SEC_REQUEST_GAP
@@ -26,6 +27,7 @@ def main(
     *,
     transport: httpx.BaseTransport | None = None,
     request_gap: float = SEC_REQUEST_GAP,
+    calls_gap: float = call_ingestion.REQUEST_GAP,
     ingest_settings: IngestSettings | None = None,
     embedding_model: EmbeddingModel | None = None,
 ) -> int:
@@ -39,6 +41,7 @@ def main(
     steps.add_parser("default-companies", help="List the tickers stock-ingest ingests by default")
     for step, what in [("prices", "Share Prices"), ("sec", "Financial Facts and Passages")]:
         steps.add_parser(step, help=f"Ingest one Company's {what}").add_argument("ticker")
+    steps.add_parser("calls", help="Ingest one day's earnings call transcripts and EPS results")
     args = parser.parse_args(argv)
 
     try:
@@ -59,14 +62,27 @@ def main(
                     settings=ingest_settings,
                     embedding_model=embedding_model,
                 )
+            case "calls":
+                result = call_ingestion.ingest_calls(transport=transport, request_gap=calls_gap)
+                if result.summary:
+                    print(result.summary)
+                return _report(result.failures)
             case step:
                 parser.error(f"unknown step {step!r}")
     except Failure as error:
-        print(f"stock-ingest-task: {error}", file=sys.stderr)
-        if error.passing:
-            return PASSING
-        return SETUP if error.setup else LASTING
+        return _report([error])
     return 0
+
+
+def _report(failures: list[Failure]) -> int:
+    """Print each failure on a line; the exit code: 75 when a retry may help with any."""
+    for failure in failures:
+        print(f"stock-ingest-task: {failure}", file=sys.stderr)
+    if any(failure.passing for failure in failures):
+        return PASSING
+    if any(failure.setup for failure in failures):
+        return SETUP
+    return LASTING if failures else 0
 
 
 def _stored_tickers() -> list[str]:

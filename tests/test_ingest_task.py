@@ -7,6 +7,7 @@ import psycopg
 import pytest
 from conftest import ingest_settings, tiingo_day
 
+from earnings_signals import store
 from stock_agent import db, ingest_task
 
 
@@ -140,3 +141,78 @@ def test_a_listing_the_database_cannot_answer_exits_by_whether_waiting_can_fix_i
     assert capsys.readouterr().err == (
         f"stock-ingest-task: the database could not list the stored Companies ({error})\n"
     )
+
+
+@pytest.fixture
+def announced(earnings_database, announcement, monkeypatch):
+    """NVDA has one stored announcement, so its transcript and EPS results are missing."""
+    monkeypatch.setenv("ALPHA_VANTAGE_KEY", "test-key")
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement)
+
+
+def _alpha_vantage(request: httpx.Request) -> httpx.Response:
+    turn = {"speaker": "Pat Example", "title": "CEO", "content": "Hello.", "sentiment": "0"}
+    reported = {
+        "fiscalDateEnding": "2026-10-31",
+        "reportedDate": "2026-11-17",
+        "reportedEPS": "1.10",
+        "estimatedEPS": "1.00",
+    }
+    return httpx.Response(
+        200,
+        json={
+            "symbol": "NVDA",
+            "quarter": "2027Q3",
+            "transcript": [turn],
+            "quarterlyEarnings": [reported],
+        },
+    )
+
+
+def test_a_retry_of_the_calls_step_asks_only_for_what_failed(announced, capsys):
+    asked: list[str] = []
+    down = True
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params["function"])
+        if down and asked[-1] == "EARNINGS":
+            return httpx.Response(503)
+        return _alpha_vantage(request)
+
+    transport = httpx.MockTransport(respond)
+    assert ingest_task.main(["calls"], transport=transport, calls_gap=0) == 75
+    captured = capsys.readouterr()
+    assert captured.out.startswith("stored 1 transcripts and the EPS results of 0 Companies; ")
+    assert captured.err == (
+        "stock-ingest-task: NVDA: EPS results: Alpha Vantage answered 503 Service Unavailable\n"
+    )
+
+    down = False
+    assert ingest_task.main(["calls"], transport=transport, calls_gap=0) == 0
+
+    assert asked == ["EARNINGS_CALL_TRANSCRIPT", "EARNINGS", "EARNINGS"]
+
+
+@pytest.mark.parametrize(
+    ("message", "exit_code"),
+    [
+        ("our standard API rate limit is 25 requests per day", 0),
+        ("the parameter apikey is invalid or missing", 2),
+        ("Invalid API call", 1),
+        ("This is a premium endpoint", 1),
+        ("Please request more sparingly (1 request per second)", 75),
+    ],
+)
+def test_the_calls_step_exits_by_what_the_refusal_means(announced, message, exit_code):
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"Information": message})
+    )
+
+    assert ingest_task.main(["calls"], transport=transport, calls_gap=0) == exit_code
+
+
+def test_the_calls_step_exits_75_when_the_source_is_down(announced):
+    transport = httpx.MockTransport(lambda request: httpx.Response(503))
+
+    assert ingest_task.main(["calls"], transport=transport, calls_gap=0) == 75
