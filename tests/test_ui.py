@@ -114,3 +114,11 @@ def test_a_blank_question_is_not_sent(api):
 
     assert api.questions == []
     assert page.warning[0].value == "Type a question first."
+
+
+def test_the_page_says_that_earnings_calls_have_their_own_page(api):
+    page = AppTest.from_file(str(PAGE), default_timeout=20).run()
+
+    assert "Earnings calls are not covered here" in page.caption[1].value
+    (link,) = page.get("page_link")
+    assert (link.proto.label, link.proto.page) == ("Earnings signals", "signals")
