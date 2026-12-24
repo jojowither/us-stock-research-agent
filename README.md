@@ -145,6 +145,8 @@ A second tool, in a package of its own (`src/earnings_signals`). It reads an ear
 
 Only calls announced after the model's knowledge cutoff count, since a model may remember what a share did after an older one. That leaves few calls, so "no difference shown" is a likely and honest result. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
 
+![The Earnings signals page with made-up Companies, scores and quotes](docs/images/earnings-signals.jpg)
+
 It needs `ALPHA_VANTAGE_KEY`, a free [Alpha Vantage](https://www.alphavantage.co/support/#api-key) key for personal use, besides the settings above. In order:
 
 ```bash
