@@ -350,17 +350,18 @@ def stored_companies(conn: psycopg.Connection) -> list[Company]:
     return [Company(cik=cik, ticker=ticker, name=name) for cik, ticker, name in rows]
 
 
-def companies_by_price_age(conn: psycopg.Connection) -> list[Company]:
-    """Every stored Company, those without Share Prices first, then by newest Trading Day, the
-    oldest first."""
-    rows = conn.execute(
+def newest_trading_days(conn: psycopg.Connection) -> list[tuple[str, date | None]]:
+    """Every stored Company's ticker and the newest Trading Day it has a Share Price for: those
+    without any first, then the oldest first."""
+    return conn.execute(
         """
-        SELECT cik, ticker, name FROM companies
-        ORDER BY (SELECT max(trading_day) FROM share_prices WHERE share_prices.cik = companies.cik)
-                 NULLS FIRST, ticker
+        SELECT ticker, (
+            SELECT max(trading_day) FROM share_prices WHERE share_prices.cik = companies.cik
+        ) AS newest
+        FROM companies
+        ORDER BY newest NULLS FIRST, ticker
         """
     ).fetchall()
-    return [Company(cik=cik, ticker=ticker, name=name) for cik, ticker, name in rows]
 
 
 def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPrice]) -> None:

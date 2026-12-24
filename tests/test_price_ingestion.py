@@ -96,6 +96,95 @@ async def test_the_companies_whose_prices_are_oldest_go_first(
     assert [line.split(":")[0] for line in lines] == ["JPM", "WMT", "AAPL"]
 
 
+TICKERS = ("AAPL", "BRK.B", "JPM", "WMT")
+
+
+@pytest.fixture
+def four_companies(ingest, tiingo_prices, capsys):
+    """Four stored Companies. `close(day, *tickers)` adds a Trading Day to Tiingo's prices, for
+    all of them or only for those given."""
+    assert ingest(*TICKERS) == 0
+    capsys.readouterr()
+    tiingo_prices.clear()
+
+    def close(day: str, *tickers: str) -> None:
+        for ticker in tickers or TICKERS:
+            history = tiingo_prices.setdefault(ticker.replace(".", "-"), [])
+            history.append(tiingo_day(day, 10.0, 10.0))
+
+    return close
+
+
+def _fetched(tiingo) -> list[str]:
+    """The tickers requested since the last call."""
+    tickers = [request.url.path.split("/")[3] for request in tiingo.requests]
+    tiingo.requests.clear()
+    return tickers
+
+
+async def test_companies_already_up_to_date_are_not_fetched_again(
+    four_companies, ingest_prices, tiingo, capsys
+):
+    four_companies("2026-07-02")
+    assert ingest_prices() == 0
+    assert len(_fetched(tiingo)) == 4
+    capsys.readouterr()
+
+    # No newer Trading Day exists, as on a weekend: three Companies are asked to be sure.
+    assert ingest_prices() == 0
+    assert _fetched(tiingo) == ["AAPL", "BRK-B", "JPM"]
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "1 Companies already had the prices up to 2026-07-02"
+    )
+
+    four_companies("2026-07-06")
+    assert ingest_prices() == 0
+    assert _fetched(tiingo) == ["AAPL", "BRK-B", "JPM", "WMT"]
+
+
+async def test_after_the_hourly_limit_the_next_run_fetches_only_the_rest_and_succeeds(
+    four_companies, tiingo, capsys
+):
+    four_companies("2026-07-02")
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 1)) == 1
+    assert _fetched(tiingo) == ["AAPL"]
+    capsys.readouterr()
+
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 3)) == 0
+
+    assert _fetched(tiingo) == ["BRK-B", "JPM", "WMT"]
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.splitlines()[-1] == "1 Companies already had the prices up to 2026-07-02"
+
+
+async def test_a_company_that_stopped_trading_does_not_keep_the_others_from_new_prices(
+    four_companies, ingest_prices, tiingo
+):
+    four_companies("2026-07-02")
+    assert ingest_prices() == 0
+    _fetched(tiingo)
+
+    # AAPL, the first one asked, has its last prices on the day all others are at too.
+    others = TICKERS[1:]
+    for day in ("2026-07-06", "2026-07-07"):
+        four_companies(day, *others)
+        assert ingest_prices() == 0
+        assert sorted(_fetched(tiingo)) == ["AAPL", "BRK-B", "JPM", "WMT"]
+
+
+async def test_given_tickers_are_fetched_even_when_up_to_date(
+    four_companies, ingest_prices, tiingo
+):
+    four_companies("2026-07-02")
+    assert ingest_prices() == 0
+    _fetched(tiingo)
+
+    assert ingest_prices(*TICKERS) == 0
+
+    assert len(_fetched(tiingo)) == 4
+
+
 async def test_at_the_hourly_limit_given_tickers_are_named_for_the_next_run(
     apple_and_walmart, tiingo, capsys
 ):
@@ -306,14 +395,18 @@ def unreadable_companies(empty_database):
         conn.execute("INSERT INTO companies VALUES (320193, 'AAPL')")
 
 
-def test_stored_companies_that_cannot_be_read_are_a_setup_problem(
-    unreadable_companies, ingest_prices, tiingo, capsys
+def test_stored_companies_that_cannot_be_listed_are_a_setup_problem(
+    empty_database, ingest_prices, tiingo, capsys
 ):
+    # Kept by the schema, as any existing table is.
+    with db.connect(empty_database) as conn:
+        conn.execute("CREATE TABLE companies (cik bigint PRIMARY KEY, name text)")
+
     assert ingest_prices() == 2
 
     assert capsys.readouterr().err == (
         "stock-ingest-prices: the database could not list the stored Companies "
-        '(column "name" does not exist)\n'
+        '(column "ticker" does not exist)\n'
     )
     assert tiingo.requests == []
 
