@@ -1,3 +1,4 @@
+import os
 from datetime import UTC, date, datetime
 
 import psycopg
@@ -11,7 +12,13 @@ from earnings_signals import store
 from earnings_signals.calls import Announcement
 from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
 from earnings_signals.universe import VALIDATION_GROUP, Group, companies
-from earnings_signals.validation_report import Rule, RuleResult, ValidationReport, Weeks
+from earnings_signals.validation_report import (
+    Improvement,
+    Rule,
+    RuleResult,
+    ValidationReport,
+    Weeks,
+)
 from stock_agent import api
 from stock_agent.db import Company
 from stock_agent.settings import Settings
@@ -197,6 +204,16 @@ def report(day: int) -> ValidationReport:
         round_trip_cost_percent=0.2,
         models=["test-model"],
         results=[result],
+        improvements=[
+            Improvement(
+                weeks=Weeks.ALL,
+                trading_days=5,
+                spread_change=0.4,
+                low=-0.5,
+                high=1.2,
+                newly_avoided=1,
+            )
+        ],
     )
 
 
@@ -249,13 +266,62 @@ def test_a_failed_query_is_a_503(earnings_database):
     assert "\n" not in response.json()["detail"]
 
 
-def test_a_reading_of_another_shape_is_a_503_naming_the_command(earnings_database):
-    with psycopg.connect(earnings_database) as conn:
+def test_a_reading_stored_under_an_old_ticker_is_listed_under_the_current_one(save):
+    save("OLDT", 1, "2027Q3", date(2026, 11, 17), SignalKind.CUSTOMER_DELAY)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.add_company(conn, Company(cik=1, ticker="NVDA", name="Renamed (made up)"))
+
+    (listed,) = get("/signals/calls?group=validation").json()["calls"]
+    (own,) = get("/signals/calls/NVDA").json()
+
+    assert listed == own
+    assert (own["ticker"], own["name"], own["industry"], own["group"]) == (
+        "NVDA",
+        "Renamed (made up)",
+        "semiconductors",
+        "validation",
+    )
+
+
+def save_old_format(cik: int, quarter: str) -> None:
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.execute(
-            "INSERT INTO earnings.readings VALUES (1, '2027Q3', %s, now())", (Jsonb({"old": 1}),)
+            "INSERT INTO earnings.readings VALUES (%s, %s, %s, now())",
+            (cik, quarter, Jsonb({"old": 1})),
         )
+
+
+def test_a_reading_in_an_older_format_is_skipped_and_counted(save):
+    save("AMD", 2, "2026Q3", date(2026, 11, 3))
+    save_old_format(2, "2026Q2")
+    save_old_format(1, "2027Q3")
+
+    body = get("/signals/calls?group=validation").json()
+
+    assert [c["ticker"] for c in body["calls"]] == ["AMD"]
+    assert body["unreadable"] == 2
+    # NVDA was read, so its call needs another reading, not another Ingestion.
+    chips = body["industries"][0]
+    assert chips["companies"] - chips["unread"] == 2
+    assert [c["quarter"] for c in get("/signals/calls/AMD").json()] == ["2026Q3"]
+
+
+def test_a_company_with_only_older_readings_is_a_503_naming_the_command(earnings_database):
+    save_old_format(1, "2027Q3")
 
     response = get("/signals/calls/NVDA")
 
     assert response.status_code == 503
-    assert "signals-read" in response.json()["detail"]
+    assert "signals-read --redo" in response.json()["detail"]
+
+
+def test_a_report_in_an_older_format_is_a_503_naming_the_command(earnings_database):
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute(
+            "INSERT INTO earnings.validation_reports VALUES (now(), %s)", (Jsonb({"old": 1}),)
+        )
+
+    response = get("/signals/validation")
+
+    assert response.status_code == 503
+    assert "signals-validate" in response.json()["detail"]

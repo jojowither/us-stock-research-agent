@@ -39,7 +39,7 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
     }
 
 
-def listing(*calls: dict) -> dict:
+def listing(*calls: dict, unreadable: int = 0) -> dict:
     return {
         "group": "validation",
         "industries": [
@@ -48,6 +48,7 @@ def listing(*calls: dict) -> dict:
         ],
         "flag_score": 2,
         "weights": {"guidance_cut": 3, "customer_delay": 2},
+        "unreadable": unreadable,
         "calls": list(calls),
     }
 
@@ -69,6 +70,17 @@ def result(rule: str, spread, low, high, weeks="all", days=5) -> dict:
     }
 
 
+def improvement(change, low, high, newly_avoided=14, weeks="all", days=5) -> dict:
+    return {
+        "weeks": weeks,
+        "trading_days": days,
+        "spread_change": change,
+        "low": low,
+        "high": high,
+        "newly_avoided": newly_avoided,
+    }
+
+
 def report(*results: dict, **changes) -> dict:
     return {
         "created_at": "2026-12-24T10:00:00Z",
@@ -79,6 +91,7 @@ def report(*results: dict, **changes) -> dict:
         "round_trip_cost_percent": 0.2,
         "models": ["made-up-model"],
         "results": list(results),
+        "improvements": [improvement(0.6, -0.4, 1.5)],
         **changes,
     }
 
@@ -144,6 +157,7 @@ def test_the_calls_are_listed_and_the_first_company_is_shown_with_its_quotes(api
     assert "This call, word for word:" in shown
     assert "Earnings release, word for word:" in shown
     assert "not a price forecast" in shown
+    assert "a guidance cut counts most" in shown
     assert "guidance cut 3, customer delay 2" in shown
     assert "1 of 50 companies have a read call" in shown
     assert not page.warning
@@ -173,6 +187,15 @@ def test_an_industry_filters_the_list_and_an_empty_one_says_so(api):
     assert "No call has been read here yet" in page.info[0].value
     assert "0 of 25 companies" in words(page)
     assert "signals-read" in words(page)
+
+
+def test_readings_in_an_older_format_are_counted_with_the_command_to_run(api):
+    api.serve("/signals/calls", listing(call(), unreadable=3))
+    api.serve("/signals/calls/NVDA", [call()])
+
+    shown = words(open_page(SIGNALS))
+
+    assert "3 readings were made in an older format; run `signals-read --redo`" in shown
 
 
 def test_the_watch_group_is_marked_as_not_validated(api):
@@ -213,16 +236,20 @@ def test_the_validation_leads_with_the_main_comparison(api):
         result("baseline", 2.1, -2.8, 5.7, days=20),
         result("baseline", None, None, None, weeks="macro"),
     ]
-    api.serve("/signals/validation", report(*results))
+    improvements = [improvement(9, 8, 10, days=20), improvement(0.6, -0.4, 1.5)]
+    api.serve("/signals/validation", report(*results, improvements=improvements))
 
     page = open_page(VALIDATION)
 
     shown = words(page)
-    assert "**+0.60 percentage points**" in shown
-    assert "does not show that the signals helped or hurt" in shown
-    assert "Baseline: too few calls to tell. The 95% interval includes zero." in shown
+    assert "**No difference shown: the 95% interval includes zero.**" in shown
+    assert "95% interval: -0.40 to +1.50" in shown
+    assert "Calls only the signals avoided: 14" in shown
+    assert "Baseline: no difference shown: the 95% interval includes zero." in shown
+    assert "too few" not in shown.lower()
+    assert "no interval" not in shown
     assert "Baseline plus signals: the kept calls did better" in shown
-    assert [metric.value for metric in page.metric] == ["+0.90 pts", "+1.50 pts"]
+    assert [metric.value for metric in page.metric] == ["+0.60 pts", "+0.90 pts", "+1.50 pts"]
     assert "Calls avoided: 12, kept: 34" in shown
     assert "46 calls measured, 7 left out" in shown
     all_rules, later, macro, costs, excluded = (table.value for table in page.dataframe)
@@ -234,6 +261,25 @@ def test_the_validation_leads_with_the_main_comparison(api):
         "no price": 3,
         "no estimate": 4,
     }
+
+
+@pytest.mark.parametrize(
+    ("improvements", "expected"),
+    [
+        ([improvement(0.0, 0.0, 0.0, newly_avoided=0)], "The signals changed nothing"),
+        ([improvement(None, None, None, newly_avoided=0)], "The signals changed nothing"),
+        ([improvement(0.6, None, None)], "Too few calls to tell"),
+        ([improvement(None, None, None)], "Too few calls to tell"),
+        ([], "Too few calls to tell"),
+        ([improvement(0.6, 0.1, 1.5)], "Adding the signals widened the spread"),
+        ([improvement(-0.6, -1.5, -0.1)], "Adding the signals narrowed the spread"),
+    ],
+)
+def test_the_main_question_is_answered_from_the_improvement(api, improvements, expected):
+    results = [result("baseline", 0.9, 0.2, 2.7), result("baseline_plus_signals", 1.5, 0.1, 3.0)]
+    api.serve("/signals/validation", report(*results, improvements=improvements))
+
+    assert expected in words(open_page(VALIDATION))
 
 
 def test_kept_calls_that_did_worse_are_reported_as_such(api):
@@ -257,7 +303,8 @@ def test_kept_calls_that_did_worse_are_reported_as_such(api):
     ],
 )
 def test_a_missing_result_is_too_few_calls_to_tell(api, results):
-    api.serve("/signals/validation", report(*results, announced_to=None, excluded={}))
+    changes = {"announced_to": None, "excluded": {}, "improvements": []}
+    api.serve("/signals/validation", report(*results, **changes))
 
     assert "Too few calls to tell" in words(open_page(VALIDATION))
 
@@ -270,6 +317,18 @@ def test_an_api_that_is_not_running_is_explained(monkeypatch, page):
 
     assert not opened.exception
     assert "cannot be reached" in opened.error[0].value
+
+
+@pytest.mark.parametrize("page", [SIGNALS, VALIDATION])
+def test_an_api_that_never_answers_is_given_up_on(monkeypatch, silent_server, page):
+    monkeypatch.setenv("STOCK_API_URL", silent_server)
+    monkeypatch.syspath_prepend(APP.parent)
+    monkeypatch.setattr("api_client.READ_TIMEOUT", 0.3)
+
+    opened = open_page(page)
+
+    assert not opened.exception
+    assert "no answer within 0.3 seconds" in opened.error[0].value
 
 
 @pytest.mark.parametrize(

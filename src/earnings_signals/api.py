@@ -3,6 +3,7 @@ from Postgres without calling a model."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -32,10 +33,10 @@ NO_TABLES = (
     "`uv run signals-ingest-calls`, then `uv run signals-read`"
 )
 NO_REPORT = "no validation has been computed yet; run `uv run signals-validate`"
-OUTDATED = (
-    "a stored reading or report does not match this version; "
-    "run `uv run signals-read`, then `uv run signals-validate`"
+OLD_READINGS = (
+    "this Company's readings were made in an older format; run `uv run signals-read --redo`"
 )
+OLD_REPORT = "the latest validation was computed in an older format; run `uv run signals-validate`"
 UNAVAILABLE: dict[int | str, dict[str, Any]] = {
     503: {"description": "The earnings data cannot be read; `detail` says why."}
 }
@@ -70,6 +71,7 @@ class LatestCalls(BaseModel):
     industries: list[IndustryProgress]
     flag_score: int = Field(description="The Caution Score from which a Company is flagged.")
     weights: dict[SignalKind, int]
+    unreadable: int = Field(description="Readings left out: made in an older format.")
     calls: list[ReadCall] = Field(
         description="Each Company's latest read call, highest Caution Score first, then newest."
     )
@@ -89,16 +91,23 @@ def _earnings_tables(database_url: str) -> Iterator[psycopg.Connection]:
     except psycopg.Error as error:
         detail = f"the database is reachable but could not be read ({first_line(error)})"
         raise HTTPException(503, detail) from error
-    except ValidationError as error:
-        raise HTTPException(503, OUTDATED) from error
 
 
-def _read_calls(conn: psycopg.Connection, tickers: list[str]) -> list[ReadCall]:
+@dataclass(frozen=True)
+class StoredReadings:
+    """What a query for some Companies' readings found."""
+
+    calls: list[ReadCall]
+    # The Company of each reading whose stored shape is not this version's.
+    unreadable: list[Ticker]
+
+
+def _find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadings:
     """Every read call of `tickers`, by ticker, newest quarter first."""
     # One query: store.find_announcements would load every release's text for its time alone.
     rows = conn.execute(
         """
-        SELECT c.name, a.announced_at, r.reading
+        SELECT c.ticker, c.name, a.announced_at, r.reading
         FROM earnings.readings r
         JOIN companies c USING (cik)
         LEFT JOIN earnings.announcements a USING (cik, fiscal_quarter)
@@ -107,18 +116,26 @@ def _read_calls(conn: psycopg.Connection, tickers: list[str]) -> list[ReadCall]:
         """,
         (tickers,),
     ).fetchall()
-    return [
-        _read_call(name, announced_at, CallReading.model_validate(reading))
-        for name, announced_at, reading in rows
-    ]
+    found = StoredReadings([], [])
+    for ticker, name, announced_at, stored in rows:
+        try:
+            reading = CallReading.model_validate(stored)
+        except ValidationError:
+            found.unreadable.append(ticker)
+        else:
+            found.calls.append(_read_call(ticker, name, announced_at, reading))
+    return found
 
 
-def _read_call(name: str, announced_at: datetime | None, reading: CallReading) -> ReadCall:
-    group, industry = group_of(reading.ticker), industry_of(reading.ticker)
+def _read_call(
+    ticker: Ticker, name: str, announced_at: datetime | None, reading: CallReading
+) -> ReadCall:
+    # `ticker` is the Company's current one; the reading keeps the one it was made under.
+    group, industry = group_of(ticker), industry_of(ticker)
     if group is None or industry is None:
-        raise ValueError(f"{reading.ticker} is in no group")
+        raise ValueError(f"{ticker} is in no group")
     return ReadCall(
-        ticker=reading.ticker,
+        ticker=ticker,
         name=name,
         industry=industry,
         group=group,
@@ -156,15 +173,16 @@ def signals_router(database_url: str) -> APIRouter:
         """The latest read call of each Company in the group, and how many have none yet."""
         tickers = companies(group)
         with _earnings_tables(database_url) as conn:
-            newest_first = _read_calls(conn, tickers)
+            found = _find_readings(conn, tickers)
         latest: dict[str, ReadCall] = {}
-        for call in newest_first:
+        for call in found.calls:
             latest.setdefault(call.ticker, call)
         return LatestCalls(
             group=group,
-            industries=_progress(tickers, set(latest)),
+            industries=_progress(tickers, {*latest, *found.unreadable}),
             flag_score=FLAG_SCORE,
             weights=WEIGHTS,
+            unreadable=len(found.unreadable),
             calls=sorted(latest.values(), key=_rank),
         )
 
@@ -177,13 +195,19 @@ def signals_router(database_url: str) -> APIRouter:
         if group_of(ticker) is None:
             raise HTTPException(404, "this Company is in neither group, so its calls are not read")
         with _earnings_tables(database_url) as conn:
-            return _read_calls(conn, [ticker])
+            found = _find_readings(conn, [ticker])
+        if found.unreadable and not found.calls:
+            raise HTTPException(503, OLD_READINGS)
+        return found.calls
 
     @router.get("/validation", responses={404: {"description": "No validation computed yet."}})
     def validation() -> ValidationReport:
         """The latest Validation Report."""
         with _earnings_tables(database_url) as conn:
-            report = store.latest_report(conn)
+            try:
+                report = store.latest_report(conn)
+            except ValidationError as error:
+                raise HTTPException(503, OLD_REPORT) from error
         if report is None:
             raise HTTPException(404, NO_REPORT)
         return report

@@ -60,6 +60,7 @@ class Listing:
     industries: list[Industry]
     flag_score: int
     weights: dict[str, int]
+    unreadable: int
 
 
 def readable(name: str) -> str:
@@ -105,14 +106,16 @@ def parse_listing(body: dict[str, Any]) -> Listing:
         ],
         flag_score=int(body["flag_score"]),
         weights={str(kind): int(weight) for kind, weight in body["weights"].items()},
+        unreadable=int(body["unreadable"]),
     )
 
 
 def explain_score(listing: Listing) -> None:
     st.markdown(
-        "A higher caution score means management gave more warnings in the call that were in "
-        "neither the earnings release nor the previous call. It is not a price forecast and "
-        "not investment advice."
+        "The caution score adds up the warnings management gave in the call that were in "
+        "neither the earnings release nor the previous call. Kinds of warning weigh "
+        "differently: a guidance cut counts most. It is not a price forecast and not "
+        "investment advice."
     )
     with st.expander("How the score is made"):
         weights = ", ".join(f"{readable(k).lower()} {w}" for k, w in listing.weights.items())
@@ -224,6 +227,10 @@ def show_page() -> None:
     # Keyed by group: each group has its own industries.
     chosen = st.selectbox("Industry", [ALL, *names], format_func=readable, key=f"industry-{group}")
     show_progress([i for i in listing.industries if chosen in (ALL, i.name)])
+    if listing.unreadable:
+        count = listing.unreadable
+        readings = "1 reading was" if count == 1 else f"{count} readings were"
+        st.warning(f"{readings} made in an older format; run `signals-read --redo`.")
     calls = [call for call in listing.calls if chosen in (ALL, call.industry)]
     if not calls:
         st.info("No call has been read here yet.")

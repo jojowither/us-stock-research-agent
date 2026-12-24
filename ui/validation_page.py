@@ -32,6 +32,18 @@ class Result:
 
 
 @dataclass(frozen=True)
+class Improvement:
+    """What adding the signals to the baseline changed."""
+
+    weeks: str
+    days: int
+    change: float | None
+    low: float | None
+    high: float | None
+    newly_avoided: int
+
+
+@dataclass(frozen=True)
 class Report:
     computed: str
     announced_from: str
@@ -41,6 +53,10 @@ class Report:
     cost: float
     models: list[str]
     results: list[Result]
+    improvements: list[Improvement]
+
+    def improvement(self, weeks: str, days: int) -> Improvement | None:
+        return next((i for i in self.improvements if (i.weeks, i.days) == (weeks, days)), None)
 
     def find(self, rule: str, weeks: str, days: int) -> Result | None:
         wanted = (rule, weeks, days)
@@ -67,6 +83,17 @@ def parse_result(body: dict[str, Any]) -> Result:
     )
 
 
+def parse_improvement(body: dict[str, Any]) -> Improvement:
+    return Improvement(
+        weeks=str(body["weeks"]),
+        days=int(body["trading_days"]),
+        change=number(body["spread_change"]),
+        low=number(body["low"]),
+        high=number(body["high"]),
+        newly_avoided=int(body["newly_avoided"]),
+    )
+
+
 def parse_report(body: dict[str, Any]) -> Report:
     announced_to = body["announced_to"]
     return Report(
@@ -78,6 +105,7 @@ def parse_report(body: dict[str, Any]) -> Report:
         cost=float(body["round_trip_cost_percent"]),
         models=[str(model) for model in body["models"]],
         results=[parse_result(result) for result in body["results"]],
+        improvements=[parse_improvement(improvement) for improvement in body["improvements"]],
     )
 
 
@@ -85,10 +113,11 @@ def points(value: float | None, unit: str = "") -> str:
     return "–" if value is None else f"{value:+.2f}{unit}"
 
 
-def interval(result: Result) -> str:
-    if result.low is None or result.high is None:
-        return "Too few calls"
-    return f"{result.low:+.2f} to {result.high:+.2f}"
+def interval(low: float | None, high: float | None) -> str:
+    return "Too few calls" if low is None or high is None else f"{low:+.2f} to {high:+.2f}"
+
+
+NO_DIFFERENCE = "no difference shown: the 95% interval includes zero."
 
 
 def reading_of(result: Result) -> str:
@@ -97,12 +126,27 @@ def reading_of(result: Result) -> str:
     if result.spread is None or result.low is None or result.high is None:
         return f"{name}: too few calls to tell."
     if result.low <= 0 <= result.high:
-        return f"{name}: too few calls to tell. The 95% interval includes zero."
+        return f"{name}: {NO_DIFFERENCE}"
     did = "better" if result.spread > 0 else "worse"
     return (
         f"{name}: the kept calls did {did} than the avoided ones, and the 95% interval does "
         "not include zero."
     )
+
+
+def answer(improvement: Improvement | None) -> str:
+    """What the interval allows to be said about adding the signals."""
+    if improvement is None:
+        return "Too few calls to tell."
+    if improvement.newly_avoided == 0:
+        return "The signals changed nothing: they avoided no call that the baseline kept."
+    change, low, high = improvement.change, improvement.low, improvement.high
+    if change is None or low is None or high is None:
+        return "Too few calls to tell."
+    if low <= 0 <= high:
+        return NO_DIFFERENCE.capitalize()
+    did = "widened" if change > 0 else "narrowed"
+    return f"Adding the signals {did} the spread, and the 95% interval does not include zero."
 
 
 def show_table(results: list[Result]) -> None:
@@ -111,7 +155,7 @@ def show_table(results: list[Result]) -> None:
             {
                 "Rule": RULES[r.rule],
                 "Spread": points(r.spread),
-                "95% interval": interval(r),
+                "95% interval": interval(r.low, r.high),
                 "Avoided": r.avoided,
                 "Kept": r.kept,
                 "Avoided that lagged": "–" if r.lagging_share is None else f"{r.lagging_share:.0%}",
@@ -177,31 +221,37 @@ def show_intervals(results: list[Result]) -> None:
 
 def show_main(report: Report) -> None:
     st.subheader("Do the signals improve on the published numbers?", anchor=False)
-    baseline = report.find("baseline", "all", MAIN_DAYS)
-    combined = report.find("baseline_plus_signals", "all", MAIN_DAYS)
-    if baseline is None or combined is None:
-        st.info("Too few calls to tell: the report has no result at 5 trading days.")
-        return
-    if baseline.spread is None or combined.spread is None:
-        st.markdown("**Too few calls to tell.** At least one rule has no spread to compare.")
-    else:
-        st.markdown(
-            "Adding the signals changed the spread by "
-            f"**{points(combined.spread - baseline.spread, ' percentage points')}** after "
-            f"{MAIN_DAYS} trading days. The report has no interval for this change, so it "
-            "does not show that the signals helped or hurt."
-        )
-    for column, result in zip(st.columns(2), (baseline, combined), strict=True):
-        with column.container(border=True):
-            st.metric(f"{RULES[result.rule]}: spread", points(result.spread, " pts"))
-            st.markdown(f"95% interval: {interval(result)}")
-            st.markdown(f"Calls avoided: {result.avoided}, kept: {result.kept}")
-    st.markdown(f"- {reading_of(baseline)}\n- {reading_of(combined)}")
-    show_intervals([baseline, combined])
+    improvement = report.improvement("all", MAIN_DAYS)
+    st.markdown(f"**{answer(improvement)}**")
+    if improvement is not None:
+        with st.container(border=True):
+            st.metric(
+                f"Change in spread from adding the signals, after {MAIN_DAYS} trading days",
+                points(improvement.change, " pts"),
+            )
+            st.markdown(f"95% interval: {interval(improvement.low, improvement.high)}")
+            st.markdown(f"Calls only the signals avoided: {improvement.newly_avoided}")
     st.caption(
         "Spread: the average return of the kept calls minus that of the avoided calls, each "
         "relative to its peers. Above zero, the rule avoided the weaker shares."
     )
+
+    st.markdown("**Each rule on its own**")
+    results = [
+        result
+        for rule in ("baseline", "baseline_plus_signals")
+        if (result := report.find(rule, "all", MAIN_DAYS)) is not None
+    ]
+    if not results:
+        st.caption("The report has no result for this.")
+        return
+    for column, result in zip(st.columns(2), results, strict=False):
+        with column.container(border=True):
+            st.metric(f"{RULES[result.rule]}: spread", points(result.spread, " pts"))
+            st.markdown(f"95% interval: {interval(result.low, result.high)}")
+            st.markdown(f"Calls avoided: {result.avoided}, kept: {result.kept}")
+    st.markdown("\n".join(f"- {reading_of(result)}" for result in results))
+    show_intervals(results)
 
 
 def show_more(report: Report) -> None:
