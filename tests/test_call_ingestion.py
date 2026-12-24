@@ -193,21 +193,69 @@ def test_what_was_said_and_the_eps_results_are_stored(nvidia, run, source):
     assert (newest.reported_eps, newest.report_time) == (None, None)
 
 
-def test_the_limit_caps_requests_and_the_next_run_goes_on(nvidia, run, source, capsys):
+def test_the_limit_is_the_days_total_and_the_next_day_goes_on(nvidia, run, source, capsys):
     assert run("--limit", "2") == 0
     assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
     assert "; 3 requests remain, about 1 days at 25 a day" in capsys.readouterr().out
 
-    assert run("--limit", "2") == 0
-    assert source.asked == ["NVDA EPS", "NVDA 2027Q1"]
+    # Seconds before midnight in New York, and then a second after it.
+    midnight = datetime(2026, 12, 25, 5, 0, tzinfo=UTC)
+    assert run("--limit", "2", now=midnight - timedelta(seconds=1)) == 0
+    assert source.asked == []
+    captured = capsys.readouterr()
+    assert captured.out.startswith("today's requests are already made; stored 0 transcripts")
+    assert "; 3 requests remain" in captured.out
 
-    assert run() == 0
-    assert source.asked == ["NVDA 2026Q4"]
+    assert run("--limit", "3", now=midnight - timedelta(seconds=1)) == 0
+    assert source.asked == ["NVDA EPS"]
+
+    assert run("--limit", "2", now=midnight + timedelta(seconds=1)) == 0
+    assert source.asked == ["NVDA 2027Q1", "NVDA 2026Q4"]
     capsys.readouterr()
 
-    assert run("NVDA") == 0
+    assert run("NVDA", now=midnight + timedelta(seconds=1)) == 0
     assert source.asked == []
     assert capsys.readouterr().out.startswith("nothing to fetch: ")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [httpx.Response(503), httpx.Response(200, json={"Error Message": "Invalid API call."})],
+    ids=["no-answer", "refused"],
+)
+def test_failed_requests_count_towards_the_day(nvidia, run, source, answer):
+    source.answers["NVDA 2027Q3"] = answer
+
+    assert run("--limit", "2") == 1
+    assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
+    assert run("--limit", "2") == 0
+    assert source.asked == []
+
+
+def test_an_item_that_keeps_failing_goes_last_and_is_asked_for_less_and_less(nvidia, run, source):
+    source.answers["NVDA 2027Q3"] = message("Error Message", "Invalid API call.")
+    asked_after = []
+    for days in range(41):
+        # One request a day: the failing item must not take every one of them.
+        run("NVDA", "--limit", "1", now=NOW + timedelta(days=days))
+        if "NVDA 2027Q3" in source.asked:
+            asked_after.append(days)
+    # Days 1 to 4 went to the other four items; then the waits are 3, 7, 14 and 14 days.
+    assert asked_after == [0, 5, 8, 15, 29]
+
+
+def test_an_item_that_failed_yields_its_place_only_when_the_item_is_at_fault(nvidia, run, source):
+    source.answers["NVDA 2027Q3"] = httpx.Response(503)
+    for _ in range(5):
+        assert run("NVDA", "--limit", "1", now=NOW) in (0, 1)
+        with psycopg.connect(nvidia) as conn:
+            # Each on a day of its own, so that one request a day is left.
+            conn.execute("UPDATE earnings.source_requests SET asked_at = asked_at - interval '1d'")
+        assert source.asked == ["NVDA 2027Q3"]
+
+    # No answer five times over: perhaps it is this request that the source cannot take.
+    assert run("NVDA", "--limit", "1", now=NOW) == 0
+    assert source.asked == ["NVDA 2027Q2"]
 
 
 def test_each_item_is_committed_before_the_next_request(nvidia, source):
@@ -215,7 +263,9 @@ def test_each_item_is_committed_before_the_next_request(nvidia, source):
 
     def respond(request: httpx.Request) -> httpx.Response:
         with psycopg.connect(nvidia) as conn:
-            committed.append(len(store.transcript_checks(conn, "NVDA")))
+            stored = len(store.transcript_checks(conn, "NVDA"))
+            assert store.requests_since(conn, NOW) == stored
+            committed.append(stored)
         return source.respond(request)
 
     transport = httpx.MockTransport(respond)
@@ -280,38 +330,50 @@ def test_an_old_transcript_is_asked_for_once(earnings_database, run, source):
     assert source.asked == []
 
 
-OLDER_EPS_ONLY = {
-    "symbol": "NVDA",
-    "quarterlyEarnings": [
-        quarter_ended("2026-07-31", "2026-08-18"),
-        quarter_ended("2026-04-30", "2026-05-19"),
-    ],
-}
+OLDER_QUARTERS = [
+    quarter_ended("2026-07-31", "2026-08-18"),
+    quarter_ended("2026-04-30", "2026-05-19"),
+]
+OLDER_EPS_ONLY = {"symbol": "NVDA", "quarterlyEarnings": OLDER_QUARTERS}
+
+
+def eps_answer(*quarters: dict) -> httpx.Response:
+    return httpx.Response(200, json={"symbol": "NVDA", "quarterlyEarnings": quarters})
 
 
 @pytest.mark.parametrize(
-    ("answer", "exit_code"),
+    "answer",
     [
-        (httpx.Response(200, json=OLDER_EPS_ONLY), 0),
-        (httpx.Response(200, json={}), 0),
-        (httpx.Response(200, json={"symbol": "NVDA"}), 1),
-        (httpx.Response(200, json={"Error Message": "Invalid API call."}), 1),
+        httpx.Response(200, json=OLDER_EPS_ONLY),
+        httpx.Response(200, json={}),
+        eps_answer(*OLDER_QUARTERS, quarter_ended("2026-10-31", "2026-11-17", eps="None")),
+        eps_answer(
+            *OLDER_QUARTERS,
+            {**quarter_ended("2026-10-31", "2026-11-17"), "estimatedEPS": "None"},
+        ),
     ],
-    ids=["lacks-the-newest", "has-none", "unreadable", "refused"],
+    ids=["lacks-the-newest", "has-none", "no-reported-eps", "no-estimate"],
 )
-def test_eps_the_source_lacks_is_asked_for_weekly(nvidia, run, source, answer, exit_code):
+def test_eps_the_source_lacks_is_asked_for_weekly_for_two_months(nvidia, run, source, answer):
     source.answers["NVDA EPS"] = answer
     asked_after = []
-    for days in range(16):
+    for days in range(80):
         # Each run seconds earlier than the last, as a daily schedule may be.
-        code = run("NVDA", now=NEWEST + timedelta(days=days, hours=1, seconds=-days))
+        assert run("NVDA", now=NEWEST + timedelta(days=days, hours=1, seconds=-days)) == 0
         if "NVDA EPS" in source.asked:
             asked_after.append(days)
-            assert code == exit_code
-        else:
-            assert code == 0
 
-    assert asked_after == [0, 7, 14]
+    assert asked_after == [0, 7, 14, 21, 28, 35, 42, 49, 56]
+
+
+def test_eps_for_an_old_announcement_is_asked_for_once(earnings_database, run, source):
+    announce(earnings_database, "NVDA", 1, newest=datetime(2026, 5, 19, 20, tzinfo=UTC), count=1)
+    source.answers["NVDA EPS"] = httpx.Response(200, json={})
+
+    assert run("NVDA") == 0
+    assert source.asked == ["NVDA 2027Q3", "NVDA EPS"]
+    assert run("NVDA", now=NOW + timedelta(days=30)) == 0
+    assert source.asked == []
 
 
 def test_a_new_announcement_is_asked_for_at_once(nvidia, run, source):
@@ -388,7 +450,6 @@ def message(name: str, text: str) -> httpx.Response:
 @pytest.mark.parametrize(
     ("answer", "reason"),
     [
-        (httpx.Response(404), "Alpha Vantage answered 404 Not Found"),
         (httpx.Response(503), "Alpha Vantage answered 503 Service Unavailable"),
         (
             httpx.Response(200, text="<html>Busy</html>"),
@@ -417,7 +478,7 @@ def message(name: str, text: str) -> httpx.Response:
         ),
     ],
     ids=[
-        "404", "503", "not-json", "not-an-object", "no-transcript-field", "another-call",
+        "503", "not-json", "not-an-object", "no-transcript-field", "another-call",
         "refused-by-the-database", "refused", "unreachable",
     ],
 )  # fmt: skip
@@ -475,7 +536,7 @@ def test_unusable_eps_results_leave_the_stored_ones(nvidia, run, source, capsys,
 
     captured = capsys.readouterr()
     assert captured.err == f"signals-ingest-calls: NVDA: EPS results: {reason}\n"
-    assert "; 0 requests remain" in captured.out
+    assert "; 1 requests remain" in captured.out
     with psycopg.connect(nvidia) as conn:
         assert store.find_eps_results(conn, "NVDA") == [stored]
 
@@ -506,8 +567,15 @@ def test_unusable_eps_results_leave_the_stored_ones(nvidia, run, source, capsys,
             1,
             "Alpha Vantage asks for slower requests; try again",
         ),
+        (httpx.Response(429), 1, "Alpha Vantage answered 429 Too Many Requests"),
+        (httpx.Response(403), 1, "Alpha Vantage answered 403 Forbidden"),
+        (
+            message("Information", "This is a premium endpoint. See our plans."),
+            1,
+            "Alpha Vantage refused the request (This is a premium endpoint. See our plans.)",
+        ),
     ],
-    ids=["bad-key", "demo-key", "too-fast"],
+    ids=["bad-key", "demo-key", "too-fast", "429", "403", "premium"],
 )
 def test_a_refusal_every_request_would_meet_ends_the_run(
     nvidia, run, source, capsys, answer, exit_code, reason
@@ -520,6 +588,33 @@ def test_a_refusal_every_request_would_meet_ends_the_run(
     assert captured.err == f"signals-ingest-calls: {reason}\n"
     assert "stored 1 transcripts" in captured.out
     assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
+
+    # The item was not at fault, so it is still the next one.
+    del source.answers["NVDA 2027Q2"]
+    assert run("NVDA") == 0
+    assert source.asked[0] == "NVDA 2027Q2"
+
+
+def test_a_source_that_is_down_ends_the_run_after_two_requests(nvidia, run, source, capsys):
+    source.answers["NVDA 2027Q3"] = httpx.Response(500)
+    source.answers["NVDA 2027Q2"] = httpx.ConnectError("no route to host")
+
+    assert run("NVDA") == 1
+
+    captured = capsys.readouterr()
+    assert captured.out.startswith("stopped after 2 requests in a row without an answer; ")
+    assert len(captured.err.splitlines()) == 2
+    assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
+
+
+def test_an_answer_between_two_server_faults_lets_the_run_go_on(nvidia, run, source):
+    source.answers["NVDA 2027Q3"] = httpx.Response(500)
+    source.answers["NVDA 2027Q2"] = message("Error Message", "Invalid API call.")
+    source.answers["NVDA EPS"] = httpx.Response(500)
+
+    assert run("NVDA") == 1
+
+    assert len(source.asked) == 5
 
 
 def test_a_lost_database_ends_the_run_before_more_requests_are_spent(nvidia, run, source, capsys):

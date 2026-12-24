@@ -200,6 +200,8 @@ def test_a_retry_of_the_calls_step_asks_only_for_what_failed(announced, capsys):
         ("our standard API rate limit is 25 requests per day", 0),
         ("the parameter apikey is invalid or missing", 2),
         ("Invalid API call", 1),
+        ("This is a premium endpoint", 1),
+        ("Please request more sparingly (1 request per second)", 75),
     ],
 )
 def test_the_calls_step_exits_by_what_the_refusal_means(announced, message, exit_code):
@@ -208,3 +210,9 @@ def test_the_calls_step_exits_by_what_the_refusal_means(announced, message, exit
     )
 
     assert ingest_task.main(["calls"], transport=transport, calls_gap=0) == exit_code
+
+
+def test_the_calls_step_exits_75_when_the_source_is_down(announced):
+    transport = httpx.MockTransport(lambda request: httpx.Response(503))
+
+    assert ingest_task.main(["calls"], transport=transport, calls_gap=0) == 75
