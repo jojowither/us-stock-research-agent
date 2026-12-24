@@ -1,8 +1,10 @@
 """Which warnings management gave on the latest earnings calls, with the words behind each."""
 
 import textwrap
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -15,10 +17,23 @@ SOURCES = {
     "previous_call": "Previous call",
     "release": "Earnings release",
 }
+GUIDANCE = {
+    "raised": "raised",
+    "maintained": "maintained",
+    "lowered": "lowered",
+    "none": "none. The release gives no outlook, or only a first one for a new period",
+}
 INDUSTRIES = {"evtol": "eVTOL"}
 # A quote is one or two sentences; anything longer is cut, so no transcript is ever shown.
 MAX_QUOTE_LENGTH = 320
 ALL = "All industries"
+UNKNOWN = "Unknown"
+
+
+@dataclass(frozen=True)
+class Quote:
+    source: str
+    words: str
 
 
 @dataclass(frozen=True)
@@ -26,7 +41,21 @@ class Signal:
     kind: str
     new_in_call: bool
     explanation: str
-    evidence: list[tuple[str, str]]
+    evidence: list[Quote]
+    # What a guidance cut lowered, when the reading says so.
+    lowered: str | None
+    earlier_outlook: Quote | None
+
+
+@dataclass(frozen=True)
+class Published:
+    """The numbers around a call; None where the API has none."""
+
+    eps: tuple[Decimal, Decimal] | None
+    reaction_from: str | None
+    entry_day: str | None
+    reaction: float | None
+    against_peers: float | None
 
 
 @dataclass(frozen=True)
@@ -41,12 +70,23 @@ class Call:
     signals: list[Signal]
     had_previous_call: bool
     had_release: bool
+    release_guidance: str
+    # False for a reading from before this was asked.
+    earlier_outlook_asked: bool
+    # Only a Company's own calls have it, not the list.
+    published: Published | None
+    # Only the list has it; None there when that fiscal quarter is not read.
+    previous_score: int | None
     # The newest announced fiscal quarter and its date, when that one is not read yet.
     newer_unread: tuple[str, str] | None
 
     @property
     def new_signals(self) -> str:
-        return ", ".join(readable(s.kind) for s in self.signals if s.new_in_call) or "None"
+        return kinds(s for s in self.signals if s.new_in_call)
+
+    @property
+    def known_signals(self) -> str:
+        return kinds(s for s in self.signals if not s.new_in_call)
 
 
 @dataclass(frozen=True)
@@ -70,16 +110,47 @@ def readable(name: str) -> str:
     return INDUSTRIES.get(name) or name.replace("_", " ").capitalize()
 
 
+def kinds(signals: Iterable[Signal]) -> str:
+    return ", ".join(dict.fromkeys(readable(signal.kind) for signal in signals)) or "None"
+
+
 def announced_on(announced_at: str | None) -> str:
     """The announcement's date where the shares trade; a UTC date can be a day later."""
     if announced_at is None:
-        return "Unknown"
+        return UNKNOWN
     return f"{datetime.fromisoformat(announced_at).astimezone(ZoneInfo('America/New_York')):%F}"
 
 
+def parse_quote(body: dict[str, Any]) -> Quote:
+    return Quote(str(body["source"]), str(body["quote"]))
+
+
+def parse_signal(body: dict[str, Any]) -> Signal:
+    lowered, earlier = body["lowered"], body["earlier_outlook"]
+    return Signal(
+        kind=str(body["kind"]),
+        new_in_call=bool(body["new_in_call"]),
+        explanation=str(body["explanation"]),
+        evidence=[parse_quote(quote) for quote in body["evidence"]],
+        lowered=None if lowered is None else str(lowered),
+        earlier_outlook=None if earlier is None else parse_quote(earlier),
+    )
+
+
+def parse_published(body: dict[str, Any]) -> Published:
+    eps = body["eps"]
+    return Published(
+        eps=None if eps is None else (Decimal(eps["reported"]), Decimal(eps["estimated"])),
+        reaction_from=body["reaction_from"],
+        entry_day=body["entry_day"],
+        reaction=body["reaction"],
+        against_peers=body["reaction_vs_peers"],
+    )
+
+
 def parse_call(body: dict[str, Any]) -> Call:
-    # Only the list has it: a Company's own calls leave it out.
-    newer = body.get("newer_unread")
+    # The list and a Company's own calls each leave out what only the other has.
+    newer, published = body.get("newer_unread"), body.get("published")
     return Call(
         ticker=str(body["ticker"]),
         name=str(body["name"]),
@@ -88,17 +159,13 @@ def parse_call(body: dict[str, Any]) -> Call:
         announced=announced_on(body["announced_at"]),
         score=int(body["caution_score"]),
         flagged=bool(body["flagged"]),
-        signals=[
-            Signal(
-                kind=str(signal["kind"]),
-                new_in_call=bool(signal["new_in_call"]),
-                explanation=str(signal["explanation"]),
-                evidence=[(str(e["source"]), str(e["quote"])) for e in signal["evidence"]],
-            )
-            for signal in body["signals"]
-        ],
+        signals=[parse_signal(signal) for signal in body["signals"]],
         had_previous_call=bool(body["had_previous_call"]),
         had_release=bool(body["had_release"]),
+        release_guidance=str(body["release_guidance"]),
+        earlier_outlook_asked=bool(body["earlier_outlook_asked"]),
+        published=published and parse_published(published),
+        previous_score=body.get("previous_score"),
         newer_unread=newer and (str(newer["fiscal_quarter"]), announced_on(newer["announced_at"])),
     )
 
@@ -134,19 +201,72 @@ def explain_score(listing: Listing) -> None:
         )
 
 
-def show_signal(signal: Signal) -> None:
+def show_quote(quote: Quote, title: str = "") -> None:
+    short = textwrap.shorten(quote.words, MAX_QUOTE_LENGTH, placeholder=" … (shortened)")
+    st.caption(f"{title}{SOURCES.get(quote.source, readable(quote.source))}, word for word:")
+    # st.text, not Markdown: a model's words and a quote are shown exactly as written.
+    st.text(f"“{short}”")
+
+
+def show_signal(signal: Signal, *, earlier_outlook_asked: bool) -> None:
     status = "New in the call" if signal.new_in_call else "Already known, not counted"
+    lowered = f" · Lowered: {readable(signal.lowered).lower()}" if signal.lowered else ""
     with st.container(border=True):
-        st.markdown(f"**{readable(signal.kind)}** · {status}")
-        # st.text, not Markdown: a model's words and a quote are shown exactly as written.
+        st.markdown(f"**{readable(signal.kind)}**{lowered} · {status}")
         st.text(signal.explanation)
-        for source, quote in signal.evidence:
-            short = textwrap.shorten(quote, MAX_QUOTE_LENGTH, placeholder=" … (shortened)")
-            st.caption(f"{SOURCES.get(source, readable(source))}, word for word:")
-            st.text(f"“{short}”")
+        if signal.earlier_outlook is not None:
+            earlier, now = st.columns(2)
+            with earlier:
+                show_quote(signal.earlier_outlook, "Earlier outlook. ")
+            with now:
+                for quote in signal.evidence:
+                    show_quote(quote, "New outlook. ")
+            return
+        if signal.kind == "guidance_cut" and signal.new_in_call and earlier_outlook_asked:
+            st.caption("Earlier outlook not found.")
+        for quote in signal.evidence:
+            show_quote(quote)
+
+
+def eps_in_words(eps: tuple[Decimal, Decimal] | None) -> str:
+    if eps is None:
+        return "not known"
+    reported, estimated = eps
+    if reported == estimated:
+        return f"{reported}, as estimated"
+    side = "above" if reported > estimated else "below"
+    return f"{reported}, {side} the estimate of {estimated}"
+
+
+def reaction_in_words(numbers: Published) -> str:
+    if numbers.reaction is None:
+        return "not known"
+    peers = (
+        "not known against its peers, fewer than 5 peers with prices"
+        if numbers.against_peers is None
+        else f"{numbers.against_peers:+.2f}% against its peers"
+    )
+    return (
+        f"{numbers.reaction:+.2f}%, {peers} (close of {numbers.reaction_from} to close of "
+        f"{numbers.entry_day})"
+    )
+
+
+def show_published(call: Call, numbers: Published) -> None:
+    guidance = GUIDANCE.get(call.release_guidance, call.release_guidance)
+    st.markdown(
+        f"""
+- **Earnings per share:** {eps_in_words(numbers.eps)}
+- **Outlook in the release:** {guidance if call.had_release else "not known"}
+- **Share's reaction:** {reaction_in_words(numbers)}
+- **Entry day:** {f"{numbers.entry_day}, at the close" if numbers.entry_day else "not known"}
+"""
+    )
 
 
 def show_call(call: Call) -> None:
+    if call.published is not None:
+        show_published(call, call.published)
     missing = [
         text
         for text, had in (
@@ -162,7 +282,7 @@ def show_call(call: Call) -> None:
     if not call.signals:
         st.markdown("No warning was found in this call.")
     for signal in call.signals:
-        show_signal(signal)
+        show_signal(signal, earlier_outlook_asked=call.earlier_outlook_asked)
 
 
 def summary(call: Call) -> str:
@@ -218,16 +338,18 @@ def show_list(calls: list[Call]) -> None:
         [
             {
                 "Company": f"{call.ticker} · {call.name}",
-                "Score": call.score,
-                "Flagged": "Yes" if call.flagged else "No",
-                "Fiscal quarter": call.fiscal_quarter,
                 "Announced": call.announced,
+                "Score": call.score,
+                "Previous score": "–" if call.previous_score is None else str(call.previous_score),
+                "Flagged": "Yes" if call.flagged else "No",
+                "New signals": call.new_signals,
+                "Known, not counted": call.known_signals,
+                "Fiscal quarter": call.fiscal_quarter,
                 **(
                     {"Not read yet": call.newer_unread[0] if call.newer_unread else ""}
                     if late
                     else {}
                 ),
-                "New signals": call.new_signals,
             }
             for call in calls
         ],
@@ -237,14 +359,29 @@ def show_list(calls: list[Call]) -> None:
     )
 
 
+def announced_since(calls: list[Call], since: date) -> list[Call]:
+    """The calls announced from `since` on; names the Companies whose newer one is not read."""
+    recent = [call for call in calls if call.announced != UNKNOWN and call.announced >= f"{since}"]
+    waiting = [
+        call.ticker
+        for call in calls
+        if call not in recent
+        and call.newer_unread is not None
+        and call.newer_unread[1] >= f"{since}"
+    ]
+    if waiting:
+        st.caption(f"Announced since {since} but not read yet: {', '.join(waiting)}.")
+    return recent
+
+
 def show_page() -> None:
     group = st.segmented_control(
         "Group", list(GROUPS), format_func=GROUPS.__getitem__, default="validation", required=True
     )
     if group == "watch":
         st.warning(
-            "Signals for the watch group are not validated. Nothing here has been measured "
-            "against share prices, and the validation page does not cover these companies."
+            "Signals for the watch group are not validated. These signals have not been tested "
+            "against later share prices, and the validation page does not cover these companies."
         )
     listing = fetch("/signals/calls", parse_listing, group=group)
     explain_score(listing)
@@ -267,11 +404,24 @@ def show_page() -> None:
     if not calls:
         st.info("No call has been read here yet.")
         return
+    since = st.date_input("Announced on or after", value=None, format="YYYY-MM-DD")
+    if since is not None:
+        calls = announced_since(calls, since)
+    if not calls:
+        st.info(f"No call listed here was announced on or after {since}.")
+        return
     show_list(calls)
 
     listed = {call.ticker: call for call in calls}
+    # Set each time: Streamlit forgets the choice when the list of options changes.
+    if (kept := st.session_state.get("company")) not in listed:
+        kept = calls[0].ticker
+    st.session_state["company"] = kept
     ticker = st.selectbox(
-        "Company to look at", list(listed), format_func=lambda t: f"{t} · {listed[t].name}"
+        "Company to look at",
+        list(listed),
+        format_func=lambda t: f"{t} · {listed[t].name}",
+        key="company",
     )
     show_company(listed[ticker])
 

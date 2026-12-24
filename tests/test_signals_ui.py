@@ -1,5 +1,9 @@
+import csv
+import importlib
+import io
 import json
 import threading
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -12,12 +16,28 @@ SIGNALS, VALIDATION = "signals_page.py", "validation_page.py"
 TRICKY = "Costs of $5 to $6, *maybe* [more](http://x.test) :smile: <b>later</b>."
 
 
-def signal(kind="customer_delay", new=True, quote="Made up words.", source="call") -> dict:
+def signal(
+    kind="customer_delay", new=True, quote="Made up words.", source="call", **changes
+) -> dict:
     return {
         "kind": kind,
         "new_in_call": new,
         "explanation": f"Made up: {kind}.",
         "evidence": [{"source": source, "quote": quote}],
+        "lowered": None,
+        "earlier_outlook": None,
+        **changes,
+    }
+
+
+def published(**changes) -> dict:
+    return {
+        "eps": {"reported": "1.10", "estimated": "1.00"},
+        "reaction_from": "2026-11-17",
+        "entry_day": "2026-11-18",
+        "reaction": -10.0,
+        "reaction_vs_peers": -12.0,
+        **changes,
     }
 
 
@@ -35,7 +55,11 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
         "signals": [signal()] if signals is None else signals,
         "had_previous_call": True,
         "had_release": True,
+        "release_guidance": "maintained",
+        "earlier_outlook_asked": True,
         "newer_unread": None,
+        "previous_score": None,
+        "published": published(),
         **changes,
     }
 
@@ -63,12 +87,13 @@ def result(rule: str, spread, low, high, weeks="all", days=5) -> dict:
         "avoided": 12,
         "kept": 34,
         "avoided_mean": None if spread is None else -spread,
-        "kept_mean": 0.0,
+        "kept_mean": 0.25,
         "spread": spread,
         "spread_low": low,
         "spread_high": high,
         "avoided_lagging_share": None if spread is None else 0.55,
-        "kept_mean_after_costs": -0.2,
+        "kept_mean_after_costs": 0.05,
+        "kept_mean_after_hedged_costs": -0.15,
     }
 
 
@@ -83,6 +108,34 @@ def improvement(change, low, high, newly_avoided=14, weeks="all", days=5) -> dic
     }
 
 
+def measured(ticker="NVDA", **changes) -> dict:
+    return {
+        "ticker": ticker,
+        "fiscal_quarter": "2027Q3",
+        "announced_at": "2026-11-18T01:20:00Z",
+        "entry_day": "2026-11-18",
+        "main": {
+            "trading_days": 5,
+            "exit_day": "2026-11-25",
+            "own": -4.125,
+            "peers_mean": 1.5,
+            "relative": -5.625,
+        },
+        "secondary": None,
+        "peers": [
+            {"ticker": "AMD", "percent": -1.0, "announced": False},
+            {"ticker": "AVGO", "percent": 4.0, "announced": True},
+        ],
+        "caution_score": 3,
+        "avoided_by": ["baseline_plus_signals", "signals_only"],
+        "read_at": "2026-12-20T09:30:00Z",
+        "in_time": False,
+        "opening_gap": -2.5,
+        "cost_percent": 0.31,
+        **changes,
+    }
+
+
 def report(*results: dict, **changes) -> dict:
     return {
         "created_at": "2026-12-24T10:00:00Z",
@@ -90,10 +143,13 @@ def report(*results: dict, **changes) -> dict:
         "announced_to": "2026-11-20",
         "calls": 46,
         "excluded": {"no price": 3, "no estimate": 4},
-        "round_trip_cost_percent": 0.2,
+        "position_usd": 1_000_000,
         "models": ["made-up-model"],
         "results": list(results),
         "improvements": [improvement(0.6, -0.4, 1.5)],
+        "in_time_results": [],
+        "in_time_improvement": improvement(None, None, None, newly_avoided=0),
+        "measured": [],
         "notes": [],
         **changes,
     }
@@ -166,6 +222,165 @@ def test_the_calls_are_listed_and_the_first_company_is_shown_with_its_quotes(api
     assert "1 of 50 companies have a read call" in shown
     assert not page.warning
     assert "2027Q2 · Announced 2026-11-17 · Caution score 0" in [e.label for e in page.expander]
+
+
+def show_own(api, **changes) -> AppTest:
+    own = call(**changes)
+    api.serve("/signals/calls", listing(own))
+    api.serve("/signals/calls/NVDA", [own])
+    return open_page(SIGNALS)
+
+
+def test_a_call_is_shown_with_its_published_numbers(api):
+    shown = words(show_own(api))
+
+    assert "**Earnings per share:** 1.10, above the estimate of 1.00" in shown
+    assert "**Outlook in the release:** maintained" in shown
+    assert (
+        "**Share's reaction:** -10.00%, -12.00% against its peers (close of 2026-11-17 to close "
+        "of 2026-11-18)"
+    ) in shown
+    assert "**Entry day:** 2026-11-18" in shown
+    assert "not known" not in shown
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [("0.90", "0.90, below the estimate of 1.00"), ("1.00", "1.00, as estimated")],
+)
+def test_earnings_per_share_are_compared_with_the_estimate(api, reported, expected):
+    eps = {"reported": reported, "estimated": "1.00"}
+
+    assert expected in words(show_own(api, published=published(eps=eps)))
+
+
+def test_published_numbers_that_are_missing_are_not_known(api):
+    nothing = dict.fromkeys(published())
+    page = show_own(api, had_release=False, release_guidance="none", published=nothing)
+
+    shown = words(page)
+    for name in ("Earnings per share", "Outlook in the release", "Share's reaction", "Entry day"):
+        assert f"**{name}:** not known" in shown
+
+
+def test_too_few_peers_leave_the_shares_own_reaction(api):
+    shown = words(show_own(api, published=published(reaction_vs_peers=None)))
+
+    assert "-10.00%, not known against its peers, fewer than 5 peers with prices" in shown
+
+
+def test_a_release_without_an_outlook_is_explained(api):
+    shown = words(show_own(api, release_guidance="none"))
+
+    assert "none. The release gives no outlook, or only a first one for a new period" in shown
+
+
+def test_a_guidance_cut_shows_what_was_lowered_next_to_the_earlier_outlook(api):
+    cut = signal(
+        "guidance_cut",
+        quote="We now expect 90.",
+        lowered="cash_flow",
+        earlier_outlook={"source": "previous_call", "quote": "We expect $100 to $110."},
+    )
+
+    page = show_own(api, signals=[cut])
+
+    shown = words(page)
+    assert "**Guidance cut** · Lowered: cash flow · New in the call" in shown
+    earlier, now = page.columns
+    assert earlier.caption[0].value == "Earlier outlook. Previous call, word for word:"
+    assert earlier.text[0].value == "“We expect $100 to $110.”"
+    assert now.caption[0].value == "New outlook. This call, word for word:"
+    assert now.text[0].value == "“We now expect 90.”"
+    assert "not found" not in shown
+
+
+@pytest.mark.parametrize(
+    ("kind", "new", "lowered", "asked", "said"),
+    [
+        ("guidance_cut", True, "revenue", True, True),
+        ("guidance_cut", True, None, True, True),
+        ("guidance_cut", False, "revenue", True, False),
+        ("guidance_cut", True, None, False, False),
+        ("customer_delay", True, None, True, False),
+    ],
+)
+def test_a_new_cut_without_an_earlier_outlook_says_so(api, kind, new, lowered, asked, said):
+    found = signal(kind, new, lowered=lowered)
+
+    shown = words(show_own(api, signals=[found], earlier_outlook_asked=asked))
+
+    assert ("Earlier outlook not found." in shown) == said
+    assert ("Lowered: revenue" in shown) == (lowered is not None)
+
+
+def test_the_list_shows_the_previous_score_and_the_signals_not_counted(api):
+    known = [signal(), signal("cautious_tone", False), signal("cautious_tone", False)]
+    calls = [call(signals=known, previous_score=3), call("AMD", "2026Q3", 0, [])]
+    api.serve("/signals/calls", listing(*calls))
+    api.serve("/signals/calls/NVDA", calls[:1])
+
+    table = open_page(SIGNALS).dataframe[0].value
+
+    assert list(table["Previous score"]) == ["3", "–"]
+    assert list(table["New signals"]) == ["Customer delay", "None"]
+    assert list(table["Known, not counted"]) == ["Cautious tone", "None"]
+
+
+def test_the_list_can_be_limited_to_recent_announcements(api):
+    newer = {"fiscal_quarter": "2026Q3", "announced_at": "2026-11-18T22:00:00Z"}
+    waiting = call("INTC", "2026Q2", announced_at="2026-08-04T21:00:00Z", newer_unread=newer)
+    # 2026-11-17 in US Eastern time.
+    calls = [call("AMD", "2026Q3"), waiting, call("TXN", announced_at=None), call()]
+    calls[3]["announced_at"] = "2026-11-16T21:00:00Z"
+    api.serve("/signals/calls", listing(*calls))
+    api.serve("/signals/calls/AMD", calls[:1])
+
+    page = open_page(SIGNALS)
+    assert len(page.dataframe[0].value) == 4
+    page.date_input[0].set_value(date(2026, 11, 17)).run()
+
+    assert list(page.dataframe[0].value["Company"]) == ["AMD · AMD (made up)"]
+    assert page.subheader[0].value == "AMD (made up) (AMD)"
+    assert "Announced since 2026-11-17 but not read yet: INTC." in words(page)
+
+    page.date_input[0].set_value(date(2026, 12, 1)).run()
+    assert not page.dataframe
+    assert "No call listed here was announced on or after 2026-12-01" in page.info[0].value
+
+
+def test_a_company_without_a_date_is_named_when_its_newer_call_is_not_read(api):
+    newer = {"fiscal_quarter": "2026Q3", "announced_at": "2026-12-01T22:00:00Z"}
+    undated = call("INTC", "2026Q2", announced_at=None, newer_unread=newer)
+    api.serve("/signals/calls", listing(call(), undated))
+    api.serve("/signals/calls/NVDA", [call()])
+
+    page = open_page(SIGNALS)
+    page.date_input[0].set_value(date(2026, 11, 1)).run()
+
+    assert "Announced since 2026-11-01 but not read yet: INTC." in words(page)
+
+
+def test_the_chosen_company_stays_while_it_is_listed(api):
+    recent = "2026-12-02T01:20:00Z"
+    calls = [call("AMD", announced_at=recent), call("TXN", announced_at=recent), call()]
+    api.serve("/signals/calls", listing(*calls))
+    for own in calls:
+        api.serve(f"/signals/calls/{own['ticker']}", [own])
+
+    page = open_page(SIGNALS)
+    page.selectbox[1].set_value("TXN").run()
+    page.date_input[0].set_value(date(2026, 12, 1)).run()
+    assert page.selectbox[1].value == "TXN"
+    assert page.subheader[0].value == "TXN (made up) (TXN)"
+
+    page.date_input[0].set_value(None).run()
+    assert page.selectbox[1].value == "TXN"
+
+    page.selectbox[1].set_value("NVDA").run()
+    page.date_input[0].set_value(date(2026, 12, 1)).run()
+    assert page.selectbox[1].value == "AMD"
+    assert page.subheader[0].value == "AMD (made up) (AMD)"
 
 
 def test_another_company_can_be_chosen(api):
@@ -244,6 +459,8 @@ def test_the_watch_group_is_marked_as_not_validated(api):
 
     assert not page.exception
     assert "not validated" in page.warning[0].value
+    # A share's reaction is shown below it, so it must not say that no price was looked at.
+    assert "have not been tested against later share prices" in page.warning[0].value
     assert "/signals/calls?group=watch" in api.requests
 
 
@@ -289,19 +506,19 @@ def test_the_validation_leads_with_the_main_comparison(api):
     assert [metric.value for metric in page.metric] == ["+0.60 pts", "+0.90 pts", "+1.50 pts"]
     assert "Calls avoided: 12, kept: 34" in shown
     assert "46 calls measured, 7 left out" in shown
-    _, all_rules, macro, later, costs, excluded = (table.value for table in page.dataframe)
+    costs, _, all_rules, macro, later, excluded = (table.value for table in page.dataframe)
     assert list(all_rules["Rule"]) == ["Published numbers", "Numbers + signals"]
     assert list(all_rules["95% interval"]) == ["-0.80 to +2.70", "+0.10 to +3.00"]
     assert list(later["Spread"]) == ["+2.10"]
     assert list(macro["95% interval"]) == ["Too few calls"]
-    assert list(costs["After costs"]) == ["-0.20", "-0.20", "-0.20"]
+    assert list(costs["After buying"]) == ["+0.05", "+0.05", "+0.05"]
     assert dict(zip(excluded["Reason"], excluded["Calls"], strict=True)) == {
         "no price": 3,
         "no estimate": 4,
     }
 
 
-def test_the_caveats_are_shown_as_written_right_under_the_main_result(api):
+def test_every_caveat_is_shown_as_written_and_outside_an_expander(api):
     notes = ["Costs of $5 to $6 are *made up*.", "Made up: 3 calls share a day."]
     api.serve("/signals/validation", report(result("baseline", 0.9, 0.2, 2.7), notes=notes))
 
@@ -310,26 +527,35 @@ def test_the_caveats_are_shown_as_written_right_under_the_main_result(api):
     assert not page.exception
     assert [text.value for text in page.text] == notes
     assert not [text for expander in page.expander for text in expander.text]
+    assert [subheader.value for subheader in page.subheader] == [
+        "Do the signals improve on the published numbers?",
+        "The calls behind the result",
+        "Kept calls after trading costs",
+        "Keep in mind",
+        "More detail",
+    ]
+    # Right under the answer, so that nobody stops reading there.
+    assert "Points to keep in mind follow below" in page.markdown[1].value
 
 
 def test_the_other_improvements_are_in_the_secondary_section(api):
     improvements = [
         improvement(0.6, -0.4, 1.5),
         improvement(1.1, -2.0, 4.0, newly_avoided=13, days=20),
-        improvement(None, None, None, newly_avoided=2, weeks="macro"),
-        improvement(0.5, -0.6, 1.4, newly_avoided=0, weeks="quiet"),
+        improvement(0.7, None, None, newly_avoided=2, weeks="macro"),
+        improvement(0.0, None, None, newly_avoided=0, weeks="quiet"),
     ]
     api.serve("/signals/validation", report(improvements=improvements))
 
-    table = open_page(VALIDATION).dataframe[0].value
+    table = open_page(VALIDATION).dataframe[1].value
 
     assert list(table["Calls"]) == [
         "Fed or inflation weeks, 5 trading days",
         "Quiet weeks, 5 trading days",
         "All weeks, 20 trading days",
     ]
-    assert list(table["Change in spread"]) == ["–", "+0.50", "+1.10"]
-    assert list(table["95% interval"]) == ["Too few calls", "-0.60 to +1.40", "-2.00 to +4.00"]
+    assert list(table["Change in spread"]) == ["–", "No call newly avoided", "+1.10"]
+    assert list(table["95% interval"]) == ["Too few calls", "–", "-2.00 to +4.00"]
     assert list(table["Newly avoided"]) == [2, 0, 13]
 
 
@@ -352,6 +578,199 @@ def test_the_main_question_is_answered_from_the_improvement(api, improvements, e
     assert expected in words(open_page(VALIDATION))
 
 
+def test_too_small_a_sample_shows_its_calls_and_no_average_anywhere(api):
+    small = [
+        result(rule, 7.77, None, None, weeks=weeks, days=days)
+        | {"kept_mean": 7.77, "kept_mean_after_costs": 7.77, "kept_mean_after_hedged_costs": 7.77}
+        for rule in ("baseline", "baseline_plus_signals", "signals_only")
+        for weeks, days in (("all", 5), ("macro", 5), ("all", 20))
+    ]
+    changes = [improvement(7.77, None, None, newly_avoided=1, days=days) for days in (5, 20)]
+    body = report(
+        *small,
+        improvements=changes,
+        in_time_results=small[:1],
+        in_time_improvement=changes[0],
+        measured=[measured(in_time=True), measured("AMD")],
+    )
+    api.serve("/signals/validation", body)
+
+    page = open_page(VALIDATION)
+
+    shown = words(page) + "".join(table.value.to_string() for table in page.dataframe)
+    assert "Calls only the signals avoided: 1" in shown
+    assert "Calls avoided: 12, kept: 34" in shown
+    assert "7.77" not in shown
+    assert "55%" not in shown
+    assert not page.metric
+
+
+def test_no_call_newly_avoided_replaces_a_change_of_zero(api):
+    api.serve(
+        "/signals/validation", report(improvements=[improvement(0.0, None, None, newly_avoided=0)])
+    )
+
+    page = open_page(VALIDATION)
+
+    assert "Change in spread after 5 trading days: no call newly avoided" in words(page)
+    assert "+0.00" not in words(page)
+    assert not page.metric
+
+
+def test_the_costs_name_their_assumptions_and_the_break_even(api):
+    results = [
+        result("baseline", 0.9, -0.8, 2.7),
+        result("baseline_plus_signals", 1.5, 0.1, 3.0) | {"kept_mean": -0.1},
+        # The Trading Cost of a kept call is unknown.
+        result("signals_only", 1.5, 0.1, 3.0)
+        | {"kept_mean_after_costs": None, "kept_mean_after_hedged_costs": None},
+    ]
+    api.serve("/signals/validation", report(*results, excluded={}))
+
+    page = open_page(VALIDATION)
+
+    costs = page.dataframe[0].value
+    assert list(costs["Before costs"]) == ["+0.25", "-0.10", "+0.25"]
+    assert list(costs["After buying"]) == ["+0.05", "+0.05", "–"]
+    assert list(costs["With hedging"]) == ["-0.15", "-0.15", "–"]
+    assert list(costs["Break-even"]) == ["0.25", "None", "0.25"]
+    shown = words(page)
+    assert "a position of USD 1,000,000" in shown
+    assert "fee for borrowing shares is not included" in shown
+
+
+def test_the_calls_in_time_are_counted_and_reported_apart(api):
+    body = report(
+        measured=[measured(in_time=True), measured("AMD"), measured("TXN")],
+        in_time_results=[result("baseline", 3.3, 1.0, 5.0)],
+        in_time_improvement=improvement(2.2, 0.2, 4.0),
+    )
+    api.serve("/signals/validation", body)
+
+    page = open_page(VALIDATION)
+
+    assert "**2 of 3 calls are a backtest**" in page.markdown[1].value
+    (apart,) = [e for e in page.expander if "in time alone" in e.label]
+    assert apart.metric[0].value == "+2.20 pts"
+    assert list(apart.dataframe[0].value["Spread"]) == ["+3.30"]
+    # The main result keeps all calls.
+    assert page.metric[0].value == "+0.60 pts"
+
+
+def test_without_a_call_in_time_no_result_is_shown_for_them(api):
+    api.serve("/signals/validation", report(measured=[measured()]))
+
+    page = open_page(VALIDATION)
+
+    assert "**1 of 1 calls are a backtest**" in words(page)
+    assert not [e for e in page.expander if "in time alone" in e.label]
+
+
+def test_calls_that_are_all_in_time_are_no_backtest(api):
+    api.serve("/signals/validation", report(measured=[measured(in_time=True)]))
+
+    page = open_page(VALIDATION)
+
+    assert page.markdown[1].value.startswith("Every call was read before the entry")
+    assert "calls are a backtest" not in words(page)
+
+
+LATER = {
+    "trading_days": 20,
+    "exit_day": "2026-12-17",
+    "own": 1.0,
+    "peers_mean": 3.0,
+    "relative": -2.0,
+}
+
+
+def test_the_measured_calls_are_listed(api):
+    calls = [
+        measured(secondary=LATER),
+        measured("AMD", avoided_by=["baseline", "baseline_plus_signals"], in_time=True),
+        measured("TXN", avoided_by=[], opening_gap=None, cost_percent=None),
+        measured("ADI", avoided_by=["baseline", "baseline_plus_signals", "signals_only"]),
+    ]
+    api.serve("/signals/validation", report(measured=calls))
+
+    (table,) = [d.value for d in open_page(VALIDATION).dataframe if "Call" in d.value]
+
+    assert list(table["Call"]) == ["NVDA 2027Q3", "AMD 2027Q3", "TXN 2027Q3", "ADI 2027Q3"]
+    assert set(table["Announced"]) == {"2026-11-17"}
+    assert list(table["After 5 days"]) == [-5.625] * 4
+    assert list(table["After 20 days"])[0] == -2.0
+    assert list(table["Avoided by"]) == ["Signals", "Numbers", "–", "Both"]
+    assert list(table["In time"]) == ["No", "Yes", "No", "No"]
+    assert list(table["Opening gap"])[0] == -2.5
+    assert list(table["Cost"])[0] == 0.31
+
+
+def test_a_chosen_call_shows_its_peers_and_who_announced_meanwhile(api):
+    api.serve("/signals/validation", report(measured=[measured("TXN"), measured()]))
+
+    page = open_page(VALIDATION)
+    before = len(page.dataframe)
+    page.selectbox[0].set_value(1).run()
+
+    shown = words(page)
+    assert "**Entry:** close of 2026-11-18" in shown
+    assert "share -4.12%, peers' mean +1.50%, difference -5.62" in shown
+    assert "Numbers + signals, Signals only" in shown
+    assert "1 of 2 peers announced their own results" in shown
+    assert len(page.dataframe) == before + 1
+    peers = page.dataframe[1].value
+    assert list(peers["Peer"]) == ["AVGO", "AMD"]
+    assert list(peers["Return"]) == [4.0, -1.0]
+    assert list(peers["Announced meanwhile"]) == ["Yes", "No"]
+
+
+def test_the_csv_has_every_column_with_plain_values(monkeypatch):
+    monkeypatch.syspath_prepend(APP.parent)
+    measured_calls = importlib.import_module("measured_calls")
+    calls = [measured(secondary=LATER), measured("AMD", opening_gap=None, cost_percent=None)]
+
+    text = measured_calls.as_csv([measured_calls.parse_measured_call(call) for call in calls])
+
+    nvda, amd = csv.DictReader(io.StringIO(text))
+    assert nvda == {
+        "ticker": "NVDA",
+        "fiscal_quarter": "2027Q3",
+        "announced_at": "2026-11-18T01:20:00+00:00",
+        "entry_day": "2026-11-18",
+        "trading_days": "5",
+        "exit_day": "2026-11-25",
+        "return_percent": "-4.125",
+        "peers_mean_percent": "1.5",
+        "relative_percent": "-5.625",
+        "later_trading_days": "20",
+        "later_exit_day": "2026-12-17",
+        "later_return_percent": "1.0",
+        "later_peers_mean_percent": "3.0",
+        "later_relative_percent": "-2.0",
+        "caution_score": "3",
+        "avoided_by_baseline": "False",
+        "avoided_by_baseline_plus_signals": "True",
+        "avoided_by_signals_only": "True",
+        "read_at": "2026-12-20T09:30:00+00:00",
+        "in_time": "False",
+        "opening_gap_percent": "-2.5",
+        "cost_percent": "0.31",
+        "peers": "AMD AVGO",
+        "peers_announced": "AVGO",
+    }
+    assert (amd["later_exit_day"], amd["opening_gap_percent"], amd["cost_percent"]) == ("", "", "")
+
+
+def test_the_csv_can_be_downloaded_only_when_there_are_calls(api):
+    api.serve("/signals/validation", report(measured=[measured()]))
+    assert len(open_page(VALIDATION).get("download_button")) == 1
+
+    api.serve("/signals/validation", report())
+    page = open_page(VALIDATION)
+    assert not page.get("download_button")
+    assert "No call has been measured yet." in words(page)
+
+
 def test_the_horizons_are_the_reports_own_and_the_shortest_leads(api):
     results = [
         result("baseline", 2.0, 1.0, 3.0, days=10),
@@ -372,11 +791,11 @@ def test_the_horizons_are_the_reports_own_and_the_shortest_leads(api):
     assert "The main measure is 3 trading days" in shown
     assert "**All weeks, 10 trading days**" in shown
     assert "**Quiet weeks, 3 trading days**" in shown
-    others, *_, costs, _ = (table.value for table in page.dataframe)
+    costs, others, *_ = (table.value for table in page.dataframe)
     assert list(others["Calls"]) == ["All weeks, 10 trading days"]
-    assert list(costs["Trading days"]) == [3, 10]
+    assert list(costs["Days"]) == [3, 10]
     assert "5 trading days" not in shown
-    assert "20 trading days" not in shown
+    assert ", 20 trading days" not in shown
 
 
 def test_kept_calls_that_did_worse_are_reported_as_such(api):

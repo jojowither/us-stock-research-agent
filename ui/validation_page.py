@@ -6,6 +6,7 @@ from typing import Any
 
 import streamlit as st
 from api_client import ApiFailed, NothingYet, fetch, plain, sentence
+from measured_calls import MeasuredCall, number, parse_measured_call, show_measured_calls
 
 # The names `signals-validate` prints.
 RULES = {
@@ -33,6 +34,17 @@ class Result:
     high: float | None
     lagging_share: float | None
     after_costs: float | None
+    after_hedged_costs: float | None
+
+    @property
+    def enough_calls(self) -> bool:
+        """Whether an average may be shown: the API gives no interval for too small a sample."""
+        return self.low is not None and self.high is not None
+
+    @property
+    def break_even_cost(self) -> float | None:
+        """The cost at which the kept calls' average return would be used up."""
+        return self.kept_mean if self.kept_mean is not None and self.kept_mean > 0 else None
 
 
 @dataclass(frozen=True)
@@ -46,6 +58,15 @@ class Improvement:
     high: float | None
     newly_avoided: int
 
+    @property
+    def nothing_new(self) -> bool:
+        # Without a call measured there is no change either, and nothing to say.
+        return self.newly_avoided == 0 and self.change is not None
+
+    @property
+    def enough_calls(self) -> bool:
+        return self.low is not None and self.high is not None
+
 
 @dataclass(frozen=True)
 class Report:
@@ -54,10 +75,13 @@ class Report:
     announced_to: str | None
     calls: int
     excluded: dict[str, int]
-    cost: float
+    position_usd: int
     models: list[str]
     results: list[Result]
     improvements: list[Improvement]
+    in_time_results: list[Result]
+    in_time_improvement: Improvement
+    measured: list[MeasuredCall]
     notes: list[str]
 
     @property
@@ -86,10 +110,6 @@ class Report:
         return next((r for r in self.results if (r.rule, r.weeks, r.days) == wanted), None)
 
 
-def number(value: Any) -> float | None:
-    return None if value is None else float(value)
-
-
 def parse_result(body: dict[str, Any]) -> Result:
     return Result(
         rule=str(body["rule"]),
@@ -103,6 +123,7 @@ def parse_result(body: dict[str, Any]) -> Result:
         high=number(body["spread_high"]),
         lagging_share=number(body["avoided_lagging_share"]),
         after_costs=number(body["kept_mean_after_costs"]),
+        after_hedged_costs=number(body["kept_mean_after_hedged_costs"]),
     )
 
 
@@ -125,10 +146,13 @@ def parse_report(body: dict[str, Any]) -> Report:
         announced_to=None if announced_to is None else str(announced_to),
         calls=int(body["calls"]),
         excluded={str(reason): int(count) for reason, count in body["excluded"].items()},
-        cost=float(body["round_trip_cost_percent"]),
+        position_usd=int(body["position_usd"]),
         models=[str(model) for model in body["models"]],
         results=[parse_result(result) for result in body["results"]],
         improvements=[parse_improvement(improvement) for improvement in body["improvements"]],
+        in_time_results=[parse_result(result) for result in body["in_time_results"]],
+        in_time_improvement=parse_improvement(body["in_time_improvement"]),
+        measured=[parse_measured_call(call) for call in body["measured"]],
         notes=[str(note) for note in body["notes"]],
     )
 
@@ -137,8 +161,12 @@ def points(value: float | None, unit: str = "") -> str:
     return "–" if value is None else f"{value:+.2f}{unit}"
 
 
+TOO_FEW = "Too few calls"
+NOTHING_NEW = "No call newly avoided"
+
+
 def interval(low: float | None, high: float | None) -> str:
-    return "Too few calls" if low is None or high is None else f"{low:+.2f} to {high:+.2f}"
+    return TOO_FEW if low is None or high is None else f"{low:+.2f} to {high:+.2f}"
 
 
 NO_DIFFERENCE = "no difference shown: the 95% interval includes zero."
@@ -163,7 +191,7 @@ def answer(improvement: Improvement | None) -> str:
     # Checked first: with no call measured, none is newly avoided either.
     if improvement is None or improvement.change is None:
         return "Too few calls to tell."
-    if improvement.newly_avoided == 0:
+    if improvement.nothing_new:
         return (
             "The signals changed nothing: they avoided no call that the published numbers had "
             "not already avoided."
@@ -182,11 +210,15 @@ def show_table(results: list[Result]) -> None:
         [
             {
                 "Rule": RULES[r.rule],
-                "Spread": points(r.spread),
+                "Spread": points(r.spread if r.enough_calls else None),
                 "95% interval": interval(r.low, r.high),
                 "Avoided": r.avoided,
                 "Kept": r.kept,
-                "Avoided that lagged": "–" if r.lagging_share is None else f"{r.lagging_share:.0%}",
+                "Avoided that lagged": (
+                    f"{r.lagging_share:.0%}"
+                    if r.enough_calls and r.lagging_share is not None
+                    else "–"
+                ),
             }
             for r in results
         ],
@@ -247,22 +279,55 @@ def show_intervals(results: list[Result]) -> None:
     st.caption("Dot: spread. Line: 95% interval. Dashed line: no difference.")
 
 
+def show_improvement(improvement: Improvement) -> None:
+    title = f"Change in spread after {improvement.days} trading days"
+    with st.container(border=True):
+        if improvement.nothing_new:
+            st.markdown(f"{title}: {NOTHING_NEW.lower()}")
+            return
+        if improvement.enough_calls:
+            st.metric(title, points(improvement.change, " pts"))
+            st.markdown(f"95% interval: {interval(improvement.low, improvement.high)}")
+        else:
+            st.markdown(f"{title}: too few calls for an average")
+        st.markdown(f"Calls only the signals avoided: {improvement.newly_avoided}")
+
+
+def show_reservations(report: Report) -> None:
+    """The line right under the answer: how much of it is a backtest, and where the rest is."""
+    calls = len(report.measured)
+    backtest = sum(not call.in_time for call in report.measured)
+    lines = []
+    if backtest:
+        lines.append(
+            f"**{backtest} of {calls} calls are a backtest**: read after the entry, so nobody "
+            "could have acted on their signals."
+        )
+    elif calls:
+        lines.append("Every call was read before the entry, in time to act on its signals.")
+    if report.notes:
+        lines.append("Points to keep in mind follow below, after the costs.")
+    if lines:
+        st.markdown(" ".join(lines))
+
+
+def show_in_time(report: Report) -> None:
+    """The result of the calls somebody could have acted on, when it differs from the main one."""
+    if len({call.in_time for call in report.measured}) == 2:
+        with st.expander("The result of the calls in time alone"):
+            st.markdown(answer(report.in_time_improvement))
+            show_improvement(report.in_time_improvement)
+            show_table(report.in_time_results)
+
+
 def show_main(report: Report) -> None:
     st.subheader("Do the signals improve on the published numbers?", anchor=False)
     improvement = report.improvement("all", report.main_days)
     st.markdown(f"**{answer(improvement)}**")
+    show_reservations(report)
     if improvement is not None:
-        with st.container(border=True):
-            st.metric(
-                f"Change in spread after {improvement.days} trading days",
-                points(improvement.change, " pts"),
-            )
-            st.markdown(f"95% interval: {interval(improvement.low, improvement.high)}")
-            st.markdown(f"Calls only the signals avoided: {improvement.newly_avoided}")
-    if report.notes:
-        st.markdown("**Keep in mind**")
-        for note in report.notes:
-            st.text(note)
+        show_improvement(improvement)
+    show_in_time(report)
     st.caption(
         "Spread: the average return of the kept calls minus that of the avoided calls, each "
         "relative to its peers. Above zero, the rule avoided the weaker shares."
@@ -279,11 +344,61 @@ def show_main(report: Report) -> None:
         return
     for column, result in zip(st.columns(2), results, strict=False):
         with column.container(border=True):
-            st.metric(f"{RULES[result.rule]}: spread", points(result.spread, " pts"))
-            st.markdown(f"95% interval: {interval(result.low, result.high)}")
+            name = RULES[result.rule]
+            if result.enough_calls:
+                st.metric(f"{name}: spread", points(result.spread, " pts"))
+                st.markdown(f"95% interval: {interval(result.low, result.high)}")
+            else:
+                st.markdown(f"{name}: too few calls for a spread")
             st.markdown(f"Calls avoided: {result.avoided}, kept: {result.kept}")
-    st.markdown("\n".join(f"- {reading_of(result)}" for result in results))
+    if told := [reading_of(result) for result in results if result.enough_calls]:
+        st.markdown("\n".join(f"- {line}" for line in told))
     show_intervals(results)
+
+
+def cost_row(result: Result) -> dict[str, object]:
+    enough = result.enough_calls
+    break_even = result.break_even_cost
+    return {
+        "Rule": RULES[result.rule],
+        "Days": result.days,
+        "Kept calls": result.kept,
+        "Before costs": points(result.kept_mean) if enough else TOO_FEW,
+        "After buying": points(result.after_costs if enough else None),
+        "With hedging": points(result.after_hedged_costs if enough else None),
+        "Break-even": (
+            "–" if not enough else "None" if break_even is None else f"{break_even:.2f}"
+        ),
+    }
+
+
+def show_costs(report: Report) -> None:
+    st.subheader("Kept calls after trading costs", anchor=False)
+    st.caption(
+        f"Average return relative to peers, in percent, for a position of USD "
+        f"{report.position_usd:,}. Costs are estimated from each share's volatility and trading "
+        "volume, an assumption and not a measurement. Hedging with the peers is taken to cost as "
+        "much again. The fee for borrowing shares is not included. The break-even cost is what "
+        "trading may cost before the average return is used up; none when that is not above "
+        "zero. “–”: not known, or the sample is too small."
+    )
+    st.dataframe(
+        [
+            cost_row(result)
+            for days in report.horizons
+            for rule in RULES
+            if (result := report.find(rule, "all", days)) is not None
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+
+
+def show_notes(notes: list[str]) -> None:
+    if notes:
+        st.subheader("Keep in mind", anchor=False)
+    for note in notes:
+        st.text(note)
 
 
 def show_more(report: Report) -> None:
@@ -300,8 +415,16 @@ def show_more(report: Report) -> None:
             [
                 {
                     "Calls": title,
-                    "Change in spread": points(improvement.change),
-                    "95% interval": interval(improvement.low, improvement.high),
+                    "Change in spread": (
+                        NOTHING_NEW
+                        if improvement.nothing_new
+                        else points(improvement.change if improvement.enough_calls else None)
+                    ),
+                    "95% interval": (
+                        "–"
+                        if improvement.nothing_new
+                        else interval(improvement.low, improvement.high)
+                    ),
                     "Newly avoided": improvement.newly_avoided,
                 }
                 for title, improvement in others
@@ -314,27 +437,6 @@ def show_more(report: Report) -> None:
         if results:
             st.markdown(f"**{title}**")
             show_table(results)
-
-    st.markdown("**Kept calls after trading costs**")
-    st.caption(
-        f"Average return relative to peers, in percent. Costs are {report.cost:g}% for "
-        "buying and selling once."
-    )
-    st.dataframe(
-        [
-            {
-                "Rule": RULES[r.rule],
-                "Trading days": r.days,
-                "Before costs": points(r.kept_mean),
-                "After costs": points(r.after_costs),
-            }
-            for days in report.horizons
-            for rule in RULES
-            if (r := report.find(rule, "all", days)) is not None
-        ],
-        hide_index=True,
-        width="stretch",
-    )
 
     st.markdown("**Calls left out**")
     if report.excluded:
@@ -356,6 +458,8 @@ def show_definitions(report: Report) -> None:
   on, after the model's knowledge cutoff, so it cannot remember what the shares did.
 - **Entry:** the close of the first trading day after the announcement's date in US Eastern
   time.
+- **In time:** the call was read before 16:00 US Eastern time on the entry day. Reading it
+  again later makes it a backtest.
 - **Return:** the share's price change minus the average change of the other companies in its
   industry over the same trading days.{main}
 - **Fed or inflation weeks:** calls with a Fed decision or a consumer price report between
@@ -364,6 +468,9 @@ def show_definitions(report: Report) -> None:
   the earnings release, and the share's reaction around the announcement. That
   reaction is never counted as a result.
 - **Numbers + signals:** the same, with the caution score from the call added.
+- **Trading cost** of buying and selling one share position: 0.05% plus twice the daily
+  volatility times the square root of the position divided by the daily dollar volume, both from
+  the 20 trading days before the announcement.
 - **Fixed in advance:** the score's weights and threshold were set before any result was seen.
 """
         )
@@ -378,6 +485,9 @@ def show_page() -> None:
         f"{plain(', '.join(report.models) or 'no model')}. Computed on {report.computed}."
     )
     show_main(report)
+    show_measured_calls(report.measured)
+    show_costs(report)
+    show_notes(report.notes)
     show_definitions(report)
     show_more(report)
     st.caption("An early indication from few calls in two industries, not investment advice.")
