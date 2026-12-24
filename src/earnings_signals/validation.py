@@ -35,6 +35,7 @@ from earnings_signals.returns import (
     day_after_announcement,
     first_open_after,
     is_in_time,
+    last_day_before,
     mean,
     newly_avoided,
     peer_relative_return,
@@ -69,8 +70,10 @@ from stock_agent.error_text import first_line
 from stock_agent.passing import Failure
 from stock_agent.settings import DatabaseSettings, explain
 
-# Every constant here was set on 2026-12-24, before any result existed. None is an option of
-# the command: trying values until one looks good would fit the test to the past (ADR 0008).
+# None of these is an option of the command: trying values until one looks good would fit the
+# test to the past (ADR 0008). All were set on 2026-12-24, before any result existed, except
+# PRICES_FROM and HEDGED_COST_FACTOR: they came with the Trading Cost, after a first result on
+# 8 calls had been seen and before any cost was computed.
 
 # Long enough before the first announcement to hold the 21 closes its Trading Cost needs, the
 # last of which its reaction starts from.
@@ -290,6 +293,14 @@ def _measure_call(
     avoided_by = rules_avoiding(baseline=baseline, flagged=is_flagged(reading))
     read_at = stored.reading_times[ticker][reading.fiscal_quarter]
     opening = first_open_after(days, announcement.announced_at, eps_result)
+    opening_gap = _opening_gap(stored.prices[ticker], before, opening)
+    cost_until: date | None = before
+    accepted_later = False
+    if eps_result is not None and eps_result.reported_on < announced_on:
+        accepted_later = True
+        # The close the reaction starts from may already hold the news.
+        opening_gap = None
+        cost_until = last_day_before(days, eps_result.reported_on)
     result = CallResult(
         ticker=ticker,
         fiscal_quarter=announcement.fiscal_quarter,
@@ -304,9 +315,11 @@ def _measure_call(
         caution_score=caution_score(reading),
         avoided_by=[rule for rule in Rule if rule in avoided_by],
         read_at=read_at,
-        in_time=is_in_time(read_at, entry),
-        opening_gap=_opening_gap(stored.prices[ticker], before, opening),
-        cost_percent=trading_cost(days, stored.prices[ticker], before),
+        in_time=is_in_time(read_at, announcement.announced_at, entry),
+        opening_gap=opening_gap,
+        cost_percent=None
+        if cost_until is None
+        else trading_cost(days, stored.prices[ticker], cost_until),
     )
     return MeasuredCall(
         result=result,
@@ -317,7 +330,7 @@ def _measure_call(
         guidance_missing=reading.release_guidance is Guidance.NONE,
         peer_announced=bool(announced_peers),
         pre_market_start=pre_market_start,
-        accepted_later=eps_result is not None and eps_result.reported_on < announced_on,
+        accepted_later=accepted_later,
         model=reading.model,
     )
 
@@ -545,17 +558,20 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"the previous Trading Day's close: {sum(call.pre_market_start for call in calls)} of "
         f"{len(calls)}.",
         "Accepted by the SEC on a later day than the results were reported, so the reaction may "
-        f"miss the first move: {sum(call.accepted_later for call in calls)} of {len(calls)}.",
+        "miss the first move and no Opening Gap is given: "
+        f"{sum(call.accepted_later for call in calls)} of {len(calls)}.",
         f"With no guidance in the release (`none`), so the baseline is weaker there: "
         f"{sum(call.guidance_missing for call in calls)} of {len(calls)}.",
-        "Not In Time, so a backtest (the reading was stored after the close the validation enters "
-        f"at, and nobody could have acted on it): {sum(not call.result.in_time for call in calls)} "
-        f"of {len(calls)}.",
+        "Not In Time, so a backtest (the reading was not stored between the announcement and the "
+        "close the validation enters at, so nobody could have acted on it): "
+        f"{sum(not call.result.in_time for call in calls)} of {len(calls)}.",
         "Without a known Trading Cost, so a mean after costs that would include one is not given: "
         f"{sum(call.result.cost_percent is None for call in calls)} of {len(calls)}.",
         f"The Trading Cost is a rule of thumb for a position of USD {POSITION_USD:,}, from the "
         "share's volatility and volume before the announcement. It is not measured.",
         "The Trading Cost does not include the fee for borrowing the shares that a hedge sells.",
+        "The avoided mean, the spread and the improvement are before costs. Hedging is assumed to "
+        "cost twice the share's own Trading Cost, whatever the Peers' would be.",
         *NOT_CORRECTED_FOR,
     ]
 

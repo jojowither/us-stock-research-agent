@@ -52,7 +52,11 @@ def close_before(trading_days: Sequence[date], announced_at: datetime) -> date |
 
 def day_before_announcement(trading_days: Sequence[date], announced_at: datetime) -> date | None:
     """The last Trading Day before the announcement's date."""
-    index = bisect_left(trading_days, eastern_date(announced_at))
+    return last_day_before(trading_days, eastern_date(announced_at))
+
+
+def last_day_before(trading_days: Sequence[date], day: date) -> date | None:
+    index = bisect_left(trading_days, day)
     return trading_days[index - 1] if index else None
 
 
@@ -92,9 +96,10 @@ def first_open_after(
     )
 
 
-def is_in_time(read_at: datetime, entry: date) -> bool:
-    """Whether a reading was stored strictly before the entry day's close."""
-    return read_at < datetime.combine(entry, MARKET_CLOSE, EASTERN)
+def is_in_time(read_at: datetime, announced_at: datetime, entry: date) -> bool:
+    """Whether a reading was stored strictly before the entry day's close. One from before the
+    announcement can only be a data error."""
+    return announced_at <= read_at < datetime.combine(entry, MARKET_CLOSE, EASTERN)
 
 
 def day_after_announcement(
