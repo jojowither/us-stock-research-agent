@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from earnings_signals import macro_events, store
 from earnings_signals.calls import Announcement, EpsResult
 from earnings_signals.groups import VALIDATION_GROUP
-from earnings_signals.reading import instructions_hash
+from earnings_signals.readings import instructions_hash
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
@@ -308,6 +308,8 @@ def _usable_reading(
     # Without either text, "new in the call" was judged against less than for other calls.
     if not reading.had_release:
         raise Unmeasurable("no earnings release to compare with")
+    if reading.release_accession != announcement.accession_number:
+        raise Unmeasurable("read with a release replaced since")
     if not reading.had_previous_call:
         raise Unmeasurable("no previous call to compare with")
     return reading

@@ -14,7 +14,9 @@ from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, call
 
 from earnings_signals import reading as reading_module
 from earnings_signals import store
+from earnings_signals.call_ingestion import QUARTERS
 from earnings_signals.calls import Announcement, Transcript
+from earnings_signals.groups import Group
 from earnings_signals.reading import (
     instructions_hash,
     main,
@@ -143,6 +145,7 @@ def made_reading(
         instructions_hash=made_under or instructions_hash(),
         had_previous_call=True,
         had_release=True,
+        release_accession="0000000001-26-000001",
     )
 
 
@@ -181,6 +184,7 @@ def test_a_call_is_read_with_its_previous_call_and_release_and_the_reading_is_st
         instructions_hash=instructions_hash(),
         had_previous_call=True,
         had_release=True,
+        release_accession="0000000001-26-000001",
     )
     out = capfd.readouterr().out
     assert "NVDA 2027Q3: customer_delay (new)" in out
@@ -304,6 +308,37 @@ def test_a_call_without_a_stored_announcement_is_read_last_and_only_for_a_named_
     assert "Otherco's 2027Q3." in gemini.requests[-1]
 
 
+def test_a_call_whose_previous_quarter_is_not_announced_is_read_without_it(
+    earnings_database, transcript, announcement, capfd
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_announcement(conn, 1, announcement)
+
+    assert read(FakeGemini(found())) == 0
+
+    assert not readings(earnings_database)["2027Q3"].had_previous_call
+    assert "wait" not in capfd.readouterr().out
+
+
+def test_the_oldest_fetched_call_is_left_alone_as_its_previous_one_never_comes(
+    earnings_database, capfd
+):
+    quarters = ["2026Q3", "2026Q4", "2027Q1", "2027Q2", "2027Q3"]
+    fetched = quarters[-QUARTERS[Group.VALIDATION] :]
+    assert fetched == quarters[1:]
+    with psycopg.connect(earnings_database) as conn:
+        for month, quarter in enumerate(quarters, start=6):
+            store.save_announcement(conn, 1, announced(quarter, datetime(2026, month, 1, 21)))
+        for quarter in fetched:
+            store.save_transcript(conn, 1, call(quarter, f"Call of {quarter}."), NOW)
+
+    assert read(FakeGemini(found())) == 0
+
+    assert set(readings(earnings_database)) == set(quarters[2:])
+    assert "wait" not in capfd.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("at", "is_read"),
     [
@@ -333,6 +368,7 @@ def test_a_call_waits_until_its_previous_call_has_been_asked_for(
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 1, transcript, NOW)
         store.save_announcement(conn, 1, announcement)
+        store.save_announcement(conn, 1, announced("2027Q2", datetime(2026, 8, 20, 21)))
     gemini = FakeGemini(found())
 
     assert read(gemini) == 0
@@ -364,9 +400,18 @@ def test_only_the_named_company_and_quarter_are_read(three_calls):
 
 
 def test_a_named_company_without_a_transcript_is_reported(three_calls, capfd):
-    assert read(FakeGemini(found()), "NVDA", "AMD") == 1
+    with psycopg.connect(three_calls) as conn:
+        store.add_company(conn, OTHERCO)
+        other = announced("2027Q3", datetime(2026, 11, 1, 21))
+        store.save_announcement(conn, 2, other.model_copy(update={"ticker": "AMD"}))
 
-    assert error_lines(capfd) == ["signals-read: AMD: no transcript is stored"]
+    assert read(FakeGemini(found()), "NVDA", "AMD", "MU") == 1
+
+    assert error_lines(capfd) == [
+        "signals-read: AMD: no transcript is stored; run `uv run signals-ingest-calls AMD` first",
+        "signals-read: MU: no announcement is stored; "
+        "run `uv run signals-ingest-announcements MU` first",
+    ]
     assert len(readings(three_calls)) == 3
 
 
@@ -414,14 +459,31 @@ def test_a_stored_reading_of_an_older_shape_counts_as_outdated(stored_call, capf
     assert gemini.requests == []
     captured = capfd.readouterr()
     assert captured.out.splitlines()[0] == (
-        "1 outdated reading left as is (another model, other instructions or an older format); "
-        "--redo reads those calls again"
+        "1 outdated reading left as is (another model, other instructions, a replaced release or "
+        "an older format); --redo reads those calls again"
     )
     assert captured.err == ""
 
     assert read(gemini, "--redo") == 0
     assert readings(stored_call)["2027Q3"].signals == []
     assert len(gemini.requests) == 1
+
+
+def test_a_reading_of_a_release_that_was_replaced_is_outdated(stored_call, announcement, capfd):
+    gemini = FakeGemini(found())
+    read(gemini)
+    corrected = {"accession_number": "0000000001-26-000002", "release_text": "Corrected."}
+    with psycopg.connect(stored_call) as conn:
+        store.save_announcement(conn, 1, announcement.model_copy(update=corrected))
+    capfd.readouterr()
+
+    assert read(gemini) == 0
+    assert len(gemini.requests) == 1
+    assert "1 outdated reading left as is (" in capfd.readouterr().out
+
+    assert read(gemini, "--redo") == 0
+    assert "Corrected." in gemini.requests[1]
+    assert readings(stored_call)["2027Q3"].release_accession == "0000000001-26-000002"
 
 
 def test_a_reading_that_missed_a_text_is_made_again_once_it_is_stored(
@@ -794,14 +856,62 @@ def test_an_unreachable_database_is_one_line(monkeypatch, capfd):
 def test_a_database_without_calls_is_one_line(empty_database, capfd):
     assert read(FakeGemini(found())) == 2
     [line] = error_lines(capfd)
-    assert line.startswith("signals-read: no earnings calls are stored yet")
+    assert line == (
+        "signals-read: the earnings tables do not exist yet; "
+        "run `uv run signals-ingest-announcements` first"
+    )
+
+
+def test_without_announcements_the_user_is_sent_to_ingest_them_first(
+    earnings_database, transcript, capfd
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+
+    assert read(FakeGemini(found())) == 1
+    assert error_lines(capfd) == [
+        "signals-read: no announcements are stored yet; "
+        "run `uv run signals-ingest-announcements` first"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (
+            'UPDATE earnings.transcripts SET turns = \'[{"words": "Secret"}]\' '
+            "WHERE fiscal_quarter = '2027Q3'",
+            "the 2027Q3 transcript of NVDA is stored in an older format; delete its row in "
+            "earnings.transcripts, then run `uv run signals-ingest-calls NVDA`",
+        ),
+        (
+            "UPDATE earnings.announcements SET fiscal_quarter = 'Q2' "
+            "WHERE fiscal_quarter = '2027Q2'",
+            "a call is stored under a quarter this version cannot read; delete the rows of "
+            "earnings.announcements and earnings.transcripts whose fiscal_quarter is not like "
+            "2027Q3, then run `uv run signals-ingest-announcements`",
+        ),
+    ],
+    ids=["transcript", "announcement"],
+)
+def test_a_text_stored_in_an_older_shape_is_one_line_before_any_request(
+    change, expected, three_calls, capfd
+):
+    with psycopg.connect(three_calls) as conn:
+        conn.execute(change)
+    gemini = FakeGemini(found())
+
+    assert read(gemini) == 1
+
+    assert error_lines(capfd) == [f"signals-read: {expected}"]
+    assert gemini.requests == []
 
 
 def test_a_database_that_cannot_be_read_is_one_line(earnings_database, capfd):
     with psycopg.connect(earnings_database) as conn:
         conn.execute("DROP TABLE earnings.transcripts")
 
-    assert read(FakeGemini(found())) == 2
+    assert read(FakeGemini(found())) == 1
 
     [line] = error_lines(capfd)
     assert line.startswith("signals-read: the database could not list the stored calls (")

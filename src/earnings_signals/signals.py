@@ -69,6 +69,8 @@ class CallReading(BaseModel):
     # Without the previous call or the release, "new in the call" rests on less.
     had_previous_call: bool
     had_release: bool
+    # The release it was read with; a corrected one is filed under another number.
+    release_accession: str | None = None
 
 
 # Set on 2026-12-24, before any result was seen. Changing them after looking at a validation

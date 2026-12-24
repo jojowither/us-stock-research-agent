@@ -40,6 +40,8 @@ class CallTexts:
     call: Transcript
     previous_call: Transcript | None
     release: str | None
+    # The SEC's number for that release.
+    release_accession: str | None = None
 
     @property
     def ticker(self) -> str:

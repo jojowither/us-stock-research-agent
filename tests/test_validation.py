@@ -114,6 +114,7 @@ class Market:
                 instructions_hash=instructions_hash(),
                 had_previous_call=True,
                 had_release=True,
+                release_accession="0000000001-26-000001",
             ).model_copy(update=reading_fields)
             store.save_reading(self.conn, cik, reading, datetime.now(UTC))
 
@@ -250,6 +251,7 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
     market.announce("ADI", MONDAYS[0], model="another-model")
     market.announce("MRVL", MONDAYS[0], had_release=False)
     market.announce("NXPI", MONDAYS[0], had_previous_call=False)
+    market.announce("KLAC", MONDAYS[0], release_accession="0000000001-26-000009")
     market.announce("MCHP", MONDAYS[0])
     conn.execute("DELETE FROM earnings.announcements WHERE cik = %s", (CIKS["MCHP"],))
     market.announce("MU", date(2026, 5, 4), eps=None)
@@ -264,6 +266,7 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
         "read by another model": 1,
         "no earnings release to compare with": 1,
         "no previous call to compare with": 1,
+        "read with a release replaced since": 1,
         "no announcement for the reading": 1,
         "5 days not over yet": 1,
         "no price on a needed Trading Day": 2,

@@ -200,9 +200,39 @@ def test_a_sheet_that_cannot_be_read_is_kept(stored_readings, sheet, capfd):
     assert sheet.read_text() == "- ticker: [broken"
 
 
-@pytest.mark.parametrize("fixture", ["empty_database", "earnings_database"])
-def test_without_readings_there_is_nothing_to_check(fixture, request, sheet, capfd):
-    request.getfixturevalue(fixture)
+@pytest.mark.parametrize("command", ["export", "score"])
+def test_missing_tables_are_a_setup_problem(command, empty_database, sheet, capfd):
+    if command == "score":
+        write(sheet, entry("2027Q1"))
+
+    assert main([command], labels=sheet) == 2
+    assert "run `uv run signals-ingest-announcements` first" in error_line(capfd)
+
+
+def test_without_announcements_the_user_is_sent_to_ingest_them_first(
+    earnings_database, sheet, capfd
+):
+    assert main(["export"], labels=sheet) == 1
+    assert "run `uv run signals-ingest-announcements` first" in error_line(capfd)
+
+
+@pytest.mark.parametrize("quarter", ["Q3", "2027q3", ""])
+def test_a_bad_quarter_is_refused_like_signals_read_does(quarter, stored_readings, sheet, capfd):
+    assert main(["export", "--quarter", quarter], labels=sheet) == 2
+    assert f"{quarter!r} is not a fiscal quarter like 2027Q3" in error_line(capfd)
+
+
+def test_a_text_stored_in_an_older_shape_is_one_line(stored_readings, sheet, capfd):
+    with psycopg.connect(stored_readings) as conn:
+        conn.execute("UPDATE earnings.transcripts SET turns = '[{}]'")
+
+    assert main(["export"], labels=sheet) == 1
+    assert "then run `uv run signals-ingest-calls NVDA`" in error_line(capfd)
+
+
+def test_without_readings_there_is_nothing_to_check(earnings_database, announcement, sheet, capfd):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement)
 
     assert main(["export"], labels=sheet) == 1
 
@@ -231,7 +261,7 @@ def test_a_database_that_cannot_be_read_is_one_line(earnings_database, sheet, ca
     with psycopg.connect(earnings_database) as conn:
         conn.execute("DROP TABLE earnings.readings")
 
-    assert main(["export"], labels=sheet) == 2
+    assert main(["export"], labels=sheet) == 1
     assert "the database could not list the readings (" in error_line(capfd)
 
 
