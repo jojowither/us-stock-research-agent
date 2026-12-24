@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import psycopg
 import pytest
@@ -81,13 +81,14 @@ def read(
     *argv: str,
     exporter: InMemorySpanExporter | None = None,
     waits: list[float] | None = None,
+    today: date | None = None,
 ) -> int:
     async def sleep(seconds: float) -> None:
         if waits is not None:
             waits.append(seconds)
 
     with reader.override(model=FunctionModel(gemini.respond)):
-        return main(list(argv), span_exporter=exporter, sleep=sleep)
+        return main(list(argv), span_exporter=exporter, sleep=sleep, today=today)
 
 
 @pytest.fixture(autouse=True)
@@ -510,23 +511,23 @@ def test_a_reading_that_missed_a_text_is_made_again_once_it_is_stored(
     assert len(gemini.requests) == 3
 
 
-# One million input tokens and the 4,000 output tokens guessed for a call.
+# One million input tokens and the 3,600 output tokens measured for a call.
 @pytest.mark.parametrize(
-    ("model", "cost"),
+    ("model", "today", "cost"),
     [
-        ("gemini-helium", "about USD 1.53 (an estimate, at gemini-helium's prices of 2026-12-24)"),
-        ("gemini-4-neon", "about USD 3.06 (an estimate, at gemini-4-neon's prices of 2026-12-24)"),
-        ("gemini-new", "cost unknown, since the price of gemini-new is not known"),
+        ("gemini-3.8-flash", date(2026, 12, 31), "about USD 0.76 (an estimate, at the prices"),
+        ("gemini-3.8-flash", date(2027, 1, 1), "about USD 1.53 (an estimate, at the prices"),
+        ("gemini-new", None, "cost unknown, since the price of gemini-new is not known"),
     ],
 )
 def test_a_dry_run_estimates_the_models_cost_and_asks_nothing(
-    model, cost, stored_call, capfd, monkeypatch
+    model, today, cost, stored_call, capfd, monkeypatch
 ):
     monkeypatch.setenv("SIGNALS_MODEL", model)
     monkeypatch.setattr(reading_module, "reading_instructions", lambda: "x" * 4_000_000)
     gemini = FakeGemini(found())
 
-    assert read(gemini, "--dry-run") == 0
+    assert read(gemini, "--dry-run", today=today) == 0
 
     out = capfd.readouterr().out
     assert gemini.requests == []
@@ -538,7 +539,7 @@ def test_a_dry_run_estimates_the_models_cost_and_asks_nothing(
 
 
 @pytest.mark.parametrize(
-    ("model", "cost"), [("gemini-4-neon", "about USD 0."), ("gemini-new", "cost unknown, ")]
+    ("model", "cost"), [("gemini-3.8-flash", "about USD 0."), ("gemini-new", "cost unknown, ")]
 )
 def test_a_run_prints_the_cost_of_the_model_it_used(model, cost, stored_call, capfd, monkeypatch):
     monkeypatch.setenv("SIGNALS_MODEL", model)
@@ -722,14 +723,14 @@ def test_output_writes_the_same_calls_to_a_file_and_stores_nothing(
 ):
     read(FakeGemini(found()), "--limit", "1")
     before = readings(three_calls)
-    monkeypatch.setenv("SIGNALS_MODEL", "gemini-4-neon")
-    file = tmp_path / "local" / "neon.yaml"
+    monkeypatch.setenv("SIGNALS_MODEL", "other-model")
+    file = tmp_path / "local" / "other.yaml"
 
     assert read(FakeGemini(found()), "--limit", "2", "--output", str(file)) == 0
 
     written = [CallReading.model_validate(raw) for raw in yaml.safe_load(file.read_text())]
     assert [r.fiscal_quarter for r in written] == ["2027Q2", "2027Q3"]
-    assert {r.model for r in written} == {"gemini-4-neon"}
+    assert {r.model for r in written} == {"other-model"}
     assert readings(three_calls) == before
 
 
@@ -746,7 +747,7 @@ def test_output_never_replaces_a_file(three_calls, tmp_path, capfd):
     assert gemini.requests == []
 
 
-@pytest.mark.parametrize("path", ["neon.yaml", "local/../neon.yaml", "local", "/tmp/neon.yaml"])
+@pytest.mark.parametrize("path", ["other.yaml", "local/../other.yaml", "local", "/tmp/other.yaml"])
 def test_output_outside_local_is_refused(path, three_calls, tmp_path, capfd):
     gemini = FakeGemini(found())
 
@@ -762,7 +763,7 @@ def test_an_output_that_cannot_be_written_fails_before_any_request(three_calls, 
     (tmp_path / "local").write_text("a file where the folder should be")
     gemini = FakeGemini(found())
 
-    assert read(gemini, "--output", str(tmp_path / "local" / "sub" / "neon.yaml")) == 2
+    assert read(gemini, "--output", str(tmp_path / "local" / "sub" / "other.yaml")) == 2
 
     [line] = error_lines(capfd)
     assert line.startswith("signals-read: cannot write ")

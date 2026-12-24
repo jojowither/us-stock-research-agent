@@ -9,8 +9,7 @@ import psycopg
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from earnings_signals import store
-from earnings_signals.calls import Announcement, FiscalQuarter, StoredCall, Transcript
-from earnings_signals.returns import announcement_date
+from earnings_signals.calls import Announcement, FiscalQuarter, StoredCall, Transcript, eastern_date
 from earnings_signals.signals import VALIDATED_FROM, CallReading, CallSignal, Guidance
 
 QUARTER = TypeAdapter(FiscalQuarter)
@@ -29,7 +28,7 @@ class ReadSignals(BaseModel):
 
     release_guidance: Guidance = Field(
         description="What the earnings release does to the company's own outlook; 'none' when "
-        "it gives no outlook or no release was given."
+        "it gives no outlook, only a first one for a new period, or no release was given."
     )
     signals: list[CallSignal] = Field(
         description="One entry for each kind found, each kind at most once; empty when none."
@@ -103,7 +102,7 @@ def find_transcript(
 
 def can_be_validated(call: StoredCall) -> bool:
     """Whether the validation can count the call, by its announcement's date in New York."""
-    return call.announced_at is not None and announcement_date(call.announced_at) >= VALIDATED_FROM
+    return call.announced_at is not None and eastern_date(call.announced_at) >= VALIDATED_FROM
 
 
 def stored_readings(conn: psycopg.Connection) -> dict[tuple[str, str], CallReading | None]:

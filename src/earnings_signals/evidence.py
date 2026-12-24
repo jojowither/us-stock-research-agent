@@ -197,10 +197,11 @@ def _is_management(turn: Turn, management: set[str]) -> bool:
 
 
 def _has_management_title(turn: Turn) -> bool:
-    # An analyst titled only "Managing Director, Big Bank" passes: no simple rule tells another
-    # firm from the Company's own divisions. The instructions ask for management's words.
+    # An analyst titled only "Managing Director, Big Bank" passes, and so does a guest titled
+    # "CEO of Otherco": no simple rule tells another firm from the Company's own divisions. The
+    # instructions ask for management's words.
     title = _key(turn.title)
-    return bool(title) and "operator" not in title and "analyst" not in title
+    return title not in ("", "customer") and "operator" not in title and "analyst" not in title
 
 
 def _key(name: str) -> str:

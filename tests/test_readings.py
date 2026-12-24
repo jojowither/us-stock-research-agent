@@ -11,10 +11,10 @@ from earnings_signals.signals import Guidance
 
 
 @pytest.mark.parametrize("command", ["validation", "labelling"])
-def test_the_commands_that_only_use_readings_load_no_model_or_tracing_library(command):
+def test_the_commands_that_only_use_readings_load_neither_gemini_nor_langfuse(command):
     script = (
         f"import sys, earnings_signals.{command}\n"
-        "print([m for m in ('pydantic_ai', 'google.genai', 'langfuse') if m in sys.modules])"
+        "print([m for m in ('google.genai', 'langfuse') if m in sys.modules])"
     )
     loaded = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
 

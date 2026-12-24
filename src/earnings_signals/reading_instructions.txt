@@ -27,7 +27,7 @@ funding_pressure: management says its cash may not last to its goals, or that it
 
 Never evidence, for any kind
 - Safe-harbour and other boilerplate legal text about forward-looking statements and risks.
-- An analyst's or the operator's words. When an analyst claims something, it counts only if management confirms it, and the quote must be management's confirmation. A question management denies, corrects or declines to answer is not a signal.
+- The words of an analyst, the operator, or a customer or other guest on the call, whatever their title: they are not management. When an analyst claims something, it counts only if management confirms it, and the quote must be management's confirmation. A question management denies, corrects or declines to answer is not a signal.
 - What a company says about its competitors or the wider economy without saying it affects its own business.
 
 new_in_call
@@ -41,6 +41,6 @@ evidence
 - Never name a source that was not given to you.
 
 release_guidance
-What the release itself does to the company's own outlook: "raised", "maintained", "lowered", or "none" when it gives no outlook or no release was given. Decide this from the release alone, not from the call. If some measures go up and others down, use the direction of the revenue outlook.
+What the release itself does to the company's own outlook: "raised", "maintained", "lowered", or "none" when it gives no outlook, only a first one for a new period, or no release was given. Decide this from the release alone, not from the call. Compare with the outlook the company gave before for the same period, as the release itself states it: "raised", "maintained" and "lowered" need such an earlier outlook in the release, in figures or in words such as "raises its full-year outlook". A first outlook for a new period, with no earlier one for that period in the release, is "none", however it compares with the quarter just reported. If some measures go up and others down, use the direction of the revenue outlook.
 
 Most calls contain few of these signals and many contain none. When nothing qualifies, return an empty list: an empty list is a complete and correct answer. When you are unsure whether something qualifies, leave it out.

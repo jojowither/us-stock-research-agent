@@ -102,7 +102,8 @@ STATEMENT = "Customers are moving their orders out."
 
 
 @pytest.mark.parametrize(
-    "title", ["Conference Operator", "SENIOR ANALYST", "Research analyst, Big Bank", "", "  "]
+    "title",
+    ["Conference Operator", "SENIOR ANALYST", "Research analyst, Big Bank", "Customer", "", "  "],
 )
 def test_only_a_management_title_makes_a_statement_managements(title):
     texts = with_turns(turn("Kim", title, STATEMENT), turn("Pat", "CEO", "Thank you."))

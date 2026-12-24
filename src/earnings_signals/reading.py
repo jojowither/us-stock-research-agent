@@ -8,7 +8,7 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +48,7 @@ from earnings_signals.readings import (
     valid_quarter,
 )
 from earnings_signals.settings import ReadingSettings
-from earnings_signals.signals import VALIDATED_FROM, CallReading, Guidance
+from earnings_signals.signals import VALIDATED_FROM, VALIDATED_MODEL, CallReading, Guidance
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -79,16 +79,18 @@ class Price:
     output: float
 
 
-# Standard prices as of PRICES_DATED, only for the estimates this command prints; the bill is
-# Google's.
-PRICES_DATED = "2026-12-24"
+# Google's published prices, seen on 2026-12-24, each from its first day on, latest first. Only
+# for the estimates this command prints; the bill is Google's.
 PRICES = {
-    "gemini-helium": Price(input=1.50, output=7.50),
-    "gemini-4-neon": Price(input=3.00, output=15.00),
+    "gemini-3.8-flash": [
+        (date(2027, 1, 1), Price(input=1.50, output=7.50)),
+        (date.min, Price(input=0.75, output=3.75)),
+    ],
 }
 CHARACTERS_PER_TOKEN = 4
-# A guess, thinking included, for the estimate before a run.
-OUTPUT_TOKENS_PER_CALL = 4_000
+# Thinking included, for the estimate before a run: the average of five real calls read by
+# Gemini 3.8 Flash on 2026-12-24, which had 33,000 input tokens each.
+OUTPUT_TOKENS_PER_CALL = 3_600
 
 TICKER = TypeAdapter(Ticker)
 NEVER_ANNOUNCED = datetime.min.replace(tzinfo=UTC)
@@ -324,9 +326,12 @@ def main(
     *,
     span_exporter: SpanExporter | None = None,
     sleep: Sleep = asyncio.sleep,
+    today: date | None = None,
 ) -> int:
     """Read the stored calls. Tests replace Langfuse: `span_exporter` receives the traces, and
-    is used only when keys are set; and `sleep`, which waits before a retry."""
+    is used only when keys are set; `sleep`, which waits before a retry; and `today`, whose
+    prices the estimates use."""
+    today = today or datetime.now(UTC).date()
     args = _parser().parse_args(argv)
     try:
         tickers = [_valid_ticker(ticker) for ticker in args.tickers]
@@ -339,7 +344,8 @@ def main(
         settings = TracedReadingSettings()
         if ":" in settings.signals_model or not settings.signals_model.strip():
             raise ValueError(
-                "SIGNALS_MODEL must be a model name without a provider, like gemini-helium; "
+                "SIGNALS_MODEL must be a model name without a provider, like "
+                f"{VALIDATED_MODEL}; "
                 "STOCK_AGENT_MODEL's prefix picks the provider"
             )
     except ValidationError as error:
@@ -405,7 +411,7 @@ def main(
                 "--redo reads those calls again"
             )
         if args.dry_run:
-            print(_estimate(calls, settings.signals_model))
+            print(_estimate(calls, settings.signals_model, today))
             return 1 if missing else 0
         if not calls:
             print("No calls to read.")
@@ -436,7 +442,7 @@ def main(
         run = Run(conn, model, settings.signals_model, tracing, args.output, sleep)
         asyncio.run(run.read_all(calls, args.concurrency))
 
-    print(_summary(run, len(calls)))
+    print(_summary(run, len(calls), today))
     if tracing is not None and not tracing.flush():
         _complain("some traces were not sent to Langfuse; the readings are unaffected")
     return 1 if run.failed or missing else 0
@@ -606,7 +612,7 @@ def _texts(conn: psycopg.Connection, call: StoredCall) -> CallTexts:
     )
 
 
-def _estimate(calls: Sequence[CallTexts], model_name: str) -> str:
+def _estimate(calls: Sequence[CallTexts], model_name: str, today: date) -> str:
     characters = sum(len(reading_instructions()) + len(call.prompt()) for call in calls)
     input_tokens = characters // CHARACTERS_PER_TOKEN
     output_tokens = OUTPUT_TOKENS_PER_CALL * len(calls)
@@ -615,12 +621,13 @@ def _estimate(calls: Sequence[CallTexts], model_name: str) -> str:
         f"{sum(call.previous_call is None for call in calls)} without the previous call and "
         f"{sum(call.release is None for call in calls)} without the release.\n"
         f"About {input_tokens:,} input tokens (characters / {CHARACTERS_PER_TOKEN}) and "
-        f"{output_tokens:,} output tokens (a guess), more if quotes have to be corrected: "
-        f"{_cost(model_name, input_tokens, output_tokens)}."
+        f"{output_tokens:,} output tokens ({OUTPUT_TOKENS_PER_CALL:,} a call), "
+        "more if quotes have to be corrected: "
+        f"{_cost(model_name, input_tokens, output_tokens, today)}."
     )
 
 
-def _summary(run: Run, chosen: int) -> str:
+def _summary(run: Run, chosen: int, today: date) -> str:
     usage = run.usage
     # No list of failures is kept: running the command again is the retry.
     again = (
@@ -635,16 +642,16 @@ def _summary(run: Run, chosen: int) -> str:
         f"{chosen - run.read - run.failed} not started.\n"
         f"{_count(usage.requests, 'request')}, {usage.input_tokens:,} input tokens and "
         f"{usage.output_tokens:,} output tokens: "
-        f"{_cost(run.model_name, usage.input_tokens, usage.output_tokens)}.{again}"
+        f"{_cost(run.model_name, usage.input_tokens, usage.output_tokens, today)}.{again}"
     )
 
 
-def _cost(model_name: str, input_tokens: int, output_tokens: int) -> str:
-    price = PRICES.get(model_name)
-    if price is None:
+def _cost(model_name: str, input_tokens: int, output_tokens: int, today: date) -> str:
+    if model_name not in PRICES:
         return f"cost unknown, since the price of {model_name} is not known"
+    price = next(price for start, price in PRICES[model_name] if today >= start)
     dollars = (input_tokens * price.input + output_tokens * price.output) / 1_000_000
-    return f"about USD {dollars:.2f} (an estimate, at {model_name}'s prices of {PRICES_DATED})"
+    return f"about USD {dollars:.2f} (an estimate, at the prices of {model_name} on {today})"
 
 
 def _count(number: int, noun: str) -> str:
