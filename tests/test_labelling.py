@@ -197,6 +197,18 @@ def test_a_database_that_cannot_be_read_is_one_line(earnings_database, sheet, ca
     assert "the database could not list the readings (" in error_line(capfd)
 
 
+def test_a_stored_reading_of_an_older_shape_is_one_line(stored_readings, sheet, capfd):
+    with psycopg.connect(stored_readings) as conn:
+        conn.execute("UPDATE earnings.readings SET reading = reading - 'signals'")
+
+    assert main(["export"], labels=sheet) == 1
+
+    assert "a stored reading has an outdated format; `uv run signals-read --redo`" in error_line(
+        capfd
+    )
+    assert not sheet.exists()
+
+
 def test_a_sheet_that_cannot_be_written_is_one_line(stored_readings, tmp_path, capfd):
     (tmp_path / "local").write_text("a file where the folder should be")
 

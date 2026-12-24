@@ -364,10 +364,33 @@ def test_an_outdated_reading_is_replaced_only_with_redo(outdated, stored_call, c
     assert read(gemini) == 0
     assert gemini.requests == []
     assert readings(stored_call)["2027Q3"] == outdated
-    assert "1 reading made with another model or other instructions" in capfd.readouterr().out
+    assert "1 outdated reading left as is (" in capfd.readouterr().out
 
     assert read(gemini, "--redo") == 0
     assert readings(stored_call)["2027Q3"].model == DEFAULT_MODEL
+    assert len(gemini.requests) == 1
+
+
+def test_a_stored_reading_of_an_older_shape_counts_as_outdated(stored_call, capfd):
+    with psycopg.connect(stored_call) as conn:
+        store.save_reading(conn, 1, made_reading("2027Q3"), NOW)
+        conn.execute(
+            "UPDATE earnings.readings SET reading = reading - 'signals' "
+            "WHERE fiscal_quarter = '2027Q3'"
+        )
+    gemini = FakeGemini(found())
+
+    assert read(gemini) == 0
+    assert gemini.requests == []
+    captured = capfd.readouterr()
+    assert captured.out.splitlines()[0] == (
+        "1 outdated reading left as is (another model, other instructions or an older format); "
+        "--redo reads those calls again"
+    )
+    assert captured.err == ""
+
+    assert read(gemini, "--redo") == 0
+    assert readings(stored_call)["2027Q3"].signals == []
     assert len(gemini.requests) == 1
 
 
@@ -421,6 +444,21 @@ def test_calls_are_read_a_few_at_a_time(three_calls):
 
     assert gemini.most_in_flight == 2
     assert len(readings(three_calls)) == 3
+
+
+def test_each_reading_is_committed_before_the_next_call_is_read(three_calls):
+    gemini = FakeGemini(found())
+    stored_at_request: list[int] = []
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        # From another connection, which sees only what is committed.
+        stored_at_request.append(len(readings(three_calls)))
+        return await gemini.respond(messages, info)
+
+    with reader.override(model=FunctionModel(respond)):
+        assert main(["--concurrency", "1"]) == 0
+
+    assert stored_at_request == [0, 1, 2]
 
 
 @pytest.mark.parametrize(

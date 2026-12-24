@@ -145,6 +145,12 @@ def _export(labels: Path, count: int, force: bool) -> int:
     except db.DatabaseUnreachable as error:
         _complain(str(error))
         return 2
+    except ValidationError:
+        _complain(
+            "a stored reading has an outdated format; `uv run signals-read --redo` reads the "
+            "outdated ones again"
+        )
+        return 1
     except psycopg.Error as error:
         _complain(f"the database could not list the readings ({first_line(error)})")
         return 2

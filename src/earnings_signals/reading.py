@@ -401,8 +401,8 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
             _complain(f"{ticker}: no transcript is stored{which}")
         if outdated and not args.redo:
             print(
-                f"{_count(len(outdated), 'reading')} made with another model or other "
-                "instructions left as is; --redo reads those calls again"
+                f"{_count(len(outdated), 'outdated reading')} left as is (another model, other "
+                "instructions or an older format); --redo reads those calls again"
             )
         if args.dry_run:
             print(_estimate(calls, instructions, settings.signals_model))
@@ -456,7 +456,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--redo",
         action="store_true",
-        help="also read again the calls read with another model or other instructions",
+        help="also read again the calls whose reading is outdated: made with another model or "
+        "other instructions, or stored in an older format",
     )
     parser.add_argument(
         "--dry-run",
@@ -490,12 +491,17 @@ def _valid(adapter: TypeAdapter[str], value: str, what: str) -> str:
 def _to_read(
     conn: psycopg.Connection, stored: Sequence[StoredCall], model_name: str, current_hash: str
 ) -> tuple[list[StoredCall], list[StoredCall]]:
-    """The calls without a reading, and those read with another model or other instructions."""
+    """The calls without a reading, and those whose reading was made with another model or other
+    instructions, or no longer has the shape of a Call Reading."""
+    # Not store.find_readings, which fails on the first reading of an older shape.
+    rows = conn.execute(
+        "SELECT c.ticker, r.fiscal_quarter, r.reading "
+        "FROM earnings.readings r JOIN companies c USING (cik)"
+    ).fetchall()
     current = {
-        (reading.ticker, reading.fiscal_quarter)
-        for ticker in {call.ticker for call in stored if call.has_reading}
-        for reading in store.find_readings(conn, ticker)
-        if (reading.model, reading.instructions_hash) == (model_name, current_hash)
+        (ticker, quarter)
+        for ticker, quarter, raw in rows
+        if _is_current(raw, model_name, current_hash)
     }
     unread = [call for call in stored if not call.has_reading]
     outdated = [
@@ -504,6 +510,14 @@ def _to_read(
         if call.has_reading and (call.ticker, call.fiscal_quarter) not in current
     ]
     return unread, outdated
+
+
+def _is_current(raw: object, model_name: str, current_hash: str) -> bool:
+    try:
+        reading = CallReading.model_validate(raw)
+    except ValidationError:
+        return False
+    return (reading.model, reading.instructions_hash) == (model_name, current_hash)
 
 
 def _newest_first(calls: Sequence[StoredCall]) -> list[StoredCall]:
