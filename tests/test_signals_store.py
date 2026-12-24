@@ -132,3 +132,13 @@ def test_reading_a_call_again_moves_its_time(earnings_database, reading):
         store.save_reading(conn, 1, reading, again)
 
         assert store.reading_times(conn, "NVDA") == {"2027Q3": again}
+
+
+def test_applying_the_schema_does_not_wait_for_a_price_ingestion(earnings_database):
+    price = DailyPrice(date(2026, 11, 17), Decimal("10.5"), Decimal("10.25"))
+    with psycopg.connect(earnings_database) as running, psycopg.connect(earnings_database) as conn:
+        running.execute("SELECT 1")  # Opens the transaction a whole run is made in.
+        db.save_share_prices(running, 1, [price])
+        conn.execute("SET lock_timeout = '1s'")
+
+        store.apply_schema(conn)
