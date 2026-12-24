@@ -1,0 +1,592 @@
+"""Seam: the signals-ingest-announcements command, against an SEC of made-up Companies whose
+answers have the shapes the real one uses."""
+
+import json
+from datetime import UTC, date, datetime, timedelta
+
+import httpx
+import psycopg
+import pytest
+from conftest import TEST_SEC_USER_AGENT
+
+from earnings_signals import announcement_ingestion, store
+from earnings_signals.announcement_ingestion import name_quarter, release_text, stated_period_end
+from stock_agent.ingestion import COMPANY_TICKERS_URL
+
+NVDA, AMD = 1045810, 2488
+STATEMENTS = (
+    "<table><tr><td>CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS</td></tr>"
+    "<tr><td>Revenue</td><td>$</td><td>1,234</td></tr></table>"
+    "<p>CONDENSED CONSOLIDATED BALANCE SHEETS</p>"
+)
+
+
+def exhibit(words: str, *, statements: bool = True) -> str:
+    return (
+        "<DOCUMENT>\n<TYPE>EX-99.1\n<SEQUENCE>2\n<FILENAME>ex991.htm\n<TEXT>\n"
+        f"<html><head><title>Document</title></head><body><p>{words}</p>"
+        f"{STATEMENTS if statements else ''}</body></html>"
+    )
+
+
+def index_page(accepted: str, documents: dict[str, str]) -> str:
+    """The parts of an EDGAR -index.htm page Ingestion reads, `documents` as name: type."""
+    rows = "".join(
+        f'<tr><td scope="row">{seq}</td><td scope="row">PRESS RELEASE</td><td scope="row">'
+        f'<a href="/Archives/edgar/data/1/2/{name}">{name}</a> &nbsp;</td>'
+        f'<td scope="row">{kind}</td><td scope="row">100</td></tr>'
+        for seq, (name, kind) in enumerate(documents.items(), 1)
+    )
+    return (
+        '<div class="formGrouping"><div class="infoHead">Filing Date</div>'
+        '<div class="info">2026-01-01</div>\n<div class="infoHead">Accepted</div>\n'
+        f'<div class="info">{accepted}</div></div>'
+        '<table class="tableFile" summary="Document Format Files"><tr><th>Seq</th>'
+        f"<th>Description</th><th>Document</th><th>Type</th><th>Size</th></tr>{rows}</table>"
+    )
+
+
+class FakeSec:
+    """The SEC's answers by URL; a test adds Filings and may replace any answer."""
+
+    def __init__(self) -> None:
+        self.companies: dict[int, tuple[str, list[dict]]] = {}
+        self.year_ends: dict[int, str | None] = {}
+        self.pages: dict[str, httpx.Response] = {}
+        self.requests: list[str] = []
+
+    def add_company(self, cik: int, ticker: str, year_end: str | None = "1231") -> None:
+        self.companies[cik] = (ticker, [])
+        self.year_ends[cik] = year_end
+
+    def add_filing(
+        self, cik: int, form: str, filed: str, *, report: str = "", items: str = ""
+    ) -> str:
+        rows = self.companies[cik][1]
+        accession = f"{cik:010d}-26-{len(rows) + 1:06d}"
+        rows.append(
+            {
+                "accessionNumber": accession,
+                "form": form,
+                "primaryDocument": "main.htm",
+                "filingDate": filed,
+                "reportDate": report,
+                "acceptanceDateTime": f"{filed}T21:20:15.000Z",
+                "items": items,
+            }
+        )
+        return accession
+
+    def add_release(
+        self,
+        cik: int,
+        filed: str,
+        words: str = "Chipco reports results.",
+        *,
+        accepted: str | None = None,
+        documents: dict[str, tuple[str, str]] | None = None,
+        statements: bool = True,
+    ) -> str:
+        """An 8-K with results; `documents` as name: (type, HTML), one Exhibit 99.1 if None."""
+        accession = self.add_filing(cik, "8-K", filed, report=filed, items="2.02,9.01")
+        if documents is None:
+            documents = {"ex991.htm": ("EX-99.1", exhibit(words, statements=statements))}
+        folder = self.folder(cik, accession)
+        kinds = {"main.htm": "8-K"} | {name: kind for name, (kind, _) in documents.items()}
+        self.serve(
+            f"{folder}{accession}-index.htm", index_page(accepted or f"{filed} 16:20:15", kinds)
+        )
+        for name, (_, html) in documents.items():
+            self.serve(folder + name, html)
+        return accession
+
+    @staticmethod
+    def folder(cik: int, accession: str) -> str:
+        return f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/"
+
+    def serve(self, url: str, body: object, status: int = 200) -> None:
+        text = body if isinstance(body, str) else json.dumps(body)
+        self.pages[url] = httpx.Response(status, text=text)
+
+    @staticmethod
+    def columns(rows: list[dict]) -> dict:
+        names = ["accessionNumber", "form", "primaryDocument", "filingDate", "reportDate"]
+        names += ["acceptanceDateTime", "items"]
+        newest_first = sorted(reversed(rows), key=lambda row: row["filingDate"], reverse=True)
+        return {name: [row[name] for row in newest_first] for name in names}
+
+    def submissions(self, cik: int) -> dict:
+        recent = self.columns(self.companies[cik][1])
+        return {
+            "fiscalYearEnd": self.year_ends[cik],
+            "filings": {"recent": recent, "files": []},
+        }
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.headers["User-Agent"] == TEST_SEC_USER_AGENT
+        url = str(request.url)
+        self.requests.append(url)
+        if url in self.pages:
+            return self.pages[url]
+        if url == COMPANY_TICKERS_URL:
+            listed = {
+                str(cik): {"cik_str": cik, "ticker": ticker, "title": f"{ticker} (made up)"}
+                for cik, (ticker, _) in self.companies.items()
+            }
+            return httpx.Response(200, json=listed)
+        for cik in self.companies:
+            if url == f"https://data.sec.gov/submissions/CIK{cik:010d}.json":
+                return httpx.Response(200, json=self.submissions(cik))
+        return httpx.Response(404)
+
+
+@pytest.fixture
+def sec(monkeypatch) -> FakeSec:
+    """NVDA with two quarters: 2027Q2 with its 10-Q, and 2027Q3, whose 10-Q is not filed yet."""
+    monkeypatch.setenv("SEC_USER_AGENT", TEST_SEC_USER_AGENT)
+    fake = FakeSec()
+    fake.add_company(NVDA, "NVDA", "0131")
+    fake.add_filing(NVDA, "10-K", "2026-02-25", report="2026-01-25")
+    fake.add_filing(NVDA, "10-Q", "2026-05-27", report="2026-04-26")
+    fake.add_release(NVDA, "2026-08-26", "Second quarter.")
+    fake.add_filing(NVDA, "10-Q", "2026-08-26", report="2026-07-26")
+    fake.add_release(NVDA, "2026-11-17", "Third quarter.")
+    return fake
+
+
+@pytest.fixture
+def ingest(empty_database, sec):
+    def run(*tickers: str, transport=None) -> int:
+        return announcement_ingestion.main(
+            list(tickers), transport=transport or httpx.MockTransport(sec), request_gap=0
+        )
+
+    return run
+
+
+def stored(database: str, ticker: str = "NVDA"):
+    """The Company's stored announcements by Fiscal Quarter."""
+    with psycopg.connect(database) as conn:
+        return {a.fiscal_quarter: a for a in store.find_announcements(conn, ticker)}
+
+
+def test_the_latest_releases_are_stored_under_the_companys_own_quarters(
+    ingest, empty_database, capsys
+):
+    assert ingest("nvda") == 0
+
+    assert capsys.readouterr() == ("nvda: stored 2027Q3, 2027Q2\n", "")
+    releases = stored(empty_database)
+    assert list(releases) == ["2027Q2", "2027Q3"]
+    second, third = releases.values()
+    assert second.period_end == date(2026, 7, 26)
+    # 13 weeks after the last 10-Q's, since its own 10-Q is not there yet.
+    assert third.period_end == date(2026, 10, 25)
+    assert third.release_text.startswith("Third quarter.\n\n")
+    assert "Revenue $1,234" in third.release_text.splitlines()
+    assert "EX-99.1" not in third.release_text
+
+
+def test_the_acceptance_time_is_the_index_pages_eastern_time_not_the_listings(
+    ingest, empty_database, sec
+):
+    # 2026-11-18T01:30Z in truth; the SEC has served some Companies' times 5 hours late.
+    sec.add_filing(NVDA, "10-Q", "2026-11-18", report="2026-10-25")
+    sec.companies[NVDA][1][4]["acceptanceDateTime"] = "2026-11-18T06:30:00.000Z"
+    accession = sec.companies[NVDA][1][4]["accessionNumber"]
+    page = f"{sec.folder(NVDA, accession)}{accession}-index.htm"
+    sec.serve(page, index_page("2026-11-17 20:30:00", {"ex991.htm": "EX-99.1"}))
+
+    assert ingest("NVDA") == 0
+
+    releases = stored(empty_database)
+    assert releases["2027Q3"].announced_at == datetime(2026, 11, 18, 1, 30, tzinfo=UTC)
+    # In August, New York is 4 hours behind UTC, not 5.
+    assert releases["2027Q2"].announced_at == datetime(2026, 8, 26, 20, 20, 15, tzinfo=UTC)
+
+
+def test_a_stored_quarter_is_not_fetched_again(ingest, sec, capsys):
+    ingest("NVDA")
+    sec.requests.clear()
+    capsys.readouterr()
+
+    assert ingest("NVDA") == 0
+
+    assert capsys.readouterr().out == "NVDA: stored nothing new; already had 2027Q3, 2027Q2\n"
+    assert not [url for url in sec.requests if "/Archives/" in url]
+
+
+def test_only_the_latest_five_quarters_are_read(ingest, empty_database, sec):
+    sec.add_company(AMD, "AMD")
+    ends = ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"]
+    for end in [*ends, "2026-09-30"]:
+        filed = str(date.fromisoformat(end) + timedelta(days=30))
+        sec.add_release(AMD, filed)
+        sec.add_filing(AMD, "10-K" if end[5:] == "12-31" else "10-Q", filed, report=end)
+
+    assert ingest("AMD") == 0
+
+    quarters = stored(empty_database, "AMD")
+    assert list(quarters) == ["2025Q3", "2025Q4", "2026Q1", "2026Q2", "2026Q3"]
+
+
+@pytest.mark.parametrize(
+    ("period_end", "year_end", "name"),
+    [
+        ("2026-10-25", "2026-01-25", "2027Q3"),  # NVDA
+        ("2026-01-25", "2026-01-25", "2026Q4"),
+        ("2026-09-30", "2026-06-30", "2027Q1"),  # MSFT
+        ("2026-08-31", "2026-05-31", "2027Q1"),  # ORCL
+        ("2026-10-31", "2026-01-31", "2027Q3"),  # CRM
+        ("2025-11-02", "2025-11-02", "2025Q4"),  # AVGO: a year ending in early November
+        ("2026-02-01", "2025-11-02", "2026Q1"),
+        ("2026-11-01", "2025-11-02", "2026Q4"),
+        ("2026-01-25", "2025-10-26", "2026Q1"),  # AMAT
+        ("2025-10-31", "2025-11-01", "2025Q4"),  # SNPS
+        ("2026-12-26", "2026-09-26", "2027Q1"),  # AAPL
+        ("2026-06-27", "2025-09-27", "2026Q3"),
+        ("2026-09-30", "2025-12-31", "2026Q3"),  # a calendar year
+        ("2026-01-03", "2026-01-03", "2025Q4"),  # LSCC: a 53-week year ending in January
+        ("2026-04-04", "2026-01-03", "2026Q1"),
+        ("2025-10-04", "2026-01-03", "2025Q3"),
+    ],
+)
+def test_a_quarter_is_named_as_the_company_names_it(period_end, year_end, name):
+    assert name_quarter(date.fromisoformat(period_end), [date.fromisoformat(year_end)]) == name
+
+
+def test_a_company_without_a_10_k_yet_is_named_from_its_listed_year_end(
+    ingest, empty_database, sec
+):
+    sec.add_company(AMD, "AMD", "0131")
+    sec.add_filing(AMD, "10-Q", "2026-09-10", report="2026-07-31")
+    sec.add_release(AMD, "2026-12-08")
+
+    assert ingest("AMD") == 0
+
+    [release] = stored(empty_database, "AMD").values()
+    # A month's end is followed by a month's end, not by 13 weeks.
+    assert (release.fiscal_quarter, release.period_end) == ("2027Q3", date(2026, 10, 31))
+
+
+def test_the_period_end_before_a_10_q_is_the_one_the_release_states(ingest, empty_database, sec):
+    accession = sec.companies[NVDA][1][4]["accessionNumber"]
+    words = "For the 14 weeks ended November 1, 2026. Dated November 17, 2026."
+    sec.serve(sec.folder(NVDA, accession) + "ex991.htm", exhibit(words))
+
+    assert ingest("NVDA") == 0
+
+    assert stored(empty_database)["2027Q3"].period_end == date(2026, 11, 1)
+
+
+def test_a_day_that_does_not_exist_is_no_period_end():
+    assert stated_period_end("Ended Sept. 31, 2026", date(2026, 9, 30)) == date(2026, 9, 30)
+
+
+def test_the_first_release_with_statements_wins_over_estimates_and_corrections(
+    ingest, empty_database, sec
+):
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "10-Q", "2026-08-05", report="2026-06-30")
+    # Days after the quarter's end no one has its results: not even a candidate for Q3.
+    sec.add_release(AMD, "2026-10-02", "Too early.")
+    sec.add_release(AMD, "2026-10-09", "We expect about 9.", statements=False)
+    real = sec.add_release(AMD, "2026-11-03", "We made 9.")
+    sec.add_release(AMD, "2026-11-04", "A corrected table.")
+    sec.add_filing(AMD, "10-Q", "2026-11-05", report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    assert stored(empty_database, "AMD")["2026Q3"].accession_number == real
+
+
+def test_without_statements_the_release_is_the_one_next_to_the_10_q(ingest, empty_database, sec):
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "10-K", "2026-02-05", report="2025-12-31")
+    sec.add_release(AMD, "2026-04-10", "We expect about 9.", statements=False)
+    real = sec.add_release(AMD, "2026-05-05", "We made 9.", statements=False)
+    sec.add_filing(AMD, "10-Q", "2026-05-06", report="2026-03-31")
+
+    assert ingest("AMD") == 0
+
+    assert stored(empty_database, "AMD")["2026Q1"].accession_number == real
+
+
+def test_preliminary_results_wait_for_the_release(ingest, empty_database, sec, capsys):
+    sec.add_filing(NVDA, "10-Q", "2026-11-18", report="2026-10-25")
+    sec.add_filing(NVDA, "10-K", "2027-02-24", report="2027-01-31")
+    sec.companies[NVDA][1].pop()  # Not filed yet.
+    sec.add_release(NVDA, "2027-02-08", "We expect about 9.", statements=False)
+
+    assert ingest("NVDA") == 0
+
+    expected = "NVDA: stored 2027Q3, 2027Q2; only preliminary results yet for 2027Q4\n"
+    assert capsys.readouterr().out == expected
+    assert "2027Q4" not in stored(empty_database)
+
+    sec.add_release(NVDA, "2027-02-24", "We made 9.")
+    ingest("NVDA")
+
+    assert stored(empty_database)["2027Q4"].release_text.startswith("We made 9.")
+
+
+@pytest.mark.parametrize(
+    ("documents", "text"),
+    [
+        # The commentary in 99.2 is not the release.
+        ({"b.htm": ("EX-99.2", "Commentary"), "a.htm": ("EX-99.1", "Release")}, "Release"),
+        ({"a.htm": ("EX-99.01", "Release")}, "Release"),
+        ({"a.htm": ("EX-99", "Release")}, "Release"),
+        ({"c.htm": ("EX-10.1", "Contract"), "a.htm": ("EX-99.2", "Letter")}, "Letter"),
+        ({"a.pdf": ("EX-99.1", "PDF"), "a.htm": ("EX-99.2", "Letter")}, "Letter"),
+    ],
+    ids=["99.1 first", "99.01", "99", "99.2 alone", "99.1 as pdf"],
+)
+def test_the_release_is_found_by_the_type_of_the_exhibit(
+    ingest, empty_database, sec, documents, text
+):
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "10-Q", "2026-11-05", report="2026-09-30")
+    html = {name: (kind, exhibit(words)) for name, (kind, words) in documents.items()}
+    sec.add_release(AMD, "2026-11-05", documents=html)
+
+    assert ingest("AMD") == 0
+
+    [release] = stored(empty_database, "AMD").values()
+    assert release.release_text.split("\n\n")[0] == text
+
+
+def test_a_short_release_is_kept_with_the_shareholder_letter_it_points_to(
+    ingest, empty_database, sec
+):
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "10-Q", "2026-11-05", report="2026-09-30")
+    documents = {
+        "a.htm": ("EX-99.1", exhibit("See our letter.", statements=False)),
+        "b.htm": ("EX-99.2", exhibit("Dear shareholders.")),
+    }
+    sec.add_release(AMD, "2026-11-05", documents=documents)
+
+    assert ingest("AMD") == 0
+
+    [release] = stored(empty_database, "AMD").values()
+    assert release.release_text.startswith("See our letter.\n\nDear shareholders.")
+
+
+def test_release_text_keeps_rows_whole_and_drops_what_a_reader_does_not_see():
+    html = (
+        "<html><head><style>p {}</style></head><body>"
+        '<div style="display: none">Hidden<p>unclosed</div>'
+        "<p>We cut our\n outlook&nbsp;today.</p><div>&#8226;</div><div>Costs rose.</div>"
+        "<table><tr><td><p>Net loss</p></td><td><div>$</div></td><td>(56</td><td>)</td>"
+        "<td>12</td><td>%</td></tr><tr><td>Shares</td><td>9</td></tr></table><p>End.</p>"
+    )
+
+    assert release_text(html) == (
+        "We cut our outlook today.\n\n• Costs rose.\n\n\nNet loss $(56) 12%\nShares 9\n\nEnd."
+    )
+
+
+def test_older_filings_are_read_from_the_listings_next_file(ingest, empty_database, sec):
+    submissions = sec.submissions(NVDA)
+    rows = sec.companies[NVDA][1]
+    name = "CIK0001045810-submissions-001.json"
+    url = "https://data.sec.gov/submissions/"
+    submissions["filings"] = {
+        "recent": sec.columns(rows[4:]),
+        "files": [
+            {"name": "CIK0001045810-submissions-002.json", "filingTo": "2020-01-01"},
+            {"name": name, "filingTo": "2026-08-26"},
+        ],
+    }
+    sec.serve(f"{url}CIK0001045810.json", submissions)
+    sec.serve(url + name, sec.columns(rows[:4]))
+
+    assert ingest("NVDA") == 0
+
+    assert list(stored(empty_database)) == ["2027Q2", "2027Q3"]
+    assert not [u for u in sec.requests if "submissions-002" in u]
+
+
+# --- Failures
+
+
+def test_one_quarters_failure_leaves_the_others(ingest, empty_database, sec, capsys):
+    accession = sec.companies[NVDA][1][4]["accessionNumber"]
+    folder = sec.folder(NVDA, accession)
+    index = f"{folder}{accession}-index.htm"
+    sec.serve(index, index_page("2026-11-17 16:20:15", {"main.htm": "8-K"}))
+
+    assert ingest("NVDA") == 1
+
+    out, err = capsys.readouterr()
+    assert out == "NVDA: stored 2027Q2\n"
+    assert err == (
+        f"signals-ingest-announcements: NVDA: 2027Q3: 8-K {accession} has no readable Exhibit 99\n"
+    )
+    assert list(stored(empty_database)) == ["2027Q2"]
+
+    sec.serve(index, index_page("", {"ex991.htm": "EX-99.1"}))
+    assert ingest("NVDA") == 1
+    assert "has no acceptance time" in capsys.readouterr().err
+
+    sec.serve(index, "busy", status=503)
+    assert ingest("NVDA") == 1
+    assert "NVDA: 2027Q3: the SEC answered 503 Service Unavailable" in capsys.readouterr().err
+
+
+def test_one_companys_failure_leaves_the_others(ingest, empty_database, sec, capsys):
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "20-F", "2026-03-01", report="2025-12-31")
+    sec.add_filing(AMD, "6-K", "2026-05-01")
+
+    assert ingest("AMD", "AAPL", "AVGO", "NVDA") == 1
+
+    out, err = capsys.readouterr()
+    prefix = "signals-ingest-announcements: "
+    assert err.splitlines() == [
+        f"{prefix}AMD: the SEC lists no 8-K with quarterly results for it",
+        f"{prefix}AAPL: not in the Validation or Watch Group",
+        f"{prefix}AVGO: no SEC Company has this ticker",
+    ]
+    assert out == "NVDA: stored 2027Q3, 2027Q2\n"
+    assert stored(empty_database)
+
+
+def test_every_company_of_both_groups_is_read_by_default(ingest, capsys):
+    assert ingest() == 1
+
+    out, err = capsys.readouterr()
+    assert out == "NVDA: stored 2027Q3, 2027Q2\n"
+    assert "MSFT: no SEC Company" in err
+    assert "OKLO: no SEC Company" in err
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (lambda s: s["filings"]["recent"].pop("items"), "has an entry Ingestion cannot read"),
+        (lambda s: s["filings"]["recent"]["form"].pop(), "has an entry Ingestion cannot read"),
+        (lambda s: s.update(fiscalYearEnd="1399"), "has an entry Ingestion cannot read"),
+        (
+            lambda s: s["filings"]["recent"].update(form=["8-K"] * 5),
+            "the SEC lists no 10-Q or 10-K to tell when its quarters end",
+        ),
+        (
+            lambda s: (
+                s.update(fiscalYearEnd=None),
+                s["filings"]["recent"].update(form=["8-K", "10-Q", "8-K", "10-Q", "10-Q"]),
+            ),
+            "the SEC does not say when its Fiscal Year ends",
+        ),
+    ],
+    ids=["no items", "uneven columns", "no such day", "no periodic report", "no year end"],
+)
+def test_a_listing_ingestion_cannot_use_is_one_line(ingest, sec, capsys, change, problem):
+    submissions = sec.submissions(NVDA)
+    change(submissions)
+    sec.serve(f"https://data.sec.gov/submissions/CIK{NVDA:010d}.json", submissions)
+
+    assert ingest("NVDA") == 1
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.startswith("signals-ingest-announcements: NVDA: ")
+    assert err.endswith(f"{problem}\n")
+    assert err.count("\n") == 1
+
+
+def test_a_tickers_file_failure_ends_the_run(ingest, sec, capsys):
+    sec.serve(COMPANY_TICKERS_URL, "<html>maintenance</html>")
+
+    assert ingest("NVDA") == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-announcements: the SEC answered with something other than JSON "
+        "for its tickers file, so nothing was ingested\n"
+    )
+
+
+def test_an_unreachable_sec_is_one_line(ingest, capsys):
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route to host", request=request)
+
+    assert ingest("NVDA", transport=httpx.MockTransport(refuse)) == 1
+
+    assert "could not reach the SEC (no route to host)" in capsys.readouterr().err
+
+
+def test_a_missing_user_agent_is_a_setup_failure(ingest, monkeypatch, sec, capsys):
+    monkeypatch.delenv("SEC_USER_AGENT")
+
+    assert ingest("NVDA") == 2
+
+    assert "signals-ingest-announcements: SEC_USER_AGENT is not set." in capsys.readouterr().err
+    assert sec.requests == []
+
+
+def test_an_unreachable_database_is_a_setup_failure(ingest, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@localhost:1/stock")
+
+    assert ingest("NVDA") == 2
+
+    err = capsys.readouterr().err
+    assert err.startswith("signals-ingest-announcements: cannot connect to the database")
+    assert "secret" not in err
+
+
+def test_a_database_refusing_the_schema_is_a_setup_failure(ingest, empty_database, capsys):
+    # A view where the companies table should be: the schema cannot reference it.
+    with psycopg.connect(empty_database) as conn:
+        conn.execute("CREATE VIEW companies AS SELECT 1::bigint AS cik")
+    try:
+        assert ingest("NVDA") == 2
+    finally:
+        with psycopg.connect(empty_database) as conn:
+            conn.execute("DROP VIEW companies")
+
+    assert "the database refused the schema (" in capsys.readouterr().err
+
+
+def test_a_release_the_database_refuses_leaves_the_others(
+    ingest, empty_database, sec, monkeypatch, capsys
+):
+    save = store.save_announcement
+
+    def refuse_the_third(conn, cik, announcement):
+        if announcement.fiscal_quarter == "2027Q3":
+            conn.execute("SELECT 1/0")
+        save(conn, cik, announcement)
+
+    monkeypatch.setattr(store, "save_announcement", refuse_the_third)
+
+    assert ingest("NVDA") == 1
+
+    assert "NVDA: 2027Q3: the database refused its release (division by zero)" in (
+        capsys.readouterr().err
+    )
+    assert list(stored(empty_database)) == ["2027Q2"]
+
+
+def test_a_company_the_database_cannot_look_up_is_one_line(ingest, monkeypatch, capsys):
+    def refuse(conn, company):
+        conn.execute("SELECT 1/0")
+
+    monkeypatch.setattr(store, "add_company", refuse)
+
+    assert ingest("NVDA") == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-announcements: NVDA: the database could not look up its releases "
+        "(division by zero)\n"
+    )
+
+
+def test_requests_to_the_sec_are_spaced(empty_database, sec, monkeypatch):
+    waits: list[float] = []
+    monkeypatch.setattr("stock_agent.ingestion.time.sleep", waits.append)
+
+    announcement_ingestion.main(["NVDA"], transport=httpx.MockTransport(sec))
+
+    assert len(waits) == len(sec.requests) - 1
+    assert max(waits) > 0.1
