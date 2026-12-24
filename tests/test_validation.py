@@ -358,7 +358,7 @@ def test_a_release_accepted_on_a_later_day_is_counted_in_the_notes(conn, days_ea
 
     assert (
         "Accepted by the SEC on a later day than the results were reported, so the reaction may "
-        f"miss the first move: {counted} of 1."
+        f"miss the first move and no Opening Gap is given: {counted} of 1."
     ) in latest_report(conn).notes
 
 
@@ -569,11 +569,26 @@ def test_in_time_means_read_before_the_entry_days_close(conn, announced, close, 
     )
 
 
+@pytest.mark.parametrize(("seconds", "in_time"), [(-1, False), (0, True)])
+def test_a_reading_from_before_the_announcement_is_not_in_time(conn, seconds, in_time):
+    announced_at = datetime(2026, 4, 6, 20, 30, tzinfo=UTC)
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0], read_at=announced_at + timedelta(seconds=seconds))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).in_time is in_time
+
+
 def test_the_calls_in_time_are_also_reported_apart(conn):
     market = Market(conn, last=date(2026, 5, 12))
     five_weeks(market)
-    late, early = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 4, 6, 22, tzinfo=UTC)
-    conn.execute("UPDATE earnings.readings SET read_at = %s", (early,))
+    late = datetime(2026, 12, 1, tzinfo=UTC)
+    conn.execute(
+        "UPDATE earnings.readings r SET read_at = a.announced_at + interval '1 hour'"
+        " FROM earnings.announcements a WHERE (a.cik, a.fiscal_quarter) = (r.cik, r.fiscal_quarter)"
+    )
     market.save_prices()
 
     assert validation.main([]) == 0
@@ -655,6 +670,31 @@ def test_nothing_after_the_news_reaches_the_cost(conn, moved_on, pre_market, cos
     assert only_call(conn).cost_percent == pytest.approx(cost, abs=1e-4)
 
 
+@pytest.mark.parametrize(
+    ("moved_on", "cost"),
+    [
+        pytest.param(date(2026, 4, 6), 0.4972, id="the day before it was reported"),
+        pytest.param(date(2026, 4, 7), 0.05, id="the day it was reported"),
+        pytest.param(date(2026, 4, 8), 0.05, id="the day the SEC accepted it"),
+    ],
+)
+def test_a_release_accepted_on_a_later_day_has_no_gap_and_a_cost_from_before_it(
+    conn, moved_on, cost
+):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", date(2026, 4, 8))
+    conn.execute("UPDATE earnings.eps_results SET reported_on = reported_on - 1")
+    market.step("NVDA", moved_on, "1.10")
+    market.opens = {("NVDA", date(2026, 4, day)): "121" for day in (7, 8, 9)}
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    call = only_call(conn)
+    assert call.opening_gap is None
+    assert call.cost_percent == pytest.approx(cost, abs=1e-4)
+
+
 def test_the_first_announcement_has_twenty_days_of_prices_before_it(conn):
     market = Market(conn, last=date(2026, 5, 12))
     market.announce("NVDA", date(2026, 4, 1), pre_market=True)
@@ -709,6 +749,8 @@ def test_a_kept_call_without_a_cost_leaves_the_mean_after_costs_unknown(conn):
     assert "so the baseline is weaker there: 1 of 2." in notes
     assert "rule of thumb for a position of USD 1,000,000" in notes
     assert "does not include the fee for borrowing the shares" in notes
+    assert "The avoided mean, the spread and the improvement are before costs" in notes
+    assert "Hedging is assumed to cost twice the share's own Trading Cost" in notes
 
 
 GOOD, BAD = (Decimal("1.1"), Decimal(1)), (Decimal("0.9"), Decimal(1))

@@ -84,7 +84,8 @@ class CallResult(BaseModel):
     avoided_by: list[Rule]
     read_at: AwareDatetime
     in_time: bool = Field(
-        description="Whether the reading was stored before the entry day's close. When false, "
+        description="Whether the reading was stored after the announcement and before the entry "
+        "day's close. When false, "
         "the call is a backtest: nobody could have acted on its signals at entry."
     )
     opening_gap: float | None = Field(

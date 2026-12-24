@@ -49,6 +49,7 @@ HOW_TO_FILL = f"""\
 #   missed               kinds the call has but the model did not list, e.g. [cautious_tone].
 #                        Kinds: {", ".join(SignalKind)}.
 #   checked              yes once you have read the call, also when nothing was missed.
+#   lowered, earlier_outlook  not to be judged: they only help you compare a guidance cut.
 # Then run: uv run signals-label score
 # This file and calls/ hold transcripts: keep them out of git, issues and pull requests.
 """

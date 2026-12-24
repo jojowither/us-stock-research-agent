@@ -8,7 +8,15 @@ from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE
 
 from earnings_signals import store
 from earnings_signals.labelling import DEFAULT_LABELS, choose, load_sheet, main
-from earnings_signals.signals import CallReading, CallSignal, Evidence, Guidance, SignalKind, Source
+from earnings_signals.signals import (
+    CallReading,
+    CallSignal,
+    Evidence,
+    Guidance,
+    OutlookItem,
+    SignalKind,
+    Source,
+)
 from stock_agent.db import Company
 
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
@@ -99,6 +107,45 @@ def test_export_writes_the_readings_with_empty_fields_to_fill_in(stored_readings
         "new_in_call_correct": None,
     }
     assert f"Wrote 2 readings to {sheet}" in capfd.readouterr().out
+
+
+def test_what_a_cut_lowered_is_shown_but_never_asked_about(
+    earnings_database, transcript, announcement, sheet, capfd
+):
+    cut = CallSignal(
+        kind=SignalKind.GUIDANCE_CUT,
+        new_in_call=True,
+        explanation="Made up.",
+        evidence=[Evidence(source=Source.CALL, quote=DELAY_QUOTE)],
+        lowered=OutlookItem.REVENUE,
+        earlier_outlook=Evidence(source=Source.RELEASE, quote=OUTLOOK_QUOTE),
+    )
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_announcement(conn, 1, announcement)
+        reading = made_reading("2027Q3").model_copy(update={"signals": [cut]})
+        store.save_reading(conn, 1, reading, NOW)
+
+    assert main(["export"], labels=sheet) == 0
+
+    text = sheet.read_text()
+    [exported] = yaml.safe_load(text)[0]["signals"]
+    assert exported["lowered"] == "revenue"
+    assert exported["earlier_outlook"] == {"source": "release", "quote": OUTLOOK_QUOTE}
+    assert [name for name, value in exported.items() if value is None] == [
+        "correct",
+        "new_in_call_correct",
+    ]
+    assert "lowered, earlier_outlook  not to be judged" in text
+
+    for name in ("checked", "    correct", "new_in_call_correct"):
+        text = text.replace(f"{name}:\n", f"{name}: yes\n")
+    sheet.write_text(text)
+    capfd.readouterr()
+    assert main(["score"], labels=sheet) == 0
+    out = capfd.readouterr().out
+    assert "guidance_cut: precision 1/1 (100%), missed 0, new_in_call agreement 1/1" in out
+    assert "Still unlabelled: 0 of 1 entries" in out
 
 
 def test_export_writes_the_texts_of_each_call_beside_the_sheet(stored_readings, sheet, tmp_path):
