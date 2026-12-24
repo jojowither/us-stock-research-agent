@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS earnings.source_requests (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     cik bigint NOT NULL REFERENCES companies (cik),
     -- A fiscal quarter for its transcript, or 'eps' for the Company's EPS results.
+    -- With " unreached" after it when the source, not the item, was at fault: such a request
+    -- counts towards the day, but not towards the item's back-off.
     item text NOT NULL,
     asked_at timestamptz NOT NULL,
     -- Whether the source gave a usable answer, "it has none" included.
