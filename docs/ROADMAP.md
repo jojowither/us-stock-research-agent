@@ -47,7 +47,8 @@
 | 6 | 股價資料：Tiingo → Postgres → MCP tools → 回答；合成股價進 eval | Tiingo | ✅ |
 | 7 | 排程 ingestion：SEC 與股價的 ingestion 搬進 Airflow（只在本機，compose profile） | Airflow、Docker | ✅ |
 | 8 | API 與網頁：FastAPI 包住 agent，Streamlit 頁面用 HTTP 呼叫它；image 在 CI build，API image 推上 GHCR；README 架構圖與截圖 | FastAPI、Streamlit、Docker、GHCR | ✅ |
-| 9 | 法說會訊號：另一個套件 `earnings_signals` 讀法說會逐字稿，抓出管理層的五種警訊並附原文；驗證頁誠實呈現加入訊號後有沒有比公開數字更好（[ADR 0008](adr/0008-earnings-signals-count-only-after-the-models-cutoff.md)） | LLM 結構化輸出、LLM Evaluation、回測、Airflow | 🚧 |
+| 9 | 法說會訊號：另一個套件 `earnings_signals` 讀法說會逐字稿，抓出管理層的五種警訊並附原文；驗證頁誠實呈現加入訊號後有沒有比公開數字更好（[ADR 0008](adr/0008-earnings-signals-count-only-after-the-models-cutoff.md)） | LLM 結構化輸出、LLM Evaluation、回測、Airflow | ✅ |
+| 10 | 看得到每一場的驗證：逐筆報酬與同業、訊號當時是否來得及、每檔估算的交易成本；訊號旁邊附上 EPS、股價反應與下修前的展望（[#76](https://github.com/jojowither/us-stock-research-agent/issues/76)） | 回測、LLM 結構化輸出 | ✅ |
 
 ## 之後再排
 
