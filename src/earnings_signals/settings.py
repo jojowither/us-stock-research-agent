@@ -2,6 +2,7 @@
 
 from pydantic import Field, SecretStr, field_validator
 
+from earnings_signals.signals import VALIDATED_MODEL
 from stock_agent.settings import DatabaseSettings, ModelSettings
 
 
@@ -41,4 +42,4 @@ class ReadingSettings(DatabaseSettings, ModelSettings):
     """What reading calls needs: the database, and the model's provider and credentials."""
 
     # Not the agent's model: the validation rests on this one's knowledge cutoff (ADR 0008).
-    signals_model: str = "gemini-helium"
+    signals_model: str = VALIDATED_MODEL
