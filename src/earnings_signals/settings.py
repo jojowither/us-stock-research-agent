@@ -22,22 +22,6 @@ class CallIngestSettings(DatabaseSettings):
         return value
 
 
-class AnnouncementIngestSettings(DatabaseSettings):
-    """What ingesting earnings releases needs: the database and a name for the SEC."""
-
-    sec_user_agent: str = Field(default="", validate_default=True)
-
-    @field_validator("sec_user_agent")
-    @classmethod
-    def must_identify_the_requester(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError(
-                "SEC_USER_AGENT is not set. The SEC requires a name and contact email in "
-                "every request, e.g. SEC_USER_AGENT='Jane Doe jane@example.com'."
-            )
-        return value
-
-
 class ReadingSettings(DatabaseSettings, ModelSettings):
     """What reading calls needs: the database, and the model's provider and credentials."""
 

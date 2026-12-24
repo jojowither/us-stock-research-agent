@@ -2,6 +2,7 @@
 answers have the shapes the real one uses."""
 
 import json
+import time
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -18,6 +19,7 @@ from earnings_signals.announcement_ingestion import (
     stated_period_end,
 )
 from earnings_signals.calls import Announcement
+from stock_agent import ingestion
 from stock_agent.db import Company
 from stock_agent.ingestion import COMPANY_TICKERS_URL
 
@@ -890,6 +892,21 @@ def test_an_unreachable_sec_is_one_line(ingest, capsys):
     assert "could not reach the SEC (no route to host)" in capsys.readouterr().err
 
 
+def test_an_sec_that_never_answers_ends_the_run(empty_database, silent_server, monkeypatch, capsys):
+    monkeypatch.setenv("SEC_USER_AGENT", TEST_SEC_USER_AGENT)
+    monkeypatch.setattr(ingestion, "COMPANY_TICKERS_URL", f"{silent_server}/tickers.json")
+    monkeypatch.setattr(ingestion, "SEC_TIMEOUT_SECONDS", 0.2)
+    started = time.monotonic()
+
+    assert announcement_ingestion.main(["NVDA"], request_gap=0) == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-announcements: could not reach the SEC (timed out) "
+        "for its tickers file, so nothing was ingested\n"
+    )
+    assert time.monotonic() - started < 2
+
+
 def test_a_missing_user_agent_is_a_setup_failure(ingest, monkeypatch, sec, capsys):
     monkeypatch.delenv("SEC_USER_AGENT")
 
@@ -954,6 +971,45 @@ def test_a_company_the_database_cannot_look_up_is_one_line(ingest, monkeypatch, 
         "signals-ingest-announcements: NVDA: the database could not look up its releases "
         "(division by zero)\n"
     )
+
+
+def test_a_database_lost_during_the_run_is_a_failed_run(ingest, amd, monkeypatch, capsys):
+    save = store.save_announcement
+
+    def lose_the_database(conn, cik, announcement):
+        with psycopg.connect(conn.info.dsn, password=conn.info.password) as other:
+            other.execute("SELECT pg_terminate_backend(%s)", (conn.info.backend_pid,))
+        save(conn, cik, announcement)
+
+    monkeypatch.setattr(store, "save_announcement", lose_the_database)
+
+    assert ingest("NVDA", "AMD") == 1
+
+    err = capsys.readouterr().err
+    assert "NVDA: 2027Q3: the database refused its release (" in err
+    assert "AMD: the database could not look up its releases (" in err
+    assert "Traceback" not in err
+
+
+def test_a_stored_release_in_an_older_shape_is_one_line_and_leaves_the_others(
+    ingest, empty_database, sec, amd, capsys
+):
+    ingest("NVDA")
+    with psycopg.connect(empty_database) as conn:
+        conn.execute(
+            "UPDATE earnings.announcements SET fiscal_quarter = 'Q3 FY2027'"
+            " WHERE fiscal_quarter = '2027Q3'"
+        )
+    capsys.readouterr()
+
+    assert ingest("NVDA", "AMD") == 1
+
+    out, err = capsys.readouterr()
+    assert err == (
+        "signals-ingest-announcements: NVDA: a stored Announcement does not have the expected "
+        "form; delete its rows from earnings.announcements to store them again\n"
+    )
+    assert out.startswith("AMD: stored 2025Q4")
 
 
 def test_requests_to_the_sec_are_spaced(empty_database, sec, monkeypatch):
