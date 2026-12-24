@@ -100,6 +100,12 @@ def matching_result(results: Iterable[EpsResult], announced_on: date) -> EpsResu
     return min(near, key=distance, default=None)
 
 
+def reported_earlier(result: EpsResult | None, announced_on: date) -> bool:
+    """Whether the results were reported on an earlier day than the SEC accepted the release, so
+    that a reaction measured from the SEC's time may start after the news."""
+    return result is not None and result.reported_on < announced_on
+
+
 class StoredCall(BaseModel):
     """What the store holds about one Earnings Call, for a list."""
 

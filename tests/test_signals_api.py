@@ -192,6 +192,7 @@ def test_a_companys_call_comes_with_the_published_numbers(announced_call):
         "entry_day": "2026-11-18",
         "reaction": pytest.approx(-10),
         "reaction_vs_peers": pytest.approx(-12),
+        "reported_earlier": False,
     }
 
 
@@ -208,6 +209,27 @@ def test_a_release_before_the_open_has_its_reaction_from_the_day_before(announce
     assert numbers["reaction_vs_peers"] == pytest.approx(0.3)
 
 
+def test_a_release_reported_on_an_earlier_day_says_so(announced_call, eps_result):
+    earlier = eps_result.model_copy(update={"reported_on": MONDAY})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_eps_results(conn, 1, [earlier])
+
+    assert published()["reported_earlier"] is True
+
+
+def test_prices_stored_before_the_volume_was_kept_name_the_command_to_run(announced_call):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("ALTER TABLE share_prices DROP COLUMN adjusted_open, DROP COLUMN volume")
+    try:
+        response = get("/signals/calls/NVDA")
+    finally:
+        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+            store.apply_schema(conn)
+
+    assert response.status_code == 503
+    assert "run `uv run stock-ingest-prices`" in response.json()["detail"]
+
+
 def test_too_few_peers_leave_the_shares_own_reaction(announced_call):
     store_peer_prices(PEERS[:4])
 
@@ -222,7 +244,7 @@ def test_numbers_that_are_not_stored_yet_are_null(earnings_database, reading, an
         store.save_reading(conn, 1, reading, READ_AT)
     nothing = dict.fromkeys(
         ("eps", "reaction_from", "entry_day", "reaction", "reaction_vs_peers"), None
-    )
+    ) | {"reported_earlier": False}
     assert published() == nothing
 
     with psycopg.connect(earnings_database) as conn:

@@ -29,6 +29,7 @@ from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
+from stock_agent.passing import Failure
 
 NO_TABLES = (
     "no earnings data is stored yet; run `uv run signals-ingest-announcements`, "
@@ -125,7 +126,7 @@ def _earnings_tables(database_url: str) -> Iterator[psycopg.Connection]:
             if not store.is_ready(conn):
                 raise HTTPException(503, NO_TABLES)
             yield conn
-    except db.DatabaseUnreachable as error:
+    except (db.DatabaseUnreachable, Failure) as error:
         raise HTTPException(503, str(error)) from error
     except psycopg.Error as error:
         detail = f"the database is reachable but could not be read ({first_line(error)})"

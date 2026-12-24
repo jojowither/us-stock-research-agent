@@ -56,6 +56,7 @@ class Published:
     entry_day: str | None
     reaction: float | None
     against_peers: float | None
+    reported_earlier: bool
 
 
 @dataclass(frozen=True)
@@ -145,6 +146,7 @@ def parse_published(body: dict[str, Any]) -> Published:
         entry_day=body["entry_day"],
         reaction=body["reaction"],
         against_peers=body["reaction_vs_peers"],
+        reported_earlier=bool(body.get("reported_earlier")),
     )
 
 
@@ -246,9 +248,15 @@ def reaction_in_words(numbers: Published) -> str:
         if numbers.against_peers is None
         else f"{numbers.against_peers:+.2f}% against its peers"
     )
+    late = (
+        ". The results were reported on an earlier day than the SEC accepted the release, so this "
+        "may miss the first move"
+        if numbers.reported_earlier
+        else ""
+    )
     return (
         f"{numbers.reaction:+.2f}%, {peers} (close of {numbers.reaction_from} to close of "
-        f"{numbers.entry_day})"
+        f"{numbers.entry_day}){late}"
     )
 
 

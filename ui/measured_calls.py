@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-# Each rule as the report names it, and in a few words for a table.
-AVOIDED_BY = {
+# Each rule as the report names it, and as `signals-validate` prints it.
+RULES = {
     "baseline": "Published numbers",
     "baseline_plus_signals": "Numbers + signals",
     "signals_only": "Signals only",
@@ -118,7 +118,7 @@ def csv_row(call: MeasuredCall) -> dict[str, object]:
         "later_peers_mean_percent": later and later.peers_mean,
         "later_relative_percent": later and later.relative,
         "caution_score": call.caution_score,
-        **{f"avoided_by_{rule}": rule in call.avoided_by for rule in AVOIDED_BY},
+        **{f"avoided_by_{rule}": rule in call.avoided_by for rule in RULES},
         "read_at": call.read_at.isoformat(),
         "in_time": call.in_time,
         "opening_gap_percent": call.opening_gap,
@@ -207,7 +207,7 @@ def horizon_in_words(horizon: Horizon) -> str:
 
 def show_one(call: MeasuredCall) -> None:
     timing = "in time" if call.in_time else "a backtest, read after the entry"
-    avoided = ", ".join(name for rule, name in AVOIDED_BY.items() if rule in call.avoided_by)
+    avoided = ", ".join(name for rule, name in RULES.items() if rule in call.avoided_by)
     lines = [
         f"- **Entry:** close of {call.entry_day}",
         horizon_in_words(call.main),

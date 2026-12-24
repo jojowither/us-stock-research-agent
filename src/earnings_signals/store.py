@@ -23,6 +23,7 @@ from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
 from stock_agent.db import DailyPrice
 from stock_agent.db import add_company as add_company
+from stock_agent.passing import Failure
 
 # The item under which requests for a Company's EPS results are logged.
 EPS_ITEM = "eps"
@@ -312,8 +313,21 @@ def stored_calls(conn: psycopg.Connection) -> list[StoredCall]:
 
 
 def daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[DailyPrice]:
-    """The Company's stored prices from `start` on, oldest first."""
-    rows = conn.execute(
+    """The Company's stored prices from `start` on, oldest first. Raises Failure in a database
+    whose prices are all from before the open and volume were kept."""
+    try:
+        rows = _daily_prices(conn, ticker, start)
+    except psycopg.errors.UndefinedColumn as error:
+        raise Failure(
+            "the stored prices have no opening price or volume yet; run "
+            "`uv run stock-ingest-prices` first",
+            setup=True,
+        ) from error
+    return [DailyPrice(*row) for row in rows]
+
+
+def _daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[tuple[Any, ...]]:
+    return conn.execute(
         """
         SELECT s.trading_day, s.share_price, s.adjusted_close, s.adjusted_open, s.volume
         FROM share_prices s JOIN companies c USING (cik)
@@ -322,7 +336,6 @@ def daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[Dai
         """,
         (ticker, start),
     ).fetchall()
-    return [DailyPrice(*row) for row in rows]
 
 
 def save_report(conn: psycopg.Connection, report: ValidationReport) -> None:

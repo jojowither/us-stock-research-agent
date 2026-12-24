@@ -6,14 +6,8 @@ from typing import Any
 
 import streamlit as st
 from api_client import ApiFailed, NothingYet, fetch, plain, sentence
-from measured_calls import MeasuredCall, number, parse_measured_call, show_measured_calls
+from measured_calls import RULES, MeasuredCall, number, parse_measured_call, show_measured_calls
 
-# The names `signals-validate` prints.
-RULES = {
-    "baseline": "Published numbers",
-    "baseline_plus_signals": "Numbers + signals",
-    "signals_only": "Signals only",
-}
 WEEKS = {
     "all": "All weeks",
     "macro": "Fed or inflation weeks",

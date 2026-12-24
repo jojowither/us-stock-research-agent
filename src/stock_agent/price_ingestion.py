@@ -150,7 +150,7 @@ def main(
             )
             return 2
         try:
-            # The oldest prices first: at the hourly limit, the next run starts with the rest.
+            # In the order to ask: at the hourly limit, the next run starts with the rest.
             histories = [] if args.tickers else db.newest_trading_days(conn)
         except psycopg.Error as error:
             print(

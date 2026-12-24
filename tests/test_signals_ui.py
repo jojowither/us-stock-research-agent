@@ -269,6 +269,13 @@ def test_too_few_peers_leave_the_shares_own_reaction(api):
     assert "-10.00%, not known against its peers, fewer than 5 peers with prices" in shown
 
 
+def test_a_reaction_that_may_start_after_the_news_says_so(api):
+    late = "The results were reported on an earlier day than the SEC accepted the release"
+
+    assert late in words(show_own(api, published=published(reported_earlier=True)))
+    assert late not in words(show_own(api))
+
+
 def test_a_release_without_an_outlook_is_explained(api):
     shown = words(show_own(api, release_guidance="none"))
 

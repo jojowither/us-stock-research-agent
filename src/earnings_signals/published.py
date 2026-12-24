@@ -14,6 +14,7 @@ from earnings_signals.calls import (
     FiscalQuarter,
     eastern_date,
     matching_result,
+    reported_earlier,
 )
 from earnings_signals.groups import VALIDATION_GROUP, WATCH_GROUP, industry_of
 from earnings_signals.returns import (
@@ -53,6 +54,11 @@ class PublishedNumbers(BaseModel):
         default=None,
         description="The same minus the Peers' mean; null with too few Peers with prices.",
     )
+    reported_earlier: bool = Field(
+        default=False,
+        description="Whether the results were reported on an earlier day than the SEC accepted "
+        "the release, so that the reaction may miss the first move.",
+    )
 
 
 def published_numbers(
@@ -75,7 +81,8 @@ def published_numbers(
 def _numbers(
     announcement: Announcement, eps_results: list[EpsResult], closes: Closes
 ) -> PublishedNumbers:
-    result = matching_result(eps_results, eastern_date(announcement.announced_at))
+    announced_on = eastern_date(announcement.announced_at)
+    result = matching_result(eps_results, announced_on)
     eps = None
     if result is not None and result.numbers is not None:
         reported, estimated = result.numbers
@@ -102,4 +109,5 @@ def _numbers(
         entry_day=entry,
         reaction=price_change(closes, announcement.ticker, start, entry),
         reaction_vs_peers=against_peers,
+        reported_earlier=reported_earlier(result, announced_on),
     )

@@ -858,3 +858,19 @@ def test_a_window_past_the_listed_macro_dates_fails_the_run(conn, monkeypatch, c
 
     assert validation.main([]) == 1
     assert "the FOMC and CPI dates in macro_events.py end on 2026-04-13" in error_line(capsys)
+
+
+def test_prices_stored_before_the_volume_was_kept_name_the_command_to_run(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 12))
+    five_weeks(market)
+    market.save_prices()
+    conn.execute("ALTER TABLE share_prices DROP COLUMN adjusted_open, DROP COLUMN volume")
+    conn.commit()
+    try:
+        assert validation.main([]) == 2
+    finally:
+        store.apply_schema(conn)
+
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("signals-validate: ")
+    assert line.endswith("run `uv run stock-ingest-prices` first")

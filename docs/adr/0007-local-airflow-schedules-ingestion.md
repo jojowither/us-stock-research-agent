@@ -8,7 +8,7 @@ One exception (2026-12-24): earnings call transcripts and EPS results are one ta
 
 Airflow pools cap how many Companies call each source at once: one at a time for the SEC, whose 10 requests per second limit the Ingestion code paces within a single process only, and four for Tiingo.
 
-Share Prices wait longer between attempts (2026-12-24): 65 minutes, without backoff, up to three times. Tiingo's free plan allows 50 requests an hour and there are now about 98 stored Companies, so the first round stores 50 of them and Tiingo refuses the others at once; those try again when the hour has passed. All are done about an hour after the start, and four rounds suffice for 200 Companies. The price is that a passing fault at Tiingo also waits an hour, which a daily close can bear. The `stock-ingest-prices` command stops at the first refusal instead, and starts its next run with the Companies whose prices are oldest.
+Share Prices wait longer between attempts (2026-12-24): 65 minutes, without backoff, up to three times. Tiingo's free plan allows 50 requests an hour and there are now about 98 stored Companies, so the first round stores 50 of them and Tiingo refuses the others at once; those try again when the hour has passed. All are done about an hour after the start, and four rounds suffice for 200 Companies. The price is that a passing fault at Tiingo also waits an hour, which a daily close can bear. The `stock-ingest-prices` command stops at the first refusal instead, and starts its next run with the Companies that still lack an opening price and volume, then those whose prices are oldest.
 
 ## Considered Options
 

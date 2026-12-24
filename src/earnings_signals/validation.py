@@ -19,6 +19,7 @@ from earnings_signals.calls import (
     FiscalQuarter,
     eastern_date,
     matching_result,
+    reported_earlier,
 )
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.readings import instructions_hash, require_tables
@@ -295,9 +296,8 @@ def _measure_call(
     opening = first_open_after(days, announcement.announced_at, eps_result)
     opening_gap = _opening_gap(stored.prices[ticker], before, opening)
     cost_until: date | None = before
-    accepted_later = False
-    if eps_result is not None and eps_result.reported_on < announced_on:
-        accepted_later = True
+    accepted_later = reported_earlier(eps_result, announced_on)
+    if eps_result is not None and accepted_later:
         # The close the reaction starts from may already hold the news.
         opening_gap = None
         cost_until = last_day_before(days, eps_result.reported_on)
