@@ -67,3 +67,6 @@ class ValidationReport(BaseModel):
     models: list[str]
     results: list[RuleResult]
     improvements: list[Improvement]
+    # What a reader must know to weigh the numbers, one plain sentence each: calls missing at 20
+    # days, missing EPS estimates, and what the intervals do not correct for.
+    notes: list[str]

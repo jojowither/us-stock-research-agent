@@ -8,6 +8,10 @@ from pydantic import BaseModel, Field
 from earnings_signals.calls import FiscalQuarter
 from stock_agent.facts import Ticker
 
+# The one model whose readings are validated: its knowledge ends in March 2026, before the first
+# validated call (ADR 0008). A reading by any other model rests on another cutoff.
+VALIDATED_MODEL = "gemini-helium"
+
 
 class SignalKind(StrEnum):
     GUIDANCE_CUT = "guidance_cut"
