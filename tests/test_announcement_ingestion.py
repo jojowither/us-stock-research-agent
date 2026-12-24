@@ -17,6 +17,8 @@ from earnings_signals.announcement_ingestion import (
     release_text,
     stated_period_end,
 )
+from earnings_signals.calls import Announcement
+from stock_agent.db import Company
 from stock_agent.ingestion import COMPANY_TICKERS_URL
 
 NVDA, AMD = 1045810, 2488
@@ -493,6 +495,34 @@ def test_long_preliminary_results_do_not_block_the_release(ingest, empty_databas
 
     real = sec.add_release(AMD, "2026-11-10", "We made 9.")
     ingest("AMD")
+    assert chosen(empty_database) == real
+
+
+@pytest.mark.parametrize("already_stored", [False, True])
+def test_a_merger_days_long_preliminary_results_give_way_to_the_release(
+    ingest, empty_database, sec, amd, already_stored
+):
+    title = "Chipco Reports Preliminary Q3 Results. Full results to be announced on November 4."
+    merger = add_letter(sec, "2026-10-28", title)
+    real = sec.add_release(AMD, "2026-11-04", "Chipco Reports Q3 Results.")
+    sec.add_filing(AMD, "10-Q", "2026-11-06", report="2026-09-30")
+    if already_stored:
+        # As an earlier version stored it, taking any long text for the release.
+        row = Announcement(
+            ticker="AMD",
+            fiscal_quarter="2026Q3",
+            period_end=date(2026, 9, 30),
+            announced_at=datetime(2026, 10, 28, 11, 9, tzinfo=UTC),
+            accession_number=merger,
+            release_text=f"{title} {LETTER}",
+        )
+        with psycopg.connect(empty_database) as conn:
+            store.apply_schema(conn)
+            store.add_company(conn, Company(cik=AMD, ticker="AMD", name="AMD (made up)"))
+            store.save_announcement(conn, AMD, row)
+
+    assert ingest("AMD") == 0
+
     assert chosen(empty_database) == real
 
 
