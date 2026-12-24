@@ -297,17 +297,18 @@ def test_a_new_guidance_cut_keeps_what_was_lowered_and_the_earlier_outlook(store
 
 
 @pytest.mark.parametrize(
-    "extra",
+    ("extra", "dropped"),
     [
-        {},
-        {"lowered": None, "earlier_outlook": None},
-        {"lowered": "guidance", "earlier_outlook": "about 100 million dollars"},
-        {"earlier_outlook": {"source": "last_year", "quote": OUTLOOK_QUOTE}},
-        {"earlier_outlook": {"source": "release", "quote": ""}},
-        {"earlier_outlook": {"source": "release", "quote": "We expect far more revenue."}},
-        {"earlier_outlook": {"source": "release", "quote": "We continue to"}},
-        {"earlier_outlook": {"source": "previous_call", "quote": OUTLOOK_QUOTE}},
-        {"earlier_outlook": {"source": "call", "quote": DELAY_QUOTE}},
+        ({}, 0),
+        ({"lowered": None, "earlier_outlook": None}, 0),
+        ({"lowered": "guidance", "earlier_outlook": "about 100 million dollars"}, 2),
+        ({"earlier_outlook": {"source": "last_year", "quote": OUTLOOK_QUOTE}}, 1),
+        ({"earlier_outlook": {"source": "release", "quote": ""}}, 1),
+        ({"earlier_outlook": {"source": "release", "quote": "We expect far more revenue."}}, 1),
+        ({"earlier_outlook": {"source": "release", "quote": "We continue to"}}, 1),
+        ({"earlier_outlook": {"source": "previous_call", "quote": OUTLOOK_QUOTE}}, 1),
+        ({"earlier_outlook": {"source": "call", "quote": DELAY_QUOTE}}, 1),
+        ({"lowered": "guidance", "earlier_outlook": {"source": "call", "quote": DELAY_QUOTE}}, 2),
     ],
     ids=[
         "missing",
@@ -319,10 +320,11 @@ def test_a_new_guidance_cut_keeps_what_was_lowered_and_the_earlier_outlook(store
         "too-short",
         "other-source",
         "from-the-call",
+        "one-of-each",
     ],
 )
 def test_a_missing_or_wrong_reader_field_costs_no_signal_no_score_and_no_correction(
-    extra, stored_call
+    extra, dropped, stored_call, capfd
 ):
     good = cut(lowered="revenue", earlier_outlook=EARLIER)
     assert read(FakeGemini(found(good, signal()))) == 0
@@ -330,9 +332,16 @@ def test_a_missing_or_wrong_reader_field_costs_no_signal_no_score_and_no_correct
     assert with_both.signals[0].earlier_outlook is not None
     with psycopg.connect(stored_call) as conn:
         conn.execute("DELETE FROM earnings.readings WHERE fiscal_quarter = '2027Q3'")
+    assert "dropped" not in capfd.readouterr().out
     gemini = FakeGemini(found(cut(**extra), signal()))
 
     assert read(gemini) == 0
+
+    # The count alone: a wrong value may hold words of a transcript.
+    [line] = [text for text in capfd.readouterr().out.splitlines() if "2027Q3: " in text]
+    assert line == "NVDA 2027Q3: guidance_cut (new), customer_delay (new)" + (
+        f"; dropped {dropped} unusable lowered or earlier_outlook" if dropped else ""
+    )
 
     # One request: the model was never asked to look at its signals again.
     assert len(gemini.requests) == 1
@@ -356,7 +365,7 @@ def test_a_correction_of_the_evidence_says_nothing_about_a_wrong_earlier_outlook
     assert readings(stored_call)["2027Q3"].signals == [CallSignal.model_validate(cut())]
 
 
-def test_a_reader_field_on_a_signal_it_does_not_belong_to_is_removed(stored_call):
+def test_a_reader_field_on_a_signal_it_does_not_belong_to_is_removed(stored_call, capfd):
     known = cut(lowered="margin", earlier_outlook=EARLIER) | {
         "new_in_call": False,
         "evidence": [{"source": "call", "quote": DELAY_QUOTE}, EARLIER],
@@ -371,6 +380,7 @@ def test_a_reader_field_on_a_signal_it_does_not_belong_to_is_removed(stored_call
     # What was lowered applies to every cut, the Earlier Outlook only to a new one.
     assert (cut_read.lowered, cut_read.earlier_outlook) == (OutlookItem.MARGIN, None)
     assert delay_read == CallSignal.model_validate(signal())
+    assert "dropped" not in capfd.readouterr().out
 
 
 def test_without_a_text_to_compare_there_is_no_earlier_outlook(earnings_database, transcript):

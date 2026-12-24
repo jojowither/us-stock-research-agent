@@ -107,29 +107,26 @@ def _unmarked(quote: str) -> str:
     return quote
 
 
-def with_checked_reader_fields(signals: Sequence[CallSignal], texts: CallTexts) -> list[CallSignal]:
+def with_checked_reader_fields(
+    signals: Sequence[CallSignal], texts: CallTexts
+) -> tuple[list[CallSignal], int]:
     """The same signals, without a `lowered` or `earlier_outlook` that does not apply or whose
-    quote is refused. Never a problem for the model to correct: asked again, it could drop the
-    signal, and these fields must not decide whether one counts (ADR 0008)."""
-    return [
-        signal.model_copy(
-            update={
-                "lowered": signal.lowered if signal.kind is SignalKind.GUIDANCE_CUT else None,
-                "earlier_outlook": _checked_earlier_outlook(signal, texts),
-            }
-        )
-        for signal in signals
-    ]
-
-
-def _checked_earlier_outlook(signal: CallSignal, texts: CallTexts) -> Evidence | None:
-    earlier = signal.earlier_outlook
-    if earlier is None or signal.kind is not SignalKind.GUIDANCE_CUT or not signal.new_in_call:
-        return None
-    earlier = Evidence(source=earlier.source, quote=_unmarked(earlier.quote))
-    if earlier.source is Source.CALL or _quote_problem(earlier, texts) is not None:
-        return None
-    return earlier
+    quote is refused, and how many quotes were refused. Never a problem for the model to correct:
+    asked again, it could drop the signal, and these fields must not decide whether one counts
+    (ADR 0008)."""
+    checked = []
+    refused = 0
+    for signal in signals:
+        is_cut = signal.kind is SignalKind.GUIDANCE_CUT
+        earlier = signal.earlier_outlook if is_cut and signal.new_in_call else None
+        if earlier is not None:
+            earlier = Evidence(source=earlier.source, quote=_unmarked(earlier.quote))
+            if earlier.source is Source.CALL or _quote_problem(earlier, texts) is not None:
+                earlier = None
+                refused += 1
+        lowered = signal.lowered if is_cut else None
+        checked.append(signal.model_copy(update={"lowered": lowered, "earlier_outlook": earlier}))
+    return checked, refused
 
 
 def evidence_problems(signals: Sequence[CallSignal], texts: CallTexts) -> list[str]:

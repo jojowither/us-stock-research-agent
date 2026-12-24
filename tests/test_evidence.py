@@ -225,6 +225,7 @@ def test_an_earlier_outlook_is_the_companys_own_words(source, quote, kept):
         update={"kind": SignalKind.GUIDANCE_CUT, "earlier_outlook": earlier}
     )
 
-    [checked] = with_checked_reader_fields([cut], CallTexts(1, CALL, previous, RELEASE))
+    [checked], refused = with_checked_reader_fields([cut], CallTexts(1, CALL, previous, RELEASE))
 
     assert checked.earlier_outlook == (earlier if kept else None)
+    assert refused == (0 if kept else 1)

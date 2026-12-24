@@ -122,7 +122,6 @@ def evidence_must_come_from_the_texts(
     signals = without_added_marks(output.signals)
     if problems := evidence_problems(signals, ctx.deps):
         raise ModelRetry("\n".join(problems))
-    signals = with_checked_reader_fields(signals, ctx.deps)
     return output.model_copy(update={"signals": signals})
 
 
@@ -132,8 +131,9 @@ async def read_call(
     model_name: str,
     usage: RunUsage,
     capabilities: Sequence[AbstractCapability[Any]] = (),
-) -> CallReading:
-    """The model's Call Reading of one call. `usage` counts what it cost, also when it fails;
+) -> tuple[CallReading, int]:
+    """The model's Call Reading of one call, and how many values of `lowered` and
+    `earlier_outlook` were dropped from it. `usage` counts what it cost, also when it fails;
     raises one of `answering.MODEL_FAILURES` when the model gives no reading."""
     result = await reader.run(
         texts.prompt(),
@@ -144,11 +144,11 @@ async def read_call(
         capabilities=list(capabilities),
     )
     output = result.output
-    signals = output.signals
+    signals, refused = with_checked_reader_fields(output.signals, texts)
     if not texts.can_tell_what_is_new:
         # Nothing to compare with, so no signal may count as new; had_* says why.
         signals = [signal.model_copy(update={"new_in_call": False}) for signal in signals]
-    return CallReading(
+    reading = CallReading(
         ticker=texts.ticker,
         fiscal_quarter=texts.fiscal_quarter,
         release_guidance=Guidance.NONE if texts.release is None else output.release_guidance,
@@ -159,6 +159,7 @@ async def read_call(
         had_release=texts.release is not None,
         release_accession=texts.release_accession,
     )
+    return reading, output.malformed + refused
 
 
 class ReadingTracing(Tracing):
@@ -230,7 +231,7 @@ class Run:
 
     async def _read_one(self, texts: CallTexts) -> None:
         try:
-            reading = await self._reading_with_retries(texts)
+            reading, dropped = await self._reading_with_retries(texts)
         except answering.MODEL_FAILURES as error:
             problem = f"{texts.name}: {first_line(answering.describe_model_failure(error))}"
             if _concerns_one_call(error):
@@ -252,7 +253,9 @@ class Run:
         self.read += 1
         self.failed_in_a_row = 0
         found = [f"{s.kind}{' (new)' if s.new_in_call else ''}" for s in reading.signals]
-        print(f"{texts.name}: {', '.join(found) or 'no signals'}", flush=True)
+        # Tells a model that fills these in wrongly from a Company that gave no Earlier Outlook.
+        note = f"; dropped {dropped} unusable lowered or earlier_outlook" if dropped else ""
+        print(f"{texts.name}: {', '.join(found) or 'no signals'}{note}", flush=True)
 
     def _keep(self, texts: CallTexts, reading: CallReading) -> None:
         if self.output is None:
@@ -266,7 +269,7 @@ class Run:
             yaml.safe_dump(raw, allow_unicode=True, sort_keys=False, width=100), encoding="utf-8"
         )
 
-    async def _reading_with_retries(self, texts: CallTexts) -> CallReading:
+    async def _reading_with_retries(self, texts: CallTexts) -> tuple[CallReading, int]:
         for retry in range(REQUEST_RETRIES):
             try:
                 return await self._reading(texts)
@@ -277,7 +280,7 @@ class Run:
             await self.sleep(FIRST_WAIT_SECONDS * 2**retry * random.uniform(1, 1.5))
         return await self._reading(texts)
 
-    async def _reading(self, texts: CallTexts) -> CallReading:
+    async def _reading(self, texts: CallTexts) -> tuple[CallReading, int]:
         # Counted per attempt: a failed one was paid for as well.
         usage = RunUsage()
         try:
