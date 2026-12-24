@@ -77,3 +77,13 @@ def test_the_store_is_ready_only_once_its_tables_exist(empty_database):
         assert not store.is_ready(conn)
         store.apply_schema(conn)
         assert store.is_ready(conn)
+
+
+def test_the_last_time_eps_was_asked_for_is_kept(earnings_database):
+    earlier = datetime(2026, 12, 1, tzinfo=UTC)
+    with psycopg.connect(earnings_database) as conn:
+        assert store.last_eps_check(conn, "NVDA") is None
+        store.save_eps_check(conn, 1, earlier)
+        store.save_eps_check(conn, 1, NOW)
+
+        assert store.last_eps_check(conn, "NVDA") == NOW

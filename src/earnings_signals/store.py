@@ -163,6 +163,30 @@ def save_eps_results(conn: psycopg.Connection, cik: int, results: list[EpsResult
             )
 
 
+def save_eps_check(conn: psycopg.Connection, cik: int, asked_at: datetime) -> None:
+    """Record that the source was asked for the Company's EPS results."""
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.eps_checks (cik, asked_at) VALUES (%s, %s)
+            ON CONFLICT (cik) DO UPDATE SET asked_at = EXCLUDED.asked_at
+            """,
+            (cik, asked_at),
+        )
+
+
+def last_eps_check(conn: psycopg.Connection, ticker: str) -> datetime | None:
+    """When the source was last asked for the Company's EPS results, or None if never."""
+    row = conn.execute(
+        """
+        SELECT e.asked_at FROM earnings.eps_checks e JOIN companies c USING (cik)
+        WHERE c.ticker = %s
+        """,
+        (ticker,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
 def find_eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
     """The Company's stored EPS results, oldest first."""
     with conn.cursor(row_factory=dict_row) as cursor:
