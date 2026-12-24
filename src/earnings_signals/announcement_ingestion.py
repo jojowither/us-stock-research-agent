@@ -53,17 +53,6 @@ MAX_QUARTER_DAYS = 120
 # A 53rd week moves a quarter's end by up to a week from 13 weeks after the last one.
 PERIOD_END_MARGIN = 8
 
-# The Filings each stored quarter was chosen from, so that the same ones are not downloaded
-# again to make the same choice.
-CHOICES_TABLE = """
-CREATE TABLE IF NOT EXISTS earnings.announcement_choices (
-    cik bigint NOT NULL REFERENCES companies (cik),
-    fiscal_quarter text NOT NULL,
-    accession_numbers text[] NOT NULL,
-    PRIMARY KEY (cik, fiscal_quarter)
-)
-"""
-
 EASTERN = ZoneInfo("America/New_York")
 
 
@@ -109,7 +98,6 @@ def main(
     ):
         try:
             store.apply_schema(conn)
-            conn.execute(CHOICES_TABLE)
         except psycopg.Error as error:
             _complain(f"the database refused the schema ({first_line(error)})")
             return 2
@@ -180,7 +168,6 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
     try:
         store.add_company(conn, company)
         known = {a.fiscal_quarter: a for a in store.find_announcements(conn, company.ticker)}
-        chosen_from = _choices(conn, company.cik)
     except psycopg.Error as error:
         raise _database_failure("could not look up its releases", error) from error
     texts = {a.accession_number: a.release_text for a in known.values()}
@@ -205,17 +192,12 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
             break
         before = None if quarter.name in misplaced else known.get(quarter.name)
         try:
-            settled = chosen_from.get(quarter.name) == quarter.filings
-            after = _best(sec, company, quarter, before, settled=settled)
+            after = _best(sec, company, quarter, before)
             if after is None:
                 outcome.preliminary.append(quarter.name)
                 continue
-            with conn.transaction():
-                if after != before:
-                    store.save_announcement(conn, company.cik, after)
-                if not settled:
-                    _save_choice(conn, company.cik, quarter)
             if after != before:
+                store.save_announcement(conn, company.cik, after)
                 written.add(quarter.name)
         except IngestionFailure as error:
             outcome.failures.append(f"{quarter.name}: {error}")
@@ -248,19 +230,13 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
 
 
 def _best(
-    sec: httpx.Client,
-    company: Company,
-    quarter: ReportedQuarter,
-    stored: Announcement | None,
-    *,
-    settled: bool,
+    sec: httpx.Client, company: Company, quarter: ReportedQuarter, stored: Announcement | None
 ) -> Announcement | None:
-    """The stored announcement, unless the SEC now has a strictly better one. When `settled`,
-    it was already chosen from the same Filings, so none is fetched."""
+    """The stored announcement, unless the SEC now has a strictly better one."""
     if stored is None:
         return _announcement(sec, company, quarter)
     merit = quarter.merit(stored)
-    if merit[0] < Rank.STATEMENTS and not settled:
+    if merit[0] < Rank.STATEMENTS and (quarter.candidates or merit[0] is Rank.UNSUPPORTED):
         found = _announcement(sec, company, quarter)
         if found is not None and quarter.merit(found) > merit:
             return found
@@ -277,27 +253,6 @@ def _misplaced(
     owner = {f.accession_number: quarter.name for quarter in quarters for f in quarter.candidates}
     owners = {name: owner.get(a.accession_number, name) for name, a in known.items()}
     return {name: owner for name, owner in owners.items() if owner != name}
-
-
-def _choices(conn: psycopg.Connection, cik: int) -> dict[FiscalQuarter, list[str]]:
-    rows = conn.execute(
-        "SELECT fiscal_quarter, accession_numbers FROM earnings.announcement_choices"
-        " WHERE cik = %s",
-        (cik,),
-    ).fetchall()
-    return dict(rows)
-
-
-def _save_choice(conn: psycopg.Connection, cik: int, quarter: ReportedQuarter) -> None:
-    conn.execute(
-        """
-        INSERT INTO earnings.announcement_choices (cik, fiscal_quarter, accession_numbers)
-        VALUES (%s, %s, %s)
-        ON CONFLICT (cik, fiscal_quarter) DO UPDATE
-        SET accession_numbers = EXCLUDED.accession_numbers
-        """,
-        (cik, quarter.name, quarter.filings),
-    )
 
 
 def _remove(conn: psycopg.Connection, cik: int, quarter: FiscalQuarter) -> None:
@@ -425,34 +380,30 @@ class ReportedQuarter:
     periodic: ListedFiling | None
     candidates: list[ListedFiling]  # Oldest first.
 
-    @property
-    def filings(self) -> list[str]:
-        """The accession numbers of everything the choice of a release rests on."""
-        filings = [*self.candidates, *([self.periodic] if self.periodic else [])]
-        return sorted(f.accession_number for f in filings)
-
     def merit(self, announcement: Announcement) -> tuple[Rank, int]:
         """The announcement's rank, and what decides between two of the same: more is better."""
         accession = announcement.accession_number
-        if has_statements(announcement.release_text):
-            return Rank.STATEMENTS, 0
         filing = next((f for f in self.candidates if f.accession_number == accession), None)
         if filing is not None:
             return self.merit_of(filing, announcement.release_text)
         if self.periodic is not None and self.periodic.accession_number == accession:
             return Rank.PERIODIC, 0
-        return Rank.UNSUPPORTED, 0
+        # A full release stays even when the SEC's listing no longer reaches back to it.
+        full = has_statements(announcement.release_text)
+        return (Rank.STATEMENTS if full else Rank.UNSUPPORTED), 0
 
     def merit_of(self, filing: ListedFiling, text: str) -> tuple[Rank, int]:
-        if has_statements(text):
+        """The same for one of the candidates and its text. A full one filed long after the 10-Q
+        or 10-K is a recast or an outlook, not the release."""
+        periodic = self.periodic
+        days_after = (filing.filed_on - periodic.filed_on).days if periodic else None
+        in_time = days_after is None or days_after <= SAME_REPORT.days
+        if in_time and has_statements(text):
             return Rank.STATEMENTS, 0
-        if is_full_length(text):
-            if self.periodic is None:
-                return Rank.LONG, filing.filed_on.toordinal()
-            days_after = (filing.filed_on - self.periodic.filed_on).days
-            if days_after <= SAME_REPORT.days:
-                return Rank.LONG, -abs(days_after)
-        elif self.vouches_for(filing):
+        if in_time and is_full_length(text):
+            closeness = filing.filed_on.toordinal() if days_after is None else -abs(days_after)
+            return Rank.LONG, closeness
+        if self.vouches_for(filing):
             return Rank.WORDS, 0
         return Rank.UNSUPPORTED, 0
 
@@ -607,7 +558,7 @@ def _announcement(
             missing = error
             continue
         releases.append(release)
-        if has_statements(release.text):
+        if quarter.merit_of(filing, release.text)[0] is Rank.STATEMENTS:
             break
     else:
         merits = [(quarter.merit_of(r.filing, r.text), r) for r in releases]

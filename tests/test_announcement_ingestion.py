@@ -561,24 +561,19 @@ def test_a_letter_well_after_the_10_q_is_not_the_release(
     assert chosen(empty_database) == (letter if taken else ten_q)
 
 
-def test_a_settled_choice_is_not_downloaded_again_until_another_filing_comes(
-    ingest, empty_database, sec, amd
+@pytest.mark.parametrize("letter_stored", [False, True])
+def test_a_recast_with_statements_long_after_the_10_q_is_not_the_release(
+    ingest, empty_database, sec, amd, letter_stored
 ):
-    add_letter(sec, "2026-10-12")
-    settled = add_letter(sec, "2026-11-09")
-    add_letter(sec, "2026-11-13")
-    sec.add_filing(AMD, "10-Q", "2026-11-10", report="2026-09-30")
-    ingest("AMD")
-    sec.requests.clear()
+    letter = add_letter(sec, "2026-11-09")
+    sec.add_filing(AMD, "10-Q", "2026-11-09", report="2026-09-30")
+    if letter_stored:
+        ingest("AMD")
+    sec.add_release(AMD, "2026-12-18", "Segments recast.")
 
-    ingest("AMD")
+    assert ingest("AMD") == 0
 
-    assert chosen(empty_database) == settled
-    assert not [url for url in sec.requests if "/Archives/" in url]
-
-    real = sec.add_release(AMD, "2026-11-14", "We made 9.")
-    ingest("AMD")
-    assert chosen(empty_database) == real
+    assert chosen(empty_database) == letter
 
 
 def test_a_table_left_open_and_a_hidden_paragraph_left_open_lose_no_text():
