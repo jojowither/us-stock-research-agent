@@ -10,8 +10,8 @@ from pydantic_ai.models.function import FunctionModel
 
 from earnings_signals import store
 from earnings_signals.calls import Announcement
+from earnings_signals.groups import VALIDATION_GROUP, Group, companies
 from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
-from earnings_signals.universe import VALIDATION_GROUP, Group, companies
 from earnings_signals.validation_report import (
     Improvement,
     Rule,

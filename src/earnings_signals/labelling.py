@@ -14,9 +14,9 @@ from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter, ValidationE
 
 from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
+from earnings_signals.groups import Group, group_of
 from earnings_signals.reading import can_be_validated, find_release, stored_readings
 from earnings_signals.signals import CallReading, CallSignal, Evidence, SignalKind
-from earnings_signals.universe import Group, group_of
 from stock_agent import db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker

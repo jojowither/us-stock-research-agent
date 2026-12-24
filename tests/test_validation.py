@@ -8,6 +8,7 @@ import pytest
 
 from earnings_signals import macro_events, store, validation
 from earnings_signals.calls import Announcement, EpsResult
+from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.reading import instructions_hash
 from earnings_signals.signals import (
     VALIDATED_MODEL,
@@ -18,7 +19,6 @@ from earnings_signals.signals import (
     SignalKind,
     Source,
 )
-from earnings_signals.universe import VALIDATION_GROUP
 from earnings_signals.validation import (
     baseline_avoids,
     eps_numbers,

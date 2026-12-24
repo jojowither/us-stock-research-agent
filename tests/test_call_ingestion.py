@@ -13,7 +13,7 @@ from signals_fixtures import call
 
 from earnings_signals import call_ingestion, store
 from earnings_signals.calls import Announcement, EpsResult, previous_quarter
-from earnings_signals.universe import Group, companies
+from earnings_signals.groups import Group, companies
 from stock_agent.db import Company
 
 KEY = "TESTKEY123"

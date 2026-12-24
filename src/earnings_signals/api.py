@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
+from earnings_signals.groups import Group, companies, group_of, industry_of
 from earnings_signals.signals import (
     FLAG_SCORE,
     WEIGHTS,
@@ -22,7 +23,6 @@ from earnings_signals.signals import (
     caution_score,
     is_flagged,
 )
-from earnings_signals.universe import Group, companies, group_of, industry_of
 from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
 from stock_agent.error_text import first_line

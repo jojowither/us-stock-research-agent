@@ -23,9 +23,9 @@ from pydantic import BaseModel, ValidationError
 
 from earnings_signals import store
 from earnings_signals.calls import Announcement, EpsResult, FiscalQuarter, Transcript, Turn
+from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.signals import VALIDATED_FROM
-from earnings_signals.universe import Group, companies, group_of
 from stock_agent import db
 from stock_agent.db import Company
 from stock_agent.error_text import first_line
@@ -228,7 +228,7 @@ def _plan(
         raise Failure(
             "no announcements are stored yet; run `uv run signals-ingest-announcements` first"
         )
-    # Stable, so Companies keep the universe's order within a rank.
+    # Stable, so Companies keep the groups' order within a rank.
     ranked.sort(key=lambda entry: entry[0])
     return [item for _, item in ranked] if planned else None
 

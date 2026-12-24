@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from earnings_signals import macro_events, store
 from earnings_signals.calls import Announcement, EpsResult
+from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.reading import instructions_hash
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
@@ -42,7 +43,6 @@ from earnings_signals.signals import (
     Guidance,
     is_flagged,
 )
-from earnings_signals.universe import VALIDATION_GROUP
 from earnings_signals.validation_report import (
     Improvement,
     Rule,
@@ -57,8 +57,7 @@ from stock_agent.settings import DatabaseSettings, explain
 # Every constant here was set on 2026-12-24, before any result existed. None is an option of
 # the command: trying values until one looks good would fit the test to the past (ADR 0008).
 
-# The first day after the model's knowledge cutoff (March 2026), as a US Eastern date.
-# Long enough before it to hold the close that the first announcement's reaction starts from.
+# Long enough before the first announcement to hold the close its reaction starts from.
 PRICES_FROM = VALIDATED_FROM - timedelta(days=14)
 # A week is the main measure: soon enough after the call to be about it. A month is secondary.
 MAIN_HORIZON = 5
@@ -463,6 +462,8 @@ NOT_CORRECTED_FOR = [
     "are shown, which adds to that.",
     "Not corrected for: the call's own time is unknown. Entry is at the close of the day after "
     "the announcement, so a call held later than that would let later information in.",
+    "Not corrected for: the reaction ends at the close the entry is made at, so whoever follows "
+    "the baseline decides at the same moment as they buy.",
     "Not corrected for: Peers are weighted equally, whatever their size or how strongly they move "
     "with the market.",
     "Not corrected for: the Companies were chosen in December 2026, after these calls, so ones "

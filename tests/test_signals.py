@@ -1,8 +1,8 @@
 import pytest
 
 from earnings_signals.calls import previous_quarter
+from earnings_signals.groups import Group, companies, group_of, industry_of
 from earnings_signals.signals import CallSignal, SignalKind, caution_score, is_flagged
-from earnings_signals.universe import Group, companies, group_of, industry_of
 
 
 def with_signals(reading, *signals: tuple[SignalKind, bool]):

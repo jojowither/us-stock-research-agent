@@ -18,8 +18,8 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from earnings_signals import store
 from earnings_signals.calls import Announcement, FiscalQuarter
+from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.settings import AnnouncementIngestSettings
-from earnings_signals.universe import Group, companies, group_of
 from stock_agent import db
 from stock_agent.db import Company
 from stock_agent.error_text import first_line
@@ -520,7 +520,7 @@ def name_quarter(period_end: date, year_ends: Iterable[date]) -> FiscalQuarter:
     """The Fiscal Quarter as the Company names it, counted in quarters from the nearest known
     end of a Fiscal Year. Counting keeps 52/53-week years right, whose ends move between
     months. Assumes a Fiscal Year is named after the year it ends in, as every Company in
-    the universe does."""
+    the groups do."""
     year_end = min(year_ends, key=lambda end: abs(period_end - end))
     count = round((period_end - year_end).days / QUARTER_DAYS)
     # One that ends in the first days of January is still the year before's.

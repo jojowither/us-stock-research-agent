@@ -116,6 +116,10 @@ _Avoid_: Competitor, comparable
 A Company's Price Change minus the average Price Change of its Peers over the same Trading Days.
 _Avoid_: Alpha, excess return, outperformance
 
+**Validation Report**:
+The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.
+_Avoid_: Backtest, performance report
+
 ## Evaluation
 
 **Golden Dataset**:
