@@ -242,7 +242,7 @@ def reaction_in_words(numbers: Published) -> str:
     if numbers.reaction is None:
         return "not known"
     peers = (
-        "not known against its peers, too few of them have prices"
+        "not known against its peers, fewer than 5 peers with prices"
         if numbers.against_peers is None
         else f"{numbers.against_peers:+.2f}% against its peers"
     )
@@ -361,14 +361,17 @@ def show_list(calls: list[Call]) -> None:
 
 def announced_since(calls: list[Call], since: date) -> list[Call]:
     """The calls announced from `since` on; names the Companies whose newer one is not read."""
+    recent = [call for call in calls if call.announced != UNKNOWN and call.announced >= f"{since}"]
     waiting = [
         call.ticker
         for call in calls
-        if call.newer_unread is not None and call.newer_unread[1] >= f"{since}" > call.announced
+        if call not in recent
+        and call.newer_unread is not None
+        and call.newer_unread[1] >= f"{since}"
     ]
     if waiting:
         st.caption(f"Announced since {since} but not read yet: {', '.join(waiting)}.")
-    return [call for call in calls if call.announced != UNKNOWN and call.announced >= f"{since}"]
+    return recent
 
 
 def show_page() -> None:
@@ -377,8 +380,8 @@ def show_page() -> None:
     )
     if group == "watch":
         st.warning(
-            "Signals for the watch group are not validated. Nothing here has been measured "
-            "against share prices, and the validation page does not cover these companies."
+            "Signals for the watch group are not validated. These signals have not been tested "
+            "against later share prices, and the validation page does not cover these companies."
         )
     listing = fetch("/signals/calls", parse_listing, group=group)
     explain_score(listing)
@@ -410,8 +413,15 @@ def show_page() -> None:
     show_list(calls)
 
     listed = {call.ticker: call for call in calls}
+    # Set each time: Streamlit forgets the choice when the list of options changes.
+    if (kept := st.session_state.get("company")) not in listed:
+        kept = calls[0].ticker
+    st.session_state["company"] = kept
     ticker = st.selectbox(
-        "Company to look at", list(listed), format_func=lambda t: f"{t} · {listed[t].name}"
+        "Company to look at",
+        list(listed),
+        format_func=lambda t: f"{t} · {listed[t].name}",
+        key="company",
     )
     show_company(listed[ticker])
 

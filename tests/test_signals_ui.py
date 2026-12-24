@@ -266,7 +266,7 @@ def test_published_numbers_that_are_missing_are_not_known(api):
 def test_too_few_peers_leave_the_shares_own_reaction(api):
     shown = words(show_own(api, published=published(reaction_vs_peers=None)))
 
-    assert "-10.00%, not known against its peers, too few of them have prices" in shown
+    assert "-10.00%, not known against its peers, fewer than 5 peers with prices" in shown
 
 
 def test_a_release_without_an_outlook_is_explained(api):
@@ -349,6 +349,40 @@ def test_the_list_can_be_limited_to_recent_announcements(api):
     assert "No call listed here was announced on or after 2026-12-01" in page.info[0].value
 
 
+def test_a_company_without_a_date_is_named_when_its_newer_call_is_not_read(api):
+    newer = {"fiscal_quarter": "2026Q3", "announced_at": "2026-12-01T22:00:00Z"}
+    undated = call("INTC", "2026Q2", announced_at=None, newer_unread=newer)
+    api.serve("/signals/calls", listing(call(), undated))
+    api.serve("/signals/calls/NVDA", [call()])
+
+    page = open_page(SIGNALS)
+    page.date_input[0].set_value(date(2026, 11, 1)).run()
+
+    assert "Announced since 2026-11-01 but not read yet: INTC." in words(page)
+
+
+def test_the_chosen_company_stays_while_it_is_listed(api):
+    recent = "2026-12-02T01:20:00Z"
+    calls = [call("AMD", announced_at=recent), call("TXN", announced_at=recent), call()]
+    api.serve("/signals/calls", listing(*calls))
+    for own in calls:
+        api.serve(f"/signals/calls/{own['ticker']}", [own])
+
+    page = open_page(SIGNALS)
+    page.selectbox[1].set_value("TXN").run()
+    page.date_input[0].set_value(date(2026, 12, 1)).run()
+    assert page.selectbox[1].value == "TXN"
+    assert page.subheader[0].value == "TXN (made up) (TXN)"
+
+    page.date_input[0].set_value(None).run()
+    assert page.selectbox[1].value == "TXN"
+
+    page.selectbox[1].set_value("NVDA").run()
+    page.date_input[0].set_value(date(2026, 12, 1)).run()
+    assert page.selectbox[1].value == "AMD"
+    assert page.subheader[0].value == "AMD (made up) (AMD)"
+
+
 def test_another_company_can_be_chosen(api):
     api.serve("/signals/calls", listing(call(), call("AMD", "2026Q3")))
     api.serve("/signals/calls/NVDA", [call()])
@@ -425,6 +459,8 @@ def test_the_watch_group_is_marked_as_not_validated(api):
 
     assert not page.exception
     assert "not validated" in page.warning[0].value
+    # A share's reaction is shown below it, so it must not say that no price was looked at.
+    assert "have not been tested against later share prices" in page.warning[0].value
     assert "/signals/calls?group=watch" in api.requests
 
 
@@ -470,7 +506,7 @@ def test_the_validation_leads_with_the_main_comparison(api):
     assert [metric.value for metric in page.metric] == ["+0.60 pts", "+0.90 pts", "+1.50 pts"]
     assert "Calls avoided: 12, kept: 34" in shown
     assert "46 calls measured, 7 left out" in shown
-    _, all_rules, macro, later, costs, excluded = (table.value for table in page.dataframe)
+    costs, _, all_rules, macro, later, excluded = (table.value for table in page.dataframe)
     assert list(all_rules["Rule"]) == ["Published numbers", "Numbers + signals"]
     assert list(all_rules["95% interval"]) == ["-0.80 to +2.70", "+0.10 to +3.00"]
     assert list(later["Spread"]) == ["+2.10"]
@@ -482,7 +518,7 @@ def test_the_validation_leads_with_the_main_comparison(api):
     }
 
 
-def test_the_caveats_are_shown_as_written_right_under_the_main_result(api):
+def test_every_caveat_is_shown_as_written_and_outside_an_expander(api):
     notes = ["Costs of $5 to $6 are *made up*.", "Made up: 3 calls share a day."]
     api.serve("/signals/validation", report(result("baseline", 0.9, 0.2, 2.7), notes=notes))
 
@@ -491,6 +527,15 @@ def test_the_caveats_are_shown_as_written_right_under_the_main_result(api):
     assert not page.exception
     assert [text.value for text in page.text] == notes
     assert not [text for expander in page.expander for text in expander.text]
+    assert [subheader.value for subheader in page.subheader] == [
+        "Do the signals improve on the published numbers?",
+        "The calls behind the result",
+        "Kept calls after trading costs",
+        "Keep in mind",
+        "More detail",
+    ]
+    # Right under the answer, so that nobody stops reading there.
+    assert "Points to keep in mind follow below" in page.markdown[1].value
 
 
 def test_the_other_improvements_are_in_the_secondary_section(api):
@@ -502,7 +547,7 @@ def test_the_other_improvements_are_in_the_secondary_section(api):
     ]
     api.serve("/signals/validation", report(improvements=improvements))
 
-    table = open_page(VALIDATION).dataframe[0].value
+    table = open_page(VALIDATION).dataframe[1].value
 
     assert list(table["Calls"]) == [
         "Fed or inflation weeks, 5 trading days",
@@ -584,7 +629,7 @@ def test_the_costs_name_their_assumptions_and_the_break_even(api):
 
     page = open_page(VALIDATION)
 
-    costs = page.dataframe[-1].value
+    costs = page.dataframe[0].value
     assert list(costs["Before costs"]) == ["+0.25", "-0.10", "+0.25"]
     assert list(costs["After buying"]) == ["+0.05", "+0.05", "–"]
     assert list(costs["With hedging"]) == ["-0.15", "-0.15", "–"]
@@ -604,7 +649,7 @@ def test_the_calls_in_time_are_counted_and_reported_apart(api):
 
     page = open_page(VALIDATION)
 
-    assert "**In time: 1 of 3 calls.** The rest (2) is a backtest" in words(page)
+    assert "**2 of 3 calls are a backtest**" in page.markdown[1].value
     (apart,) = [e for e in page.expander if "in time alone" in e.label]
     assert apart.metric[0].value == "+2.20 pts"
     assert list(apart.dataframe[0].value["Spread"]) == ["+3.30"]
@@ -617,8 +662,17 @@ def test_without_a_call_in_time_no_result_is_shown_for_them(api):
 
     page = open_page(VALIDATION)
 
-    assert "**In time: 0 of 1 calls.**" in words(page)
+    assert "**1 of 1 calls are a backtest**" in words(page)
     assert not [e for e in page.expander if "in time alone" in e.label]
+
+
+def test_calls_that_are_all_in_time_are_no_backtest(api):
+    api.serve("/signals/validation", report(measured=[measured(in_time=True)]))
+
+    page = open_page(VALIDATION)
+
+    assert page.markdown[1].value.startswith("Every call was read before the entry")
+    assert "calls are a backtest" not in words(page)
 
 
 LATER = {
@@ -737,7 +791,7 @@ def test_the_horizons_are_the_reports_own_and_the_shortest_leads(api):
     assert "The main measure is 3 trading days" in shown
     assert "**All weeks, 10 trading days**" in shown
     assert "**Quiet weeks, 3 trading days**" in shown
-    others, *_, costs, _ = (table.value for table in page.dataframe)
+    costs, others, *_ = (table.value for table in page.dataframe)
     assert list(others["Calls"]) == ["All weeks, 10 trading days"]
     assert list(costs["Days"]) == [3, 10]
     assert "5 trading days" not in shown

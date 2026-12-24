@@ -293,22 +293,27 @@ def show_improvement(improvement: Improvement) -> None:
         st.markdown(f"Calls only the signals avoided: {improvement.newly_avoided}")
 
 
-def show_in_time(report: Report) -> None:
-    """How much of the result somebody could have acted on, and what that part says alone."""
-    in_time = sum(call.in_time for call in report.measured)
-    rest = len(report.measured) - in_time
-    if not report.measured:
-        return
-    st.markdown(
-        f"**In time: {in_time} of {len(report.measured)} calls.** "
-        + (
-            f"The rest ({rest}) is a backtest: read after the entry, so nobody could have acted on "
-            "those signals."
-            if rest
-            else "The signals of every call existed before the entry."
+def show_reservations(report: Report) -> None:
+    """The line right under the answer: how much of it is a backtest, and where the rest is."""
+    calls = len(report.measured)
+    backtest = sum(not call.in_time for call in report.measured)
+    lines = []
+    if backtest:
+        lines.append(
+            f"**{backtest} of {calls} calls are a backtest**: read after the entry, so nobody "
+            "could have acted on their signals."
         )
-    )
-    if in_time and rest:
+    elif calls:
+        lines.append("Every call was read before the entry, in time to act on its signals.")
+    if report.notes:
+        lines.append("Points to keep in mind follow below, after the costs.")
+    if lines:
+        st.markdown(" ".join(lines))
+
+
+def show_in_time(report: Report) -> None:
+    """The result of the calls somebody could have acted on, when it differs from the main one."""
+    if len({call.in_time for call in report.measured}) == 2:
         with st.expander("The result of the calls in time alone"):
             st.markdown(answer(report.in_time_improvement))
             show_improvement(report.in_time_improvement)
@@ -319,13 +324,10 @@ def show_main(report: Report) -> None:
     st.subheader("Do the signals improve on the published numbers?", anchor=False)
     improvement = report.improvement("all", report.main_days)
     st.markdown(f"**{answer(improvement)}**")
+    show_reservations(report)
     if improvement is not None:
         show_improvement(improvement)
     show_in_time(report)
-    if report.notes:
-        st.markdown("**Keep in mind**")
-        for note in report.notes:
-            st.text(note)
     st.caption(
         "Spread: the average return of the kept calls minus that of the avoided calls, each "
         "relative to its peers. Above zero, the rule avoided the weaker shares."
@@ -371,7 +373,7 @@ def cost_row(result: Result) -> dict[str, object]:
 
 
 def show_costs(report: Report) -> None:
-    st.markdown("**Kept calls after trading costs**")
+    st.subheader("Kept calls after trading costs", anchor=False)
     st.caption(
         f"Average return relative to peers, in percent, for a position of USD "
         f"{report.position_usd:,}. Costs are estimated from each share's volatility and trading "
@@ -390,6 +392,13 @@ def show_costs(report: Report) -> None:
         hide_index=True,
         width="stretch",
     )
+
+
+def show_notes(notes: list[str]) -> None:
+    if notes:
+        st.subheader("Keep in mind", anchor=False)
+    for note in notes:
+        st.text(note)
 
 
 def show_more(report: Report) -> None:
@@ -428,8 +437,6 @@ def show_more(report: Report) -> None:
         if results:
             st.markdown(f"**{title}**")
             show_table(results)
-
-    show_costs(report)
 
     st.markdown("**Calls left out**")
     if report.excluded:
@@ -478,8 +485,10 @@ def show_page() -> None:
         f"{plain(', '.join(report.models) or 'no model')}. Computed on {report.computed}."
     )
     show_main(report)
-    show_definitions(report)
     show_measured_calls(report.measured)
+    show_costs(report)
+    show_notes(report.notes)
+    show_definitions(report)
     show_more(report)
     st.caption("An early indication from few calls in two industries, not investment advice.")
 
