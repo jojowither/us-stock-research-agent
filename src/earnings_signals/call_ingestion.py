@@ -203,7 +203,7 @@ def _plan(
 ) -> list[_Item] | None:
     """The missing items, the most useful first; None when no Company could be planned."""
     wanted = list(dict.fromkeys(ticker.strip().upper() for ticker in tickers))
-    ranked: list[tuple[tuple[bool, int], _Item]] = []
+    ranked: list[tuple[_Place, _Item]] = []
     planned = False
     for ticker in wanted or [ticker for group in Group for ticker in companies(group)]:
         group = group_of(ticker)
@@ -238,6 +238,9 @@ def _plan(
 # anything older.
 _TRANSCRIPT_RANKS = {Group.VALIDATION: (0, 1, 5, 6), Group.WATCH: (2, 3)}
 _EPS_RANK = 4
+# Whether the item failed before, when it was last asked for if so, and its rank.
+type _Place = tuple[bool, datetime, int]
+_NEVER = datetime.min.replace(tzinfo=UTC)
 
 
 def _missing_from(
@@ -246,7 +249,7 @@ def _missing_from(
     group: Group,
     announcements: list[Announcement],
     now: datetime,
-) -> list[tuple[tuple[bool, int], _Item]]:
+) -> list[tuple[_Place, _Item]]:
     """The Company's due items, each with its place in the order of work."""
     history = store.request_history(conn, company.ticker)
     checks = store.transcript_checks(conn, company.ticker)
@@ -262,18 +265,22 @@ def _missing_from(
         if _eps_is_due(results, asked.last_answered if asked else None, announcements, now):
             items.append((_EPS_RANK, _Item(company, None)))
     return [
-        # Items that failed before go after every other, so they cannot use up each day.
-        ((_failed_before(history, item), rank), item)
+        (_place(history, item, rank), item)
         for rank, item in items
         if _back_off_is_over(history.get(item.name), now)
     ]
 
 
-def _failed_before(history: dict[str, store.RequestHistory], item: _Item) -> bool:
+def _place(history: dict[str, store.RequestHistory], item: _Item, rank: int) -> _Place:
+    """Items that failed before go after every other, so they cannot use up each day, and the
+    one asked for longest ago goes first, so that none of them stops every run before the rest."""
     asked, unreached = history.get(item.name), history.get(item.name + UNREACHED)
-    return (asked is not None and asked.failures_since > 0) or (
+    failed = (asked is not None and asked.failures_since > 0) or (
         unreached is not None and unreached.failures_since >= UNREACHED_SUSPECT
     )
+    if not failed:
+        return (False, _NEVER, rank)
+    return (True, max(past.last_asked for past in (asked, unreached) if past is not None), rank)
 
 
 def _back_off_is_over(asked: store.RequestHistory | None, now: datetime) -> bool:
@@ -535,7 +542,10 @@ class _AlphaVantage:
         try:
             body = json.loads(response.content)
         except ValueError:
-            raise Failure("Alpha Vantage answered with something other than JSON") from None
+            # A page for people, as during maintenance: it says nothing about the item.
+            raise Failure(
+                "Alpha Vantage answered with something other than JSON", passing=True
+            ) from None
         if isinstance(body, dict):
             for name in ("Error Message", "Information", "Note"):
                 if name in body:

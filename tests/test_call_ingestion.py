@@ -13,6 +13,7 @@ from signals_fixtures import call
 
 from earnings_signals import call_ingestion, store
 from earnings_signals.calls import Announcement, EpsResult, previous_quarter
+from earnings_signals.universe import Group, companies
 from stock_agent.db import Company
 
 KEY = "TESTKEY123"
@@ -152,9 +153,11 @@ def test_the_most_useful_work_comes_first(nvidia, run, source, capsys):
         "NVDA 2026Q4",
         "MSFT 2026Q4",
     ]
+    others = sum(len(companies(group)) for group in Group) - 3
     assert capsys.readouterr().out == (
         "stored 10 transcripts and the EPS results of 2 Companies; 0 transcripts were not "
-        "available; 0 requests remain, about 0 days at 25 a day; 80 Companies have no "
+        "available; 0 requests remain, about 0 days at 25 a day; "
+        f"{others} Companies have no "
         "announcement stored\n"
     )
 
@@ -452,7 +455,7 @@ def message(name: str, text: str) -> httpx.Response:
     [
         (httpx.Response(503), "Alpha Vantage answered 503 Service Unavailable"),
         (
-            httpx.Response(200, text="<html>Busy</html>"),
+            httpx.Response(200, text="<html>Down for maintenance</html>"),
             "Alpha Vantage answered with something other than JSON",
         ),
         (httpx.Response(200, json=[]), "Alpha Vantage sent a transcript Ingestion cannot read"),
@@ -595,8 +598,13 @@ def test_a_refusal_every_request_would_meet_ends_the_run(
     assert source.asked[0] == "NVDA 2027Q2"
 
 
-def test_a_source_that_is_down_ends_the_run_after_two_requests(nvidia, run, source, capsys):
-    source.answers["NVDA 2027Q3"] = httpx.Response(500)
+@pytest.mark.parametrize(
+    "answer",
+    [httpx.Response(500), httpx.Response(200, text="<html>Down for maintenance</html>")],
+    ids=["500", "not-json"],
+)
+def test_a_source_that_is_down_ends_the_run_after_two_requests(nvidia, run, source, capsys, answer):
+    source.answers["NVDA 2027Q3"] = answer
     source.answers["NVDA 2027Q2"] = httpx.ConnectError("no route to host")
 
     assert run("NVDA") == 1
@@ -605,6 +613,29 @@ def test_a_source_that_is_down_ends_the_run_after_two_requests(nvidia, run, sour
     assert captured.out.startswith("stopped after 2 requests in a row without an answer; ")
     assert len(captured.err.splitlines()) == 2
     assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
+
+    # Neither item was at fault, so both are still the next ones.
+    source.answers.clear()
+    assert run("NVDA") == 0
+    assert source.asked[:2] == ["NVDA 2027Q3", "NVDA 2027Q2"]
+
+
+def test_items_the_source_never_answers_do_not_starve_other_failed_ones(nvidia, run, source):
+    for quarter in ("2027Q3", "2027Q2"):
+        source.answers[f"NVDA {quarter}"] = httpx.Response(500)
+    source.answers["NVDA 2026Q4"] = message("Error Message", "Invalid API call.")
+    with psycopg.connect(nvidia) as conn:
+        for item in ("2027Q3 unreached", "2027Q2 unreached"):
+            for days in range(2, 7):
+                store.log_request(conn, 1, item, NOW - timedelta(days=days), answered=False)
+        store.log_request(conn, 1, "2026Q4", NOW - timedelta(days=1), answered=False)
+
+    # The two were asked for longest ago, so they come first today, and stop the run...
+    assert run("NVDA") == 1
+    assert source.asked[-2:] == ["NVDA 2027Q3", "NVDA 2027Q2"]
+    # ...but not tomorrow.
+    assert run("NVDA", now=NOW + timedelta(days=1)) == 1
+    assert source.asked == ["NVDA 2026Q4", "NVDA 2027Q3", "NVDA 2027Q2"]
 
 
 @pytest.mark.parametrize(
