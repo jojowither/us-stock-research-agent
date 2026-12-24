@@ -225,7 +225,7 @@ def report(day: int) -> ValidationReport:
         announced_to=None,
         calls=2,
         excluded={"no prices": 1},
-        round_trip_cost_percent=0.2,
+        position_usd=1_000_000,
         models=["test-model"],
         results=[result],
         in_time_results=[],
