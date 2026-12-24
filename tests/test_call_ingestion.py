@@ -1,0 +1,589 @@
+"""Seam: signals-ingest-calls against a fake Alpha Vantage. Every call and number is
+made up; the shapes of the answers are the API's."""
+
+import logging
+import time
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import httpx
+import psycopg
+import pytest
+from signals_fixtures import call
+
+from earnings_signals import call_ingestion, store
+from earnings_signals.calls import Announcement, EpsResult, previous_quarter
+from stock_agent.db import Company
+
+KEY = "TESTKEY123"
+# 21:00 in New York, when the DAG runs.
+NOW = datetime(2026, 12, 25, 2, 0, tzinfo=UTC)
+NEWEST = datetime(2026, 11, 17, 21, 20, tzinfo=UTC)
+LIMIT_MESSAGE = f"Your API key is {KEY}; our standard API rate limit is 25 requests per day."
+
+
+def quarter_ended(end: str, reported: str, eps: str = "1.10", when: str = "post-market") -> dict:
+    return {
+        "fiscalDateEnding": end,
+        "reportedDate": reported,
+        "reportedEPS": eps,
+        "estimatedEPS": "1.00",
+        "surprise": "0.10",
+        "surprisePercentage": "10",
+        "reportTime": when,
+    }
+
+
+class FakeAlphaVantage(httpx.MockTransport):
+    """Has every transcript unless told otherwise, and EPS results reported on each quarter's
+    announcement day. `asked` lists the requests as "NVDA 2027Q3" or "NVDA EPS"."""
+
+    def __init__(self) -> None:
+        super().__init__(self.respond)
+        self.asked: list[str] = []
+        # Answers by request, in place of the usual one.
+        self.answers: dict[str, httpx.Response | Exception] = {}
+        # Refuse with the daily limit's message after this many answers.
+        self.allowed: int | None = None
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        assert (request.url.host, request.url.path) == ("www.alphavantage.co", "/query")
+        assert params["apikey"] == KEY
+        name = f"{params['symbol']} {params.get('quarter', 'EPS')}"
+        assert params["function"] == (
+            "EARNINGS" if name.endswith("EPS") else "EARNINGS_CALL_TRANSCRIPT"
+        )
+        self.asked.append(name)
+        if self.allowed is not None and len(self.asked) > self.allowed:
+            return httpx.Response(200, json={"Information": LIMIT_MESSAGE})
+        answer = self.answers.get(name)
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is not None:
+            return answer
+        if name.endswith("EPS"):
+            quarters = [
+                quarter_ended("2026-10-31", "2026-11-17"),
+                quarter_ended("2026-07-31", "2026-08-18"),
+                quarter_ended("2026-04-30", "2026-05-19"),
+            ]
+            return httpx.Response(
+                200, json={"symbol": params["symbol"], "quarterlyEarnings": quarters}
+            )
+        return transcript_answer(params["symbol"], params["quarter"])
+
+    def new_run(self) -> None:
+        self.asked.clear()
+
+
+def transcript_answer(ticker: str, quarter: str, *lines: str) -> httpx.Response:
+    turns = [
+        {"speaker": "Pat Example", "title": "CEO", "content": line, "sentiment": "0.1"}
+        for line in lines or ("Thank you for joining.",)
+    ]
+    return httpx.Response(200, json={"symbol": ticker, "quarter": quarter, "transcript": turns})
+
+
+def no_transcript(ticker: str, quarter: str) -> httpx.Response:
+    return httpx.Response(200, json={"symbol": ticker, "quarter": quarter, "transcript": []})
+
+
+@pytest.fixture
+def source(monkeypatch) -> FakeAlphaVantage:
+    monkeypatch.setenv("ALPHA_VANTAGE_KEY", KEY)
+    return FakeAlphaVantage()
+
+
+def announce(database: str, ticker: str, cik: int, newest: datetime = NEWEST, count: int = 5):
+    """Store the Company with `count` announcements, the newest one 2027Q3, 13 weeks apart."""
+    quarter = "2027Q3"
+    with psycopg.connect(database) as conn:
+        store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
+        for index in range(count):
+            announced_at = newest - timedelta(weeks=13 * index)
+            store.save_announcement(
+                conn,
+                cik,
+                Announcement(
+                    ticker=ticker,
+                    fiscal_quarter=quarter,
+                    period_end=announced_at.date() - timedelta(days=20),
+                    announced_at=announced_at,
+                    accession_number=f"{cik:010d}-26-{index:06d}",
+                    release_text="Results (made up).",
+                ),
+            )
+            quarter = previous_quarter(quarter)
+
+
+@pytest.fixture
+def nvidia(earnings_database) -> str:
+    announce(earnings_database, "NVDA", 1)
+    return earnings_database
+
+
+@pytest.fixture
+def run(source):
+    def run(*argv: str, now: datetime = NOW) -> int:
+        source.new_run()
+        return call_ingestion.main(list(argv), transport=source, request_gap=0, now=now)
+
+    return run
+
+
+def test_the_most_useful_work_comes_first(nvidia, run, source, capsys):
+    announce(nvidia, "MSFT", 2)
+    announce(nvidia, "OKLO", 3)
+
+    assert run() == 0
+
+    assert source.asked == [
+        "NVDA 2027Q3",
+        "MSFT 2027Q3",
+        "NVDA 2027Q2",
+        "MSFT 2027Q2",
+        "OKLO 2027Q3",
+        "OKLO 2027Q2",
+        "NVDA EPS",
+        "MSFT EPS",
+        "NVDA 2027Q1",
+        "MSFT 2027Q1",
+        "NVDA 2026Q4",
+        "MSFT 2026Q4",
+    ]
+    assert capsys.readouterr().out == (
+        "stored 10 transcripts and the EPS results of 2 Companies; 0 transcripts were not "
+        "available; 0 requests remain, about 0 days at 25 a day; 80 Companies have no "
+        "announcement stored\n"
+    )
+
+
+def test_what_was_said_and_the_eps_results_are_stored(nvidia, run, source):
+    source.answers["NVDA 2027Q3"] = transcript_answer("NVDA", "2027Q3", "Hello.", "Orders slipped.")
+    source.answers["NVDA EPS"] = httpx.Response(
+        200,
+        json={
+            "symbol": "NVDA",
+            "quarterlyEarnings": [
+                quarter_ended("2026-10-31", "2026-11-17", eps="None", when="unknown"),
+                quarter_ended("2026-07-31", "2026-08-18", eps="-"),
+                quarter_ended("2026-04-30", "2026-05-19", eps="0.98", when="pre-market"),
+                quarter_ended("2027-01-31", "None"),
+            ],
+        },
+    )
+
+    assert run("NVDA") == 0
+
+    with psycopg.connect(nvidia) as conn:
+        assert store.find_transcript(conn, "NVDA", "2027Q3") == call(
+            "2027Q3", "Hello.", "Orders slipped."
+        )
+        oldest, middle, newest = store.find_eps_results(conn, "NVDA")
+    assert oldest == EpsResult(
+        ticker="NVDA",
+        period_end=date(2026, 4, 30),
+        reported_on=date(2026, 5, 19),
+        report_time="pre-market",
+        reported_eps=Decimal("0.98"),
+        estimated_eps=Decimal("1.00"),
+    )
+    assert (middle.reported_eps, middle.report_time) == (None, "post-market")
+    assert (newest.reported_eps, newest.report_time) == (None, None)
+
+
+def test_the_limit_caps_requests_and_the_next_run_goes_on(nvidia, run, source, capsys):
+    assert run("--limit", "2") == 0
+    assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
+    assert "; 3 requests remain, about 1 days at 25 a day" in capsys.readouterr().out
+
+    assert run("--limit", "2") == 0
+    assert source.asked == ["NVDA EPS", "NVDA 2027Q1"]
+
+    assert run() == 0
+    assert source.asked == ["NVDA 2026Q4"]
+    capsys.readouterr()
+
+    assert run("NVDA") == 0
+    assert source.asked == []
+    assert capsys.readouterr().out.startswith("nothing to fetch: ")
+
+
+def test_each_item_is_committed_before_the_next_request(nvidia, source):
+    committed: list[int] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        with psycopg.connect(nvidia) as conn:
+            committed.append(len(store.transcript_checks(conn, "NVDA")))
+        return source.respond(request)
+
+    transport = httpx.MockTransport(respond)
+    argv = ["NVDA", "--limit", "2"]
+    assert call_ingestion.main(argv, transport=transport, request_gap=0, now=NOW) == 0
+
+    assert committed == [0, 1]
+
+
+def test_a_limit_below_one_is_refused(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        call_ingestion.main(["--limit", "0"])
+
+    assert stopped.value.code == 2
+    assert "--limit: must be at least 1" in capsys.readouterr().err
+
+
+def test_the_daily_limit_is_a_normal_end_that_keeps_what_came_before(nvidia, run, source, capsys):
+    source.allowed = 1
+
+    assert run("NVDA") == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.startswith(
+        "Alpha Vantage's daily limit is reached; stored 1 transcripts and "
+    )
+    assert "; 4 requests remain" in captured.out
+    assert captured.err == ""
+    assert KEY not in captured.out
+    assert len(source.asked) == 2
+    with psycopg.connect(nvidia) as conn:
+        assert store.transcript_checks(conn, "NVDA").keys() == {"2027Q3"}
+
+
+@pytest.mark.parametrize(
+    ("days_later", "asked"),
+    # The last one is 30 days after the announcement.
+    [(2, False), (3, True), (26, True), (27, False)],
+)
+def test_a_missing_transcript_is_asked_for_again_while_it_may_still_come(
+    earnings_database, run, source, capsys, days_later, asked
+):
+    announce(earnings_database, "OKLO", 3, count=1)
+    source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
+    first = datetime(2026, 11, 21, 2, 0, tzinfo=UTC)
+    assert run("OKLO", now=first) == 0
+    assert "; 1 transcripts were not available; 0 requests remain" in capsys.readouterr().out
+
+    # Seconds early, as a daily schedule may be.
+    assert run("OKLO", now=first + timedelta(days=days_later, seconds=-5)) == 0
+
+    assert source.asked == (["OKLO 2027Q3"] if asked else [])
+
+
+def test_an_old_transcript_is_asked_for_once(earnings_database, run, source):
+    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=200), count=1)
+    source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
+
+    assert run("OKLO") == 0
+    assert source.asked == ["OKLO 2027Q3"]
+    assert run("OKLO", now=NOW + timedelta(days=10)) == 0
+    assert source.asked == []
+
+
+def test_eps_the_source_lacks_is_asked_for_weekly(nvidia, run, source):
+    source.answers["NVDA EPS"] = httpx.Response(
+        200,
+        json={
+            "symbol": "NVDA",
+            "quarterlyEarnings": [
+                quarter_ended("2026-07-31", "2026-08-18"),
+                quarter_ended("2026-04-30", "2026-05-19"),
+            ],
+        },
+    )
+    assert run("NVDA", now=NEWEST) == 0
+    assert "NVDA EPS" in source.asked
+
+    asked_after = []
+    for days in range(16):
+        assert run("NVDA", now=NEWEST + timedelta(days=days, hours=1)) == 0
+        if "NVDA EPS" in source.asked:
+            asked_after.append(days)
+
+    assert asked_after == [1, 8, 15]
+
+
+@pytest.mark.parametrize(("reported", "asked"), [("2026-11-20", False), ("2026-11-21", True)])
+def test_an_eps_result_within_three_days_is_the_announcements(nvidia, run, source, reported, asked):
+    # Announced at 02:30 UTC on the 18th: still the 17th in New York.
+    announce(nvidia, "NVDA", 1, newest=datetime(2026, 11, 18, 2, 30, tzinfo=UTC), count=1)
+    result = {"ticker": "NVDA", "report_time": None, "reported_eps": 1, "estimated_eps": 1}
+    results = [
+        EpsResult(period_end=date(2026, month, 28), reported_on=date.fromisoformat(day), **result)
+        for month, day in [(4, "2026-05-19"), (7, "2026-08-18"), (10, reported)]
+    ]
+    with psycopg.connect(nvidia) as conn:
+        store.save_eps_results(conn, 1, results)
+
+    assert run("NVDA", now=datetime(2026, 11, 26, 2, 0, tzinfo=UTC)) == 0
+
+    assert ("NVDA EPS" in source.asked) is asked
+
+
+def test_eps_before_the_validation_starts_is_not_needed(earnings_database, run, source):
+    announce(earnings_database, "NVDA", 1, newest=datetime(2026, 3, 31, 20, tzinfo=UTC), count=1)
+
+    assert run("NVDA") == 0
+
+    assert source.asked == ["NVDA 2027Q3"]
+
+
+def message(name: str, text: str) -> httpx.Response:
+    return httpx.Response(200, json={name: text})
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (httpx.Response(404), "Alpha Vantage answered 404 Not Found"),
+        (httpx.Response(503), "Alpha Vantage answered 503 Service Unavailable"),
+        (
+            httpx.Response(200, text="<html>Busy</html>"),
+            "Alpha Vantage answered with something other than JSON",
+        ),
+        (httpx.Response(200, json=[]), "Alpha Vantage sent a transcript Ingestion cannot read"),
+        (
+            httpx.Response(200, json={"symbol": "NVDA", "quarter": "2027Q3"}),
+            "Alpha Vantage sent a transcript Ingestion cannot read",
+        ),
+        (
+            transcript_answer("NVDA", "2027Q1"),
+            "Alpha Vantage answered with another call's transcript",
+        ),
+        (
+            transcript_answer("NVDA", "2027Q3", "A character\0Postgres cannot store."),
+            "the database refused it (unsupported Unicode escape sequence)",
+        ),
+        (
+            message("Error Message", f"Invalid API call for {KEY}.\nSee the documentation."),
+            "Alpha Vantage refused the request (Invalid API call for ***.)",
+        ),
+        (
+            httpx.ConnectError(f"no route to https://example.com/?apikey={KEY}"),
+            "could not reach Alpha Vantage (no route to https://example.com/?apikey=***)",
+        ),
+    ],
+    ids=[
+        "404", "503", "not-json", "not-an-object", "no-transcript-field", "another-call",
+        "refused-by-the-database", "refused", "unreachable",
+    ],
+)  # fmt: skip
+def test_a_transcript_that_cannot_be_fetched_fails_alone(
+    nvidia, run, source, capsys, answer, reason
+):
+    announce(nvidia, "MSFT", 2)
+    source.answers["NVDA 2027Q3"] = answer
+
+    assert run("NVDA", "MSFT") == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == f"signals-ingest-calls: NVDA: 2027Q3 transcript: {reason}\n"
+    assert "stored 7 transcripts" in captured.out
+    assert "; 1 requests remain" in captured.out
+    with psycopg.connect(nvidia) as conn:
+        assert "2027Q3" not in store.transcript_checks(conn, "NVDA")
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ({}, "Alpha Vantage has none"),
+        ({"symbol": "NVDA", "quarterlyEarnings": []}, "Alpha Vantage has none"),
+        ({"symbol": "NVDA"}, "Alpha Vantage sent EPS results Ingestion cannot read"),
+        (
+            {"symbol": "NVDA", "quarterlyEarnings": [quarter_ended("2026-10-31", "soon")]},
+            "Alpha Vantage sent EPS results Ingestion cannot read",
+        ),
+        (
+            {
+                "symbol": "NVDA",
+                "quarterlyEarnings": [quarter_ended("2026-10-31", "2026-11-17", "n/a")],
+            },
+            "Alpha Vantage sent EPS results Ingestion cannot read",
+        ),
+        (
+            {"symbol": "AMD", "quarterlyEarnings": [quarter_ended("2026-10-31", "2026-11-17")]},
+            "Alpha Vantage answered with another Company's EPS results",
+        ),
+    ],
+)
+def test_unusable_eps_results_leave_the_stored_ones(nvidia, run, source, capsys, body, reason):
+    stored = EpsResult(
+        ticker="NVDA",
+        period_end=date(2025, 10, 31),
+        reported_on=date(2025, 11, 18),
+        report_time=None,
+        reported_eps=None,
+        estimated_eps=None,
+    )
+    with psycopg.connect(nvidia) as conn:
+        store.save_eps_results(conn, 1, [stored])
+    source.answers["NVDA EPS"] = httpx.Response(200, json=body)
+
+    assert run("NVDA", now=NEWEST + timedelta(days=1)) == 1
+
+    assert capsys.readouterr().err == f"signals-ingest-calls: NVDA: EPS results: {reason}\n"
+    with psycopg.connect(nvidia) as conn:
+        assert store.find_eps_results(conn, "NVDA") == [stored]
+
+
+@pytest.mark.parametrize(
+    ("answer", "exit_code", "reason"),
+    [
+        (
+            message("Error Message", "the parameter apikey is invalid or missing."),
+            2,
+            "Alpha Vantage rejected the API key; check ALPHA_VANTAGE_KEY",
+        ),
+        (
+            message("Information", "The **demo** API key is for demo purposes only."),
+            2,
+            "Alpha Vantage rejected the API key; check ALPHA_VANTAGE_KEY",
+        ),
+        (
+            message(
+                "Note",
+                "Please spread out your requests more sparingly (1 request per second), or "
+                "lift the free key rate limit (25 requests per day).",
+            ),
+            1,
+            "Alpha Vantage asks for slower requests; try again",
+        ),
+    ],
+    ids=["bad-key", "demo-key", "too-fast"],
+)
+def test_a_refusal_every_request_would_meet_ends_the_run(
+    nvidia, run, source, capsys, answer, exit_code, reason
+):
+    source.answers["NVDA 2027Q2"] = answer
+
+    assert run("NVDA") == exit_code
+
+    captured = capsys.readouterr()
+    assert captured.err == f"signals-ingest-calls: {reason}\n"
+    assert "stored 1 transcripts" in captured.out
+    assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
+
+
+def test_a_lost_database_ends_the_run_before_more_requests_are_spent(nvidia, run, source, capsys):
+    def lose_the_database(request: httpx.Request) -> httpx.Response:
+        with psycopg.connect(nvidia, autocommit=True) as conn:
+            conn.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+        return source.respond(request)
+
+    exit_code = call_ingestion.main(
+        ["NVDA"], transport=httpx.MockTransport(lose_the_database), request_gap=0, now=NOW
+    )
+
+    assert exit_code == 2
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith("signals-ingest-calls: the database could not store an answer (")
+    assert source.asked == ["NVDA 2027Q3"]
+
+
+def test_the_key_never_reaches_the_log(nvidia, run, source, caplog):
+    caplog.set_level(logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+
+    assert run("NVDA") == 0
+
+    assert source.asked
+    assert KEY not in caplog.text
+
+
+def test_requests_are_spaced(nvidia, source):
+    started = time.monotonic()
+
+    exit_code = call_ingestion.main(
+        ["NVDA", "--limit", "3"], transport=source, request_gap=0.1, now=NOW
+    )
+
+    assert exit_code == 0
+    assert time.monotonic() - started >= 0.2
+    assert call_ingestion.REQUEST_GAP >= 1.2
+
+
+def test_a_source_that_never_answers_is_given_up_on(
+    nvidia, source, silent_server, monkeypatch, capsys
+):
+    monkeypatch.setattr(call_ingestion, "URL", f"{silent_server}/query")
+    monkeypatch.setattr(call_ingestion, "TIMEOUT_SECONDS", 0.2)
+    started = time.monotonic()
+
+    assert call_ingestion.main(["NVDA", "--limit", "1"], request_gap=0, now=NOW) == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-calls: NVDA: 2027Q3 transcript: could not reach Alpha Vantage (timed out)\n"
+    )
+    assert time.monotonic() - started < 2
+
+
+def test_given_tickers_that_cannot_be_ingested_fail_alone(nvidia, run, source, capsys):
+    assert run("AAPL", "MSFT", "nvda", "--limit", "1") == 1
+
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        "signals-ingest-calls: AAPL: not in the Validation or Watch Group",
+        "signals-ingest-calls: MSFT: no announcements stored; run "
+        "`uv run signals-ingest-announcements MSFT` first",
+    ]
+    assert captured.out.startswith("stored 1 transcripts")
+    assert source.asked == ["NVDA 2027Q3"]
+
+
+def test_an_unknown_ticker_alone_prints_only_its_failure(earnings_database, run, source, capsys):
+    assert run("AAPL") == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out, len(captured.err.splitlines())) == ("", 1)
+    assert source.asked == []
+
+
+def test_without_any_announcement_the_hint_is_to_ingest_them_first(
+    empty_database, run, source, capsys
+):
+    assert run() == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-calls: no announcements are stored yet; run "
+        "`uv run signals-ingest-announcements` first\n"
+    )
+    assert source.asked == []
+
+
+def test_a_missing_key_is_a_setup_problem(run, source, monkeypatch, capsys):
+    monkeypatch.delenv("ALPHA_VANTAGE_KEY")
+
+    assert run() == 2
+
+    assert capsys.readouterr().err.startswith("signals-ingest-calls: ALPHA_VANTAGE_KEY is not set.")
+
+
+def test_an_unreachable_database_is_a_setup_problem(run, source, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@localhost:1/stock")
+
+    assert run() == 2
+
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith("signals-ingest-calls: cannot connect to the database at localhost:1 (")
+    assert "secret" not in line
+
+
+def test_a_database_that_cannot_be_read_is_a_setup_problem(
+    nvidia, run, source, monkeypatch, capsys
+):
+    def refuse(conn, ticker):
+        raise psycopg.errors.InsufficientPrivilege("permission denied for table announcements")
+
+    monkeypatch.setattr(store, "find_announcements", refuse)
+
+    assert run() == 2
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-calls: the database could not list the missing calls "
+        "(permission denied for table announcements)\n"
+    )
+    assert source.asked == []
