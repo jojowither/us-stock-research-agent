@@ -252,6 +252,19 @@ def find_readings(conn: psycopg.Connection, ticker: str) -> list[CallReading]:
     return [CallReading.model_validate(reading) for (reading,) in rows]
 
 
+def reading_times(conn: psycopg.Connection, ticker: str) -> dict[FiscalQuarter, datetime]:
+    """When each of the Company's stored Call Readings was made; reading a call again moves it."""
+    rows = conn.execute(
+        """
+        SELECT r.fiscal_quarter, r.read_at
+        FROM earnings.readings r JOIN companies c USING (cik)
+        WHERE c.ticker = %s
+        """,
+        (ticker,),
+    ).fetchall()
+    return dict(rows)
+
+
 @dataclass(frozen=True)
 class QuarterRow:
     """A quarter of one Company with an announcement, a Call Reading or both."""
@@ -302,7 +315,7 @@ def daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[Dai
     """The Company's stored prices from `start` on, oldest first."""
     rows = conn.execute(
         """
-        SELECT s.trading_day, s.share_price, s.adjusted_close
+        SELECT s.trading_day, s.share_price, s.adjusted_close, s.adjusted_open, s.volume
         FROM share_prices s JOIN companies c USING (cik)
         WHERE c.ticker = %s AND s.trading_day >= %s
         ORDER BY s.trading_day

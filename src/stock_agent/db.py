@@ -334,6 +334,9 @@ class DailyPrice:
     trading_day: date
     share_price: Decimal
     adjusted_close: Decimal
+    # Both None in rows stored before these were kept. The volume is in shares as traded.
+    adjusted_open: Decimal | None = None
+    volume: int | None = None
 
 
 def find_company(conn: psycopg.Connection, ticker: str) -> Company | None:
@@ -371,9 +374,20 @@ def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPric
         conn.execute("DELETE FROM share_prices WHERE cik = %s", (cik,))
         with conn.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO share_prices (cik, trading_day, share_price, adjusted_close)"
-                " VALUES (%s, %s, %s, %s)",
-                [(cik, p.trading_day, p.share_price, p.adjusted_close) for p in prices],
+                "INSERT INTO share_prices"
+                " (cik, trading_day, share_price, adjusted_close, adjusted_open, volume)"
+                " VALUES (%s, %s, %s, %s, %s, %s)",
+                [
+                    (
+                        cik,
+                        p.trading_day,
+                        p.share_price,
+                        p.adjusted_close,
+                        p.adjusted_open,
+                        p.volume,
+                    )
+                    for p in prices
+                ],
             )
 
 

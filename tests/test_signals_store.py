@@ -5,7 +5,7 @@ import psycopg
 
 from earnings_signals import store
 from earnings_signals.calls import Transcript
-from earnings_signals.validation_report import ValidationReport
+from earnings_signals.validation_report import Improvement, ValidationReport, Weeks
 from stock_agent import db
 from stock_agent.db import DailyPrice
 
@@ -41,7 +41,9 @@ def test_a_transcript_the_source_did_not_have_is_remembered_but_never_found(earn
 
 
 def test_adding_a_company_again_keeps_its_prices(earnings_database):
-    price = DailyPrice(date(2026, 11, 17), Decimal("10.5"), Decimal("10.25"))
+    price = DailyPrice(
+        date(2026, 11, 17), Decimal("10.5"), Decimal("10.25"), Decimal("10.1"), 7_000_000_000
+    )
     with psycopg.connect(earnings_database) as conn:
         db.save_share_prices(conn, 1, [price])
         store.add_company(conn, db.Company(cik=1, ticker="NVDA", name="Renamed (made up)"))
@@ -62,6 +64,16 @@ def test_the_latest_report_is_the_newest(earnings_database):
             models=[],
             results=[],
             improvements=[],
+            in_time_results=[],
+            in_time_improvement=Improvement(
+                weeks=Weeks.ALL,
+                trading_days=5,
+                spread_change=None,
+                low=None,
+                high=None,
+                newly_avoided=0,
+            ),
+            measured=[],
             notes=[],
         )
 
@@ -99,3 +111,24 @@ def test_requests_are_counted_by_day_and_failures_since_the_last_answer(earnings
         assert history["eps"] == store.RequestHistory("eps", at(4), at(2), 2)
         assert history["2027Q3"] == store.RequestHistory("2027Q3", at(4), None, 1)
         assert store.request_history(conn, "AMD") == {}
+
+
+def test_a_price_stored_without_open_and_volume_reads_as_none(earnings_database):
+    price = DailyPrice(date(2026, 11, 17), Decimal("10.5"), Decimal("10.25"))
+    with psycopg.connect(earnings_database) as conn:
+        db.save_share_prices(conn, 1, [price])
+        store.apply_schema(conn)  # Adding the columns again changes nothing.
+
+        [stored] = store.daily_prices(conn, "NVDA", date(2026, 11, 17))
+
+    assert (stored.adjusted_open, stored.volume) == (None, None)
+
+
+def test_reading_a_call_again_moves_its_time(earnings_database, reading):
+    first, again = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC)
+    with psycopg.connect(earnings_database) as conn:
+        assert store.reading_times(conn, "NVDA") == {}
+        store.save_reading(conn, 1, reading, first)
+        store.save_reading(conn, 1, reading, again)
+
+        assert store.reading_times(conn, "NVDA") == {"2027Q3": again}

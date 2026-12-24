@@ -96,6 +96,8 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
                         " year.",
                     }
                 ],
+                "lowered": None,
+                "earlier_outlook": None,
             }
         ],
         "had_previous_call": True,
@@ -226,6 +228,16 @@ def report(day: int) -> ValidationReport:
         round_trip_cost_percent=0.2,
         models=["test-model"],
         results=[result],
+        in_time_results=[],
+        in_time_improvement=Improvement(
+            weeks=Weeks.ALL,
+            trading_days=5,
+            spread_change=None,
+            low=None,
+            high=None,
+            newly_avoided=0,
+        ),
+        measured=[],
         notes=["Made up: one caveat."],
         improvements=[
             Improvement(

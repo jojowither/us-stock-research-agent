@@ -55,3 +55,7 @@ CREATE TABLE IF NOT EXISTS share_prices (
     adjusted_close numeric NOT NULL,
     PRIMARY KEY (cik, trading_day)
 );
+-- Added later: null in rows stored before, until the Company's prices are ingested again.
+-- The volume is in shares as traded, so it goes with share_price, not with adjusted_open.
+ALTER TABLE share_prices ADD COLUMN IF NOT EXISTS adjusted_open numeric;
+ALTER TABLE share_prices ADD COLUMN IF NOT EXISTS volume bigint;

@@ -24,12 +24,11 @@ from earnings_signals.returns import (
     Closes,
     Outcome,
     Unmeasurable,
-    close_before,
     day_after_announcement,
-    day_before_announcement,
     mean,
     newly_avoided,
     peer_relative_return,
+    reaction_start,
     spread,
     spread_change,
     spread_change_interval,
@@ -248,19 +247,8 @@ def _measure_call(
         )
     main_return = peer_relative_return(stored.closes, ticker, industry, entry, main_exit)
 
-    # The SEC can accept a release hours after it was published. When the EPS result says it came
-    # before the open that day, the day's own close already holds the news.
     eps_result = matching_result(stored.eps_results[ticker], announced_on)
-    before = close_before(days, announcement.announced_at)
-    pre_market_start = False
-    if (
-        eps_result is not None
-        and eps_result.report_time == "pre-market"
-        and eps_result.reported_on == announced_on
-    ):
-        earlier = day_before_announcement(days, announcement.announced_at)
-        pre_market_start = earlier != before
-        before = earlier
+    before, pre_market_start = reaction_start(days, announcement.announced_at, eps_result)
     if before is None:
         raise Unmeasurable("no price on a needed Trading Day")
     reaction = peer_relative_return(stored.closes, ticker, industry, before, entry)
@@ -364,6 +352,9 @@ def build_report(
             for rule in Rule
         ],
         improvements=[_improvement(calls, weeks, horizon) for horizon, weeks in REPORTED],
+        in_time_results=[],
+        in_time_improvement=_improvement([], Weeks.ALL, MAIN_HORIZON),
+        measured=[],
         notes=_notes(calls),
     )
 

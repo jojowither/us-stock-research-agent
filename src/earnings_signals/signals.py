@@ -33,6 +33,16 @@ class Guidance(StrEnum):
     NONE = "none"
 
 
+class OutlookItem(StrEnum):
+    """What a guidance cut lowers."""
+
+    REVENUE = "revenue"
+    MARGIN = "margin"
+    EARNINGS = "earnings"
+    CASH_FLOW = "cash_flow"
+    OTHER = "other"
+
+
 class Source(StrEnum):
     CALL = "call"
     PREVIOUS_CALL = "previous_call"
@@ -54,6 +64,16 @@ class CallSignal(BaseModel):
     )
     explanation: str = Field(description="One sentence: what management said and why it counts.")
     evidence: list[Evidence] = Field(min_length=1)
+    # The two below help a reader check a guidance cut. They never decide whether a signal
+    # counts: they were added after a first result was seen (ADR 0008).
+    lowered: OutlookItem | None = Field(
+        default=None, description="For guidance_cut only: what the lowered outlook is about."
+    )
+    earlier_outlook: Evidence | None = Field(
+        default=None,
+        description="For a guidance_cut that is new in the call only: the outlook the company "
+        "gave before, quoted from the previous call or the release; null when neither has it.",
+    )
 
 
 class CallReading(BaseModel):

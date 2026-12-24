@@ -10,7 +10,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from statistics import fmean, quantiles
 
-from earnings_signals.calls import EASTERN, eastern_date
+from earnings_signals.calls import EASTERN, EpsResult, eastern_date
 
 # Early closes (13:00, a few days a year) are not modelled: a release between 13:00 and 16:00
 # on one has its reaction measured from the day before.
@@ -53,6 +53,24 @@ def day_before_announcement(trading_days: Sequence[date], announced_at: datetime
     """The last Trading Day before the announcement's date."""
     index = bisect_left(trading_days, eastern_date(announced_at))
     return trading_days[index - 1] if index else None
+
+
+def reaction_start(
+    trading_days: Sequence[date], announced_at: datetime, eps_result: EpsResult | None
+) -> tuple[date | None, bool]:
+    """The day whose close the reaction to an announcement starts from, and whether that is a
+    day earlier than the SEC's time says."""
+    before = close_before(trading_days, announced_at)
+    # The SEC can accept a release hours after it was published. When the EPS result says it came
+    # before the open that day, the day's own close already holds the news.
+    if (
+        eps_result is None
+        or eps_result.report_time != "pre-market"
+        or eps_result.reported_on != eastern_date(announced_at)
+    ):
+        return before, False
+    earlier = day_before_announcement(trading_days, announced_at)
+    return earlier, earlier != before
 
 
 def day_after_announcement(
