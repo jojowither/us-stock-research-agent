@@ -62,6 +62,7 @@ def test_the_latest_report_is_the_newest(earnings_database):
             models=[],
             results=[],
             improvements=[],
+            notes=[],
         )
 
     with psycopg.connect(earnings_database) as conn:
@@ -77,3 +78,24 @@ def test_the_store_is_ready_only_once_its_tables_exist(empty_database):
         assert not store.is_ready(conn)
         store.apply_schema(conn)
         assert store.is_ready(conn)
+
+
+def test_requests_are_counted_by_day_and_failures_since_the_last_answer(earnings_database):
+    def at(day: int) -> datetime:
+        return datetime(2026, 12, day, 12, tzinfo=UTC)
+
+    with psycopg.connect(earnings_database) as conn:
+        for day, item, answered in [
+            (1, "eps", False),
+            (2, "eps", True),
+            (3, "eps", False),
+            (4, "eps", False),
+            (4, "2027Q3", False),
+        ]:
+            store.log_request(conn, 1, item, at(day), answered=answered)
+
+        assert store.requests_since(conn, at(3)) == 3
+        history = store.request_history(conn, "NVDA")
+        assert history["eps"] == store.RequestHistory("eps", at(4), at(2), 2)
+        assert history["2027Q3"] == store.RequestHistory("2027Q3", at(4), None, 1)
+        assert store.request_history(conn, "AMD") == {}

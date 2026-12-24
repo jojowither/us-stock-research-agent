@@ -32,6 +32,18 @@ CREATE TABLE IF NOT EXISTS earnings.eps_results (
     PRIMARY KEY (cik, period_end)
 );
 
+-- Every request for a transcript or EPS results, so that a day's requests are counted across
+-- runs and retries, and an item that keeps failing is asked for less and less often.
+CREATE TABLE IF NOT EXISTS earnings.source_requests (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cik bigint NOT NULL REFERENCES companies (cik),
+    -- A fiscal quarter for its transcript, or 'eps' for the Company's EPS results.
+    item text NOT NULL,
+    asked_at timestamptz NOT NULL,
+    -- Whether the source gave a usable answer, "it has none" included.
+    answered boolean NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS earnings.readings (
     cik bigint NOT NULL REFERENCES companies (cik),
     fiscal_quarter text NOT NULL,
