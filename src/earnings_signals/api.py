@@ -49,7 +49,7 @@ class ReadCall(BaseModel):
     name: str
     industry: str
     group: Group
-    quarter: FiscalQuarter
+    fiscal_quarter: FiscalQuarter
     announced_at: datetime | None = Field(
         description="When the Earnings Release was public; null when none is stored."
     )
@@ -58,6 +58,20 @@ class ReadCall(BaseModel):
     signals: list[CallSignal]
     had_previous_call: bool
     had_release: bool
+
+
+class AnnouncedQuarter(BaseModel):
+    fiscal_quarter: FiscalQuarter
+    announced_at: datetime
+
+
+class LatestCall(ReadCall):
+    """A Company's latest read call, and whether a newer one is waiting to be read."""
+
+    newer_unread: AnnouncedQuarter | None = Field(
+        description="The Company's newest announced quarter when it has no Call Reading yet, so "
+        "this call is of an older one; null otherwise."
+    )
 
 
 class IndustryProgress(BaseModel):
@@ -76,7 +90,7 @@ class LatestCalls(BaseModel):
         description="Companies whose newest reading was left out: an older quarter, or none, "
         "is listed for them."
     )
-    calls: list[ReadCall] = Field(
+    calls: list[LatestCall] = Field(
         description="Each Company's latest read call, highest Caution Score first, then newest."
     )
 
@@ -106,34 +120,34 @@ class StoredReadings:
     unreadable: list[Ticker]
     # Those whose newest reading is one of them, so that no older quarter passes for the latest.
     newest_unreadable: list[Ticker]
+    # Each Company's newest announced quarter, when that one has no reading at all.
+    newer_unread: dict[Ticker, AnnouncedQuarter]
 
 
 def _find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadings:
     """Every read call of `tickers`, by ticker, newest quarter first."""
-    # One query: store.find_announcements would load every release's text for its time alone.
-    rows = conn.execute(
-        """
-        SELECT c.ticker, c.name, a.announced_at, r.reading
-        FROM earnings.readings r
-        JOIN companies c USING (cik)
-        LEFT JOIN earnings.announcements a USING (cik, fiscal_quarter)
-        WHERE c.ticker = ANY(%s)
-        ORDER BY c.ticker, fiscal_quarter DESC
-        """,
-        (tickers,),
-    ).fetchall()
-    found = StoredReadings([], [], [])
+    found = StoredReadings([], [], [], {})
+    # Newest first, so the first row of a Company is its newest quarter.
     seen: set[Ticker] = set()
-    for ticker, name, announced_at, stored in rows:
+    read: set[Ticker] = set()
+    for row in store.announced_or_read_quarters(conn, tickers):
+        newest, newest_read = row.ticker not in seen, row.ticker not in read
+        seen.add(row.ticker)
+        if row.reading is None:
+            if newest and row.announced_at is not None:
+                found.newer_unread[row.ticker] = AnnouncedQuarter(
+                    fiscal_quarter=row.fiscal_quarter, announced_at=row.announced_at
+                )
+            continue
+        read.add(row.ticker)
         try:
-            reading = CallReading.model_validate(stored)
+            reading = CallReading.model_validate(row.reading)
         except ValidationError:
-            found.unreadable.append(ticker)
-            if ticker not in seen:
-                found.newest_unreadable.append(ticker)
+            found.unreadable.append(row.ticker)
+            if newest_read:
+                found.newest_unreadable.append(row.ticker)
         else:
-            found.calls.append(_read_call(ticker, name, announced_at, reading))
-        seen.add(ticker)
+            found.calls.append(_read_call(row.ticker, row.name, row.announced_at, reading))
     return found
 
 
@@ -149,7 +163,7 @@ def _read_call(
         name=name,
         industry=industry,
         group=group,
-        quarter=reading.fiscal_quarter,
+        fiscal_quarter=reading.fiscal_quarter,
         announced_at=announced_at,
         caution_score=caution_score(reading),
         flagged=is_flagged(reading),
@@ -184,9 +198,11 @@ def signals_router(database_url: str) -> APIRouter:
         tickers = companies(group)
         with _earnings_tables(database_url) as conn:
             found = _find_readings(conn, tickers)
-        latest: dict[str, ReadCall] = {}
+        latest: dict[str, LatestCall] = {}
         for call in found.calls:
-            latest.setdefault(call.ticker, call)
+            if call.ticker not in latest:
+                newer = found.newer_unread.get(call.ticker)
+                latest[call.ticker] = LatestCall(**call.model_dump(), newer_unread=newer)
         return LatestCalls(
             group=group,
             industries=_progress(tickers, {*latest, *found.unreadable}),

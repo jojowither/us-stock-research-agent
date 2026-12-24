@@ -27,7 +27,7 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
         "name": f"{ticker} (made up)",
         "industry": "semiconductors",
         "group": "validation",
-        "quarter": quarter,
+        "fiscal_quarter": quarter,
         # Already the next day in UTC, still the 17th where the shares trade.
         "announced_at": "2026-11-18T01:20:00Z",
         "caution_score": score,
@@ -35,6 +35,7 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
         "signals": [signal()] if signals is None else signals,
         "had_previous_call": True,
         "had_release": True,
+        "newer_unread": None,
         **changes,
     }
 
@@ -150,6 +151,7 @@ def test_the_calls_are_listed_and_the_first_company_is_shown_with_its_quotes(api
     assert list(table["Company"]) == ["NVDA · NVDA (made up)", "AMD · AMD (made up)"]
     assert list(table["Score"]) == [2, 0]
     assert list(table["New signals"]) == ["Customer delay", "None"]
+    assert list(table["Fiscal quarter"]) == ["2027Q3", "2026Q3"]
     assert list(table["Announced"]) == ["2026-11-17", "2026-11-17"]
     # Plain text elements: Streamlit reads no Markdown in them.
     assert f"“{TRICKY}”" in [text.value for text in page.text]
@@ -199,7 +201,8 @@ def test_readings_in_an_older_format_are_counted_with_the_command_to_run(api):
 
     assert "3 readings were made in an older format; run `signals-read --redo`" in shown
     assert (
-        "newest reading is one of them, so the latest quarter is missing here: AMD, NVDA" in shown
+        "newest reading is one of them, so the latest fiscal quarter is missing here: AMD, NVDA"
+        in shown
     )
 
 
@@ -212,6 +215,23 @@ def test_older_readings_behind_a_newer_one_name_no_company(api):
     assert page.warning[0].value == (
         "1 reading was made in an older format; run `signals-read --redo`."
     )
+
+
+def test_a_reading_of_an_older_quarter_says_which_newer_one_is_not_read(api):
+    newer = {"fiscal_quarter": "2026Q3", "announced_at": "2026-11-04T01:20:00Z"}
+    old = call("AMD", "2026Q2", newer_unread=newer)
+    api.serve("/signals/calls", listing(old, call()))
+    # The Company's own calls do not repeat it.
+    api.serve("/signals/calls/AMD", [{k: v for k, v in old.items() if k != "newer_unread"}])
+    api.serve("/signals/calls/NVDA", [call()])
+
+    page = open_page(SIGNALS)
+
+    assert not page.exception
+    assert list(page.dataframe[0].value["Not read yet"]) == ["2026Q3", ""]
+    notice = "2026Q3 was announced on 2026-11-03 and is not read yet"
+    assert notice in page.warning[0].value
+    assert not page.selectbox[1].set_value("NVDA").run().warning
 
 
 def test_the_watch_group_is_marked_as_not_validated(api):
