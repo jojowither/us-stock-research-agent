@@ -12,7 +12,7 @@ class Group(StrEnum):
 VALIDATION_GROUP: dict[str, tuple[str, ...]] = {
     "semiconductors": tuple(
         "NVDA AMD AVGO QCOM TXN INTC MU ADI MRVL NXPI MCHP ON AMAT LRCX KLAC TER MPWR SWKS"
-        " QRVO LSCC ENTG ONTO CRDO ALAB AMKR".split()
+        " CRUS LSCC ENTG ONTO CRDO ALAB AMKR".split()
     ),
     "software": tuple(
         "MSFT ORCL CRM ADBE NOW INTU PLTR SNOW DDOG MDB TEAM WDAY HUBS ADSK CDNS SNPS NET"
@@ -21,13 +21,13 @@ VALIDATION_GROUP: dict[str, tuple[str, ...]] = {
 }
 WATCH_GROUP: dict[str, tuple[str, ...]] = {
     "nuclear": ("OKLO", "SMR", "LEU", "NNE", "BWXT"),
-    "energy": ("CEG", "VST", "GEV", "BE", "FSLR"),
-    "space": ("RKLB", "ASTS", "LUNR", "PL"),
-    "evtol": ("JOBY", "ACHR"),
-    "quantum": ("IONQ", "RGTI", "QBTS", "QUBT"),
+    "energy": ("CEG", "VST", "GEV", "BE", "FSLR", "EOSE"),
+    "space": ("SPCX", "RKLB", "ASTS", "LUNR", "PL", "RDW", "FLY"),
+    "evtol": ("JOBY", "ACHR", "BETA"),
+    "quantum": ("IONQ", "RGTI", "QBTS", "QUBT", "INFQ"),
     "defense": ("LMT", "RTX", "NOC", "KTOS", "AVAV"),
     "robotics": ("SYM", "SERV", "ISRG", "RR"),
-    "health": ("TEM", "RXRX", "CRSP", "HIMS"),
+    "health": ("TEM", "RXRX", "CRSP", "HIMS", "NTLA"),
 }
 
 
