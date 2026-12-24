@@ -16,6 +16,8 @@ from earnings_signals import macro_events, store
 from earnings_signals.calls import Announcement, EpsResult
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
+    MIN_NEWLY_AVOIDED,
+    MIN_NEWLY_AVOIDED_WEEKS,
     MIN_WEEKS,
     Closes,
     Outcome,
@@ -23,7 +25,9 @@ from earnings_signals.returns import (
     announcement_date,
     close_before,
     day_after_announcement,
+    day_before_announcement,
     mean,
+    newly_avoided,
     peer_relative_return,
     spread,
     spread_change,
@@ -53,6 +57,9 @@ PRICES_FROM = ANNOUNCED_FROM - timedelta(days=14)
 # A week is the main measure: soon enough after the call to be about it. A month is secondary.
 MAIN_HORIZON = 5
 SECONDARY_HORIZON = 20
+# A macro week is one with an event in the main horizon's window, a label that says nothing about
+# the rest of the secondary one; and nearly every window of 20 days contains an event.
+REPORTED = [(MAIN_HORIZON, weeks) for weeks in Weeks] + [(SECONDARY_HORIZON, Weeks.ALL)]
 # An assumption, not a measurement: commission, bid-ask spread and slippage of buying and later
 # selling one large US share.
 ROUND_TRIP_COST_PERCENT = 0.20
@@ -82,6 +89,8 @@ class MeasuredCall:
     in_macro_week: bool
     eps_missing: bool
     peer_announced: bool
+    # The reaction starts a day earlier than the SEC's time says: the release came pre-market.
+    pre_market_start: bool
     model: str
 
     def return_at(self, horizon: int) -> float | None:
@@ -93,15 +102,20 @@ class MeasuredCall:
 class Stored:
     """The Validation Group's rows, by ticker."""
 
+    # Only those from ANNOUNCED_FROM on.
     announcements: dict[str, list[Announcement]]
     readings: dict[str, list[CallReading]]
     eps_results: dict[str, list[EpsResult]]
     closes: Closes
     # Days on which any of the Companies has a price; oldest first.
     trading_days: list[date]
+    # Readings without an announcement of any date, so nobody knows when the call was.
+    undated_readings: int
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, instructions_hash: str | None = None) -> int:
+    """Validate the stored calls. With `instructions_hash`, only readings made under those
+    instructions count: under others the same words may be read differently."""
     parser = argparse.ArgumentParser(
         prog="signals-validate",
         description="Measure the Call Signals against the published numbers, from the stored "
@@ -117,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         with db.connect(settings.database_url) as conn:
-            summary = _validate(conn)
+            summary = _validate(conn, instructions_hash)
     except db.DatabaseUnreachable as error:
         print(f"signals-validate: {error}", file=sys.stderr)
         return 2
@@ -131,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _validate(conn: psycopg.Connection) -> str:
+def _validate(conn: psycopg.Connection, instructions_hash: str | None) -> str:
     """Store a new Validation Report. Returns its summary; raises ValidationFailure."""
     if not store.is_ready(conn):
         raise ValidationFailure(
@@ -154,7 +168,7 @@ def _validate(conn: psycopg.Connection) -> str:
         raise ValidationFailure(
             "no Validation Group prices are stored; run `uv run stock-ingest-prices` first"
         )
-    calls, excluded = measure(stored)
+    calls, excluded = measure(stored, instructions_hash=instructions_hash)
     report = build_report(calls, excluded, datetime.now(UTC))
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
@@ -169,55 +183,59 @@ def _load(conn: psycopg.Connection) -> Stored:
         }
         for ticker in tickers
     }
+    announcements = {ticker: store.find_announcements(conn, ticker) for ticker in tickers}
+    readings = {ticker: store.find_readings(conn, ticker) for ticker in tickers}
+    dated = {(a.ticker, a.fiscal_quarter) for found in announcements.values() for a in found}
     return Stored(
         announcements={
             ticker: [
                 announcement
-                for announcement in store.find_announcements(conn, ticker)
+                for announcement in announcements[ticker]
                 if announcement_date(announcement.announced_at) >= ANNOUNCED_FROM
             ]
             for ticker in tickers
         },
-        readings={ticker: store.find_readings(conn, ticker) for ticker in tickers},
+        readings=readings,
         eps_results={ticker: store.find_eps_results(conn, ticker) for ticker in tickers},
         closes=closes,
         trading_days=sorted({day for days in closes.values() for day in days}),
+        undated_readings=sum(
+            (reading.ticker, reading.fiscal_quarter) not in dated
+            for found in readings.values()
+            for reading in found
+        ),
     )
 
 
-def measure(stored: Stored) -> tuple[list[MeasuredCall], dict[str, int]]:
+def measure(
+    stored: Stored, *, instructions_hash: str | None = None
+) -> tuple[list[MeasuredCall], dict[str, int]]:
     """Every call that can be measured at the main horizon, and the others counted by the
     first reason that rules each one out."""
     calls: list[MeasuredCall] = []
     excluded: Counter[str] = Counter()
+    if stored.undated_readings:
+        excluded["no announcement for the reading"] = stored.undated_readings
     for industry in VALIDATION_GROUP.values():
         for ticker in industry:
             for announcement in stored.announcements[ticker]:
                 try:
-                    calls.append(_measure_call(stored, announcement, industry))
+                    calls.append(_measure_call(stored, announcement, industry, instructions_hash))
                 except Unmeasurable as reason:
                     excluded[str(reason)] += 1
     return calls, dict(excluded)
 
 
 def _measure_call(
-    stored: Stored, announcement: Announcement, industry: Sequence[str]
+    stored: Stored,
+    announcement: Announcement,
+    industry: Sequence[str],
+    instructions_hash: str | None,
 ) -> MeasuredCall:
     """Measure one call; raises Unmeasurable with the reason it is left out."""
     ticker = announcement.ticker
     announced_on = announcement_date(announcement.announced_at)
-    reading = next(
-        (
-            reading
-            for reading in stored.readings[ticker]
-            if reading.fiscal_quarter == announcement.fiscal_quarter
-        ),
-        None,
-    )
-    if reading is None:
-        raise Unmeasurable("no reading")
-    if reading.model != VALIDATED_MODEL:
-        raise Unmeasurable("read by another model")
+    reading = _usable_reading(stored.readings[ticker], announcement, instructions_hash)
 
     days = stored.trading_days
     entry = day_after_announcement(days, announcement.announced_at)
@@ -231,11 +249,23 @@ def _measure_call(
         )
     main_return = peer_relative_return(stored.closes, ticker, industry, entry, main_exit)
 
+    # The SEC can accept a release hours after it was published. When the EPS result says it came
+    # before the open that day, the day's own close already holds the news.
+    eps_result = matching_result(stored.eps_results[ticker], announced_on)
     before = close_before(days, announcement.announced_at)
+    pre_market_start = False
+    if (
+        eps_result is not None
+        and eps_result.report_time == "pre-market"
+        and eps_result.reported_on == announced_on
+    ):
+        earlier = day_before_announcement(days, announcement.announced_at)
+        pre_market_start = earlier != before
+        before = earlier
     if before is None:
         raise Unmeasurable("no price on a needed Trading Day")
     reaction = peer_relative_return(stored.closes, ticker, industry, before, entry)
-    eps = matching_eps(stored.eps_results[ticker], announced_on)
+    eps = None if eps_result is None else eps_numbers(eps_result)
     baseline = baseline_avoids(eps, reading.release_guidance, reaction)
 
     return MeasuredCall(
@@ -251,8 +281,29 @@ def _measure_call(
             if peer != ticker
             for other in stored.announcements[peer]
         ),
+        pre_market_start=pre_market_start,
         model=reading.model,
     )
+
+
+def _usable_reading(
+    readings: list[CallReading], announcement: Announcement, instructions_hash: str | None
+) -> CallReading:
+    """The call's reading; raises Unmeasurable when there is none the validation may use."""
+    quarter = announcement.fiscal_quarter
+    reading = next((r for r in readings if r.fiscal_quarter == quarter), None)
+    if reading is None:
+        raise Unmeasurable("no reading")
+    if reading.model != VALIDATED_MODEL:
+        raise Unmeasurable("read by another model")
+    if instructions_hash is not None and reading.instructions_hash != instructions_hash:
+        raise Unmeasurable("read under other instructions")
+    # Without either text, "new in the call" was judged against less than for other calls.
+    if not reading.had_release:
+        raise Unmeasurable("no earnings release to compare with")
+    if not reading.had_previous_call:
+        raise Unmeasurable("no previous call to compare with")
+    return reading
 
 
 def _secondary_return(
@@ -274,9 +325,8 @@ def _not_over(horizon: int) -> str:
     return f"{horizon} days not over yet"
 
 
-def matching_eps(results: list[EpsResult], announced_on: date) -> tuple[Decimal, Decimal] | None:
-    """The reported and the estimated EPS of the result reported nearest the announcement, or
-    None when none is near enough or either number is missing."""
+def matching_result(results: list[EpsResult], announced_on: date) -> EpsResult | None:
+    """The EPS result reported nearest the announcement, or None when none is near enough."""
 
     def distance(result: EpsResult) -> timedelta:
         return abs(result.reported_on - announced_on)
@@ -284,9 +334,14 @@ def matching_eps(results: list[EpsResult], announced_on: date) -> tuple[Decimal,
     nearest = min(results, key=distance, default=None)
     if nearest is None or distance(nearest) > timedelta(days=EPS_MATCH_DAYS):
         return None
-    if nearest.reported_eps is None or nearest.estimated_eps is None:
+    return nearest
+
+
+def eps_numbers(result: EpsResult) -> tuple[Decimal, Decimal] | None:
+    """The reported and the estimated EPS, or None when either is missing."""
+    if result.reported_eps is None or result.estimated_eps is None:
         return None
-    return nearest.reported_eps, nearest.estimated_eps
+    return result.reported_eps, result.estimated_eps
 
 
 def baseline_avoids(
@@ -323,15 +378,10 @@ def build_report(
         models=sorted({call.model for call in calls}),
         results=[
             _rule_result(calls, rule, weeks, horizon)
-            for horizon in (MAIN_HORIZON, SECONDARY_HORIZON)
-            for weeks in Weeks
+            for horizon, weeks in REPORTED
             for rule in Rule
         ],
-        improvements=[
-            _improvement(calls, weeks, horizon)
-            for horizon in (MAIN_HORIZON, SECONDARY_HORIZON)
-            for weeks in Weeks
-        ],
+        improvements=[_improvement(calls, weeks, horizon) for horizon, weeks in REPORTED],
         notes=_notes(calls),
     )
 
@@ -348,11 +398,8 @@ def _outcomes(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int)
 def _improvement(calls: list[MeasuredCall], weeks: Weeks, horizon: int) -> Improvement:
     baseline = _outcomes(calls, Rule.BASELINE, weeks, horizon)
     combined = _outcomes(calls, Rule.BASELINE_PLUS_SIGNALS, weeks, horizon)
-    newly_avoided = sum(
-        after.avoided and not before.avoided
-        for before, after in zip(baseline, combined, strict=True)
-    )
-    if newly_avoided:
+    new = newly_avoided(baseline, combined)
+    if new:
         change = spread_change(baseline, combined)
         low, high = spread_change_interval(baseline, combined) or (None, None)
     else:
@@ -365,7 +412,7 @@ def _improvement(calls: list[MeasuredCall], weeks: Weeks, horizon: int) -> Impro
         spread_change=change,
         low=low,
         high=high,
-        newly_avoided=newly_avoided,
+        newly_avoided=len(new),
     )
 
 
@@ -402,8 +449,11 @@ NOT_CORRECTED_FOR = [
     "Not corrected for: calls announced in neighbouring weeks share Trading Days, most of all at "
     f"{SECONDARY_HORIZON} days. Only calls of the same week are treated as related, so the "
     "intervals may be too narrow.",
-    "Not corrected for: many intervals are shown, and by chance alone about one in twenty would "
-    "leave out zero.",
+    "Not corrected for: with this few calls an interval leaves out zero by chance more often "
+    "than the 5 times in 100 that 95% promises: 8 to 15 times in 100 in our simulations of "
+    "signals without any effect. Several intervals are shown, which adds to that.",
+    "Not corrected for: the call's own time is unknown. Entry is at the close of the day after "
+    "the announcement, so a call held later than that would let later information in.",
     "Not corrected for: Peers are weighted equally, whatever their size or how strongly they move "
     "with the market.",
     "Not corrected for: the Companies were chosen in December 2026, after these calls, so ones "
@@ -422,6 +472,9 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"{sum(call.eps_missing for call in calls)} of {len(calls)}.",
         f"With a Peer announcing between the announcement and the {MAIN_HORIZON}-day exit: "
         f"{sum(call.peer_announced for call in calls)} of {len(calls)}.",
+        f"Published before the open but accepted by the SEC later, so the reaction starts from "
+        f"the previous Trading Day's close: {sum(call.pre_market_start for call in calls)} of "
+        f"{len(calls)}.",
         *NOT_CORRECTED_FOR,
     ]
 
@@ -490,6 +543,13 @@ TOO_SMALL = (
 )
 
 
+TOO_FEW_NEW = (
+    "The sample is too small to tell: an interval for the change needs at least "
+    f"{MIN_NEWLY_AVOIDED} calls avoided by the signals alone, in at least "
+    f"{MIN_NEWLY_AVOIDED_WEEKS} weeks, and an interval for both rules."
+)
+
+
 def _improvement_in_words(improvement: Improvement) -> str:
     if improvement.spread_change is None:
         return TOO_SMALL
@@ -499,7 +559,7 @@ def _improvement_in_words(improvement: Improvement) -> str:
             "not already avoided."
         )
     if improvement.low is None or improvement.high is None:
-        return TOO_SMALL
+        return TOO_FEW_NEW
     if improvement.low <= 0 <= improvement.high:
         return "The interval includes zero, so the change may be chance: no improvement is shown."
     if improvement.low > 0:

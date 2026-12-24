@@ -24,9 +24,9 @@ FOMC_DECISIONS = (
     date(2027, 11, 17),
 )
 
-# Checked on 2026-12-24 against https://www.bls.gov/schedule/2026/home.htm (2026, after the
-# shutdown moved February's release from the 11th to the 13th) and
-# https://www.bls.gov/schedule/news_release/cpi.htm (2027).
+# Checked on 2026-12-24 against https://www.bls.gov/schedule/2026/home.htm (2026) and
+# https://www.bls.gov/schedule/news_release/cpi.htm (2027). The shutdown moved February 2026's
+# release from the 11th to the 13th: https://www.bls.gov/bls/2025-lapse-revised-release-dates.htm
 CPI_RELEASES = (
     date(2026, 1, 13),
     date(2026, 2, 13),

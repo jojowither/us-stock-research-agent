@@ -2,7 +2,7 @@
 apart the avoided and the kept calls are. Nothing here reads the store."""
 
 import random
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -23,6 +23,10 @@ MIN_PEERS = 5
 # more certain than the calls behind it.
 MIN_CALLS_PER_SIDE = 5
 MIN_WEEKS = 4
+# The change rests on the newly avoided calls alone. With fewer, pure noise gave an interval
+# that left out zero in 8 to 15 of 100 simulations instead of 5.
+MIN_NEWLY_AVOIDED = 10
+MIN_NEWLY_AVOIDED_WEEKS = 4
 BOOTSTRAP_DRAWS = 2_000
 # Any fixed number: the same calls must give the same interval every time.
 BOOTSTRAP_SEED = 20261224
@@ -48,6 +52,12 @@ def close_before(trading_days: Sequence[date], announced_at: datetime) -> date |
     moment = announced_at.astimezone(NEW_YORK)
     before = [day for day in trading_days if datetime.combine(day, MARKET_CLOSE, NEW_YORK) < moment]
     return before[-1] if before else None
+
+
+def day_before_announcement(trading_days: Sequence[date], announced_at: datetime) -> date | None:
+    """The last Trading Day before the announcement's date."""
+    index = bisect_left(trading_days, announcement_date(announced_at))
+    return trading_days[index - 1] if index else None
 
 
 def day_after_announcement(
@@ -109,6 +119,14 @@ def spread_change(baseline: Sequence[Outcome], combined: Sequence[Outcome]) -> f
     return None if before is None or after is None else after - before
 
 
+def newly_avoided(
+    baseline: Sequence[Outcome], combined: Sequence[Outcome]
+) -> list[tuple[Outcome, Outcome]]:
+    """The calls that only the combined rule avoids, as both rules' outcomes."""
+    pairs = zip(baseline, combined, strict=True)
+    return [(before, after) for before, after in pairs if after.avoided and not before.avoided]
+
+
 def spread_interval(outcomes: Collection[Outcome]) -> tuple[float, float] | None:
     """The spread's 95% percentile interval, or None when there are too few calls or weeks.
 
@@ -131,6 +149,10 @@ def spread_change_interval(
     pairs = list(zip(baseline, combined, strict=True))
     weeks = _by_week(pairs, lambda pair: pair[0].announced_on)
     if not (_enough_calls(baseline) and _enough_calls(combined)) or len(weeks) < MIN_WEEKS:
+        return None
+    new = newly_avoided(baseline, combined)
+    new_weeks = _by_week(new, lambda pair: pair[0].announced_on)
+    if len(new) < MIN_NEWLY_AVOIDED or len(new_weeks) < MIN_NEWLY_AVOIDED_WEEKS:
         return None
 
     def change(drawn: Sequence[tuple[Outcome, Outcome]]) -> float | None:

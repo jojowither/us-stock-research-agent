@@ -18,7 +18,12 @@ from earnings_signals.signals import (
     Source,
 )
 from earnings_signals.universe import VALIDATION_GROUP
-from earnings_signals.validation import baseline_avoids, matching_eps, rules_avoiding
+from earnings_signals.validation import (
+    baseline_avoids,
+    eps_numbers,
+    matching_result,
+    rules_avoiding,
+)
 from earnings_signals.validation_report import (
     Improvement,
     Rule,
@@ -65,7 +70,8 @@ class Market:
         eps: str | None = "1.10",
         guidance: Guidance | None = Guidance.MAINTAINED,
         flagged: bool = False,
-        model: str = VALIDATED_MODEL,
+        pre_market: bool = False,
+        **reading_fields: object,
     ) -> None:
         """An announcement at 16:30 in New York with its EPS (against 1.00) and reading."""
         cik, quarter = CIKS[ticker], f"2026Q{(day.month + 2) // 3}"
@@ -86,7 +92,7 @@ class Market:
                 ticker=ticker,
                 period_end=date(2026, 3, 31),
                 reported_on=day,
-                report_time="post-market",
+                report_time="pre-market" if pre_market else "post-market",
                 reported_eps=Decimal(eps),
                 estimated_eps=Decimal("1.00"),
             )
@@ -103,11 +109,11 @@ class Market:
                 fiscal_quarter=quarter,
                 release_guidance=guidance,
                 signals=[delay] if flagged else [],
-                model=model,
+                model=VALIDATED_MODEL,
                 instructions_hash="test",
                 had_previous_call=True,
                 had_release=True,
-            )
+            ).model_copy(update=reading_fields)
             store.save_reading(self.conn, cik, reading, datetime.now(UTC))
 
     def save_prices(self) -> None:
@@ -173,7 +179,7 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
     report = latest_report(conn)
     assert (report.calls, report.excluded, report.models) == (10, {}, [VALIDATED_MODEL])
     assert (report.announced_from, report.announced_to) == (date(2026, 4, 1), MONDAYS[-1])
-    assert len(report.results) == 18
+    assert len(report.results) == 12
 
     baseline = result(report, Rule.BASELINE)
     assert (baseline.avoided, baseline.kept) == (5, 5)
@@ -198,7 +204,7 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
 
     # CPI on 04-10 and 05-12 (the last exit day) and FOMC on 04-29 fall in weeks 1, 5 and 4.
     # The one newly avoided call was announced in week 1.
-    assert len(report.improvements) == 6
+    assert len(report.improvements) == 4
     assert improvement(report).spread_change == pytest.approx(-1)
     assert improvement(report).newly_avoided == 1
     assert improvement(report, Weeks.MACRO).newly_avoided == 1
@@ -208,6 +214,9 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
     macro, quiet = (result(report, Rule.BASELINE, w) for w in (Weeks.MACRO, Weeks.QUIET))
     assert (macro.avoided, macro.kept, quiet.avoided, quiet.kept) == (3, 3, 2, 2)
 
+    # The macro label comes from the 5-day window, so 20 days are reported for all weeks only.
+    twenty = [r.weeks for r in (*report.results, *report.improvements) if r.trading_days == 20]
+    assert set(twenty) == {Weeks.ALL}
     secondary = result(report, Rule.BASELINE, days=20)
     assert (secondary.avoided, secondary.kept) == (2, 2)
 
@@ -216,14 +225,14 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
     assert lines[2:8] == [
         "- Adding the signals changes the spread by -1.00, 95% interval none (avoided by the "
         "signals alone: 1)",
-        f"  {validation.TOO_SMALL}",
+        f"  {validation.TOO_FEW_NEW}",
         "- published numbers: spread +6.00, 95% interval +6.00 to +6.00 (5 avoided, 5 kept)",
         "  In this sample the avoided calls lagged the kept ones; an early indication only.",
         "- numbers + signals: spread +5.00, 95% interval none (6 avoided, 4 kept)",
         f"  {validation.TOO_SMALL}",
     ]
     assert report.notes[0] == "Measured at 5 days but not at 20: 20 days not over yet (6)."
-    assert sum(note.startswith("Not corrected for: ") for note in report.notes) == 5
+    assert sum(note.startswith("Not corrected for: ") for note in report.notes) == 6
 
 
 def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
@@ -238,6 +247,10 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
     market.announce("INTC", MONDAYS[0])
     market.missing.add(("INTC", date(2026, 4, 6)))  # the close its reaction starts from
     market.announce("ADI", MONDAYS[0], model="another-model")
+    market.announce("MRVL", MONDAYS[0], had_release=False)
+    market.announce("NXPI", MONDAYS[0], had_previous_call=False)
+    market.announce("MCHP", MONDAYS[0])
+    conn.execute("DELETE FROM earnings.announcements WHERE cik = %s", (CIKS["MCHP"],))
     market.announce("MU", date(2026, 5, 4), eps=None)
     market.save_prices()
 
@@ -248,6 +261,9 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
     assert report.excluded == {
         "no reading": 3,
         "read by another model": 1,
+        "no earnings release to compare with": 1,
+        "no previous call to compare with": 1,
+        "no announcement for the reading": 1,
         "5 days not over yet": 1,
         "no price on a needed Trading Day": 2,
     }
@@ -261,6 +277,51 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
     assert [line for line in printed if line in {f"- {note}" for note in report.notes}] == [
         f"- {note}" for note in report.notes
     ]
+
+
+def test_only_readings_under_the_given_instructions_are_pooled(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    market.announce("AMD", MONDAYS[0], instructions_hash="older")
+    market.save_prices()
+
+    assert validation.main([], instructions_hash="test") == 0
+    report = latest_report(conn)
+    assert (report.calls, report.excluded) == (1, {"read under other instructions": 1})
+
+    assert validation.main([]) == 0
+    assert latest_report(conn).calls == 2
+
+
+@pytest.mark.parametrize(("pre_market", "avoided"), [(True, 1), (False, 0)])
+def test_a_pre_market_release_reacts_from_the_previous_close(conn, pre_market, avoided):
+    """The SEC accepted it at 16:30, after a day on which the share fell 20%. That fall is the
+    reaction only when the EPS result says the release came before the open."""
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0], eps="0.90", pre_market=pre_market)
+    market.step("NVDA", MONDAYS[0], "0.80")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert result(report, Rule.BASELINE).avoided == avoided
+    assert (
+        "Published before the open but accepted by the SEC later, so the reaction starts from the "
+        f"previous Trading Day's close: {avoided} of 1."
+    ) in report.notes
+
+
+def test_a_pre_market_result_of_another_day_does_not_move_the_reaction(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0], eps="0.90", pre_market=True)
+    conn.execute("UPDATE earnings.eps_results SET reported_on = reported_on + 1")
+    market.step("NVDA", MONDAYS[0], "0.80")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert result(latest_report(conn), Rule.BASELINE).avoided == 0
 
 
 def test_two_calls_in_the_same_days_are_in_each_others_peer_mean(conn):
@@ -330,15 +391,16 @@ def test_an_interval_that_includes_zero_is_said_in_plain_words(conn, capsys):
 
 
 def newly_avoided_weeks(market: Market, factors: list[str]) -> None:
-    """In each week the baseline avoids a chip maker that falls 4% and keeps two software
-    Companies: one rises 2%, the other is flagged and moves by the week's factor."""
+    """In each week the baseline avoids a chip maker that falls 4% and keeps three software
+    Companies: one rises 2%, the other two are flagged and move by the week's factor."""
     for week, (monday, factor) in enumerate(zip(MONDAYS, factors, strict=True)):
         market.announce(CHIPS[week], monday, eps="0.90", guidance=Guidance.LOWERED)
         market.step(CHIPS[week], monday + timedelta(days=2), "0.96")
         market.announce(SOFTWARE[week], monday)
         market.step(SOFTWARE[week], monday + timedelta(days=2), "1.02")
-        market.announce(SOFTWARE[week + 5], monday, flagged=True)
-        market.step(SOFTWARE[week + 5], monday + timedelta(days=2), factor)
+        for ticker in (SOFTWARE[week + 5], SOFTWARE[week + 10]):
+            market.announce(ticker, monday, flagged=True)
+            market.step(ticker, monday + timedelta(days=2), factor)
 
 
 def test_signals_that_avoid_weaker_shares_improve_the_spread(conn, capsys):
@@ -348,15 +410,17 @@ def test_signals_that_avoid_weaker_shares_improve_the_spread(conn, capsys):
 
     assert validation.main([]) == 0
 
-    # Each software Company is among the other's 24 peers: +2 + 2/24 and -2 - 2/24. Baseline:
-    # 0 - -4 = 4. Combined: 2.0833 - (-4 - 2.0833) / 2 = 5.125. The same in every week.
+    # Each software Company is among the others' 24 peers: 2 + 4/24 = 2.1667 for the kept one
+    # and -2 - (2 - 2)/24 = -2 for the flagged two. Baseline: kept (2.1667 - 4) / 3 = -0.6111
+    # against -4, spread 3.3889. Combined: 2.1667 - (-4 - 4) / 3 = 4.8333. The change is 1.4444
+    # in every week.
     found = improvement(latest_report(conn))
-    assert found.newly_avoided == 5
-    assert (found.spread_change, found.low, found.high) == pytest.approx((1.125,) * 3)
+    assert found.newly_avoided == 10
+    assert (found.spread_change, found.low, found.high) == pytest.approx((13 / 9,) * 3)
     lines = capsys.readouterr().out.splitlines()
     assert lines[2] == (
-        "- Adding the signals changes the spread by +1.12, 95% interval +1.12 to +1.12 "
-        "(avoided by the signals alone: 5)"
+        "- Adding the signals changes the spread by +1.44, 95% interval +1.44 to +1.44 "
+        "(avoided by the signals alone: 10)"
     )
     assert lines[3] == (
         "  In this sample the signals improved on the numbers; an early indication only."
@@ -425,18 +489,20 @@ def test_the_combined_rule_avoids_when_either_does():
 
 
 def test_an_eps_result_matches_within_three_days_of_the_announcement(eps_result):
-    numbers = (Decimal("1.10"), Decimal("1.00"))
     reported = eps_result.reported_on
-    other = eps_result.model_copy(
-        update={"reported_on": reported + timedelta(days=2), "reported_eps": Decimal(9)}
-    )
+    other = eps_result.model_copy(update={"reported_on": reported + timedelta(days=2)})
 
-    assert matching_eps([other, eps_result], reported) == numbers
-    assert matching_eps([eps_result], reported + timedelta(days=3)) == numbers
-    assert matching_eps([eps_result], reported - timedelta(days=3)) == numbers
-    assert matching_eps([eps_result], reported + timedelta(days=4)) is None
-    assert matching_eps([eps_result.model_copy(update={"estimated_eps": None})], reported) is None
-    assert matching_eps([], reported) is None
+    assert matching_result([other, eps_result], reported) == eps_result
+    assert matching_result([eps_result], reported + timedelta(days=3)) == eps_result
+    assert matching_result([eps_result], reported - timedelta(days=3)) == eps_result
+    assert matching_result([eps_result], reported + timedelta(days=4)) is None
+    assert matching_result([], reported) is None
+
+
+def test_eps_numbers_need_both_the_report_and_the_estimate(eps_result):
+    assert eps_numbers(eps_result) == (Decimal("1.10"), Decimal("1.00"))
+    assert eps_numbers(eps_result.model_copy(update={"estimated_eps": None})) is None
+    assert eps_numbers(eps_result.model_copy(update={"reported_eps": None})) is None
 
 
 def error_line(capsys) -> str:

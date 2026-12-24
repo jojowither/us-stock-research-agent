@@ -14,6 +14,7 @@ from earnings_signals.returns import (
     announcement_date,
     close_before,
     day_after_announcement,
+    day_before_announcement,
     peer_relative_return,
     price_change,
     spread,
@@ -66,6 +67,13 @@ def test_the_exit_counts_trading_days_and_is_unknown_past_the_stored_ones():
     assert day_after_announcement(DAYS, april(2, 20, 5), later=5) == date(2026, 4, 13)
     assert day_after_announcement(DAYS, april(2, 20, 5), later=6) is None
     assert day_after_announcement(DAYS, april(13, 20, 5)) is None
+
+
+def test_the_day_before_the_announcement_ignores_its_time():
+    # Accepted after the close on the 8th, and on the Monday after Good Friday.
+    assert day_before_announcement(DAYS, april(8, 20, 5)) == date(2026, 4, 7)
+    assert day_before_announcement(DAYS, april(6, 20, 5)) == date(2026, 4, 2)
+    assert day_before_announcement(DAYS, april(1, 20, 5)) is None
 
 
 def test_no_close_is_stored_before_an_early_announcement():
@@ -207,15 +215,16 @@ def test_the_spread_change_is_the_combined_spread_minus_the_baselines():
 def test_the_change_is_resampled_with_both_rules_on_the_same_weeks():
     """With one call avoided by both, one by the signals only and one kept, a week's change is
     (avoided + kept) / 2 - newly avoided. It is 1 in every week here, while the spreads differ
-    from week to week: rules resampled apart would give a wide interval."""
+    from week to week: rules resampled apart would give a wide interval. Every call is there
+    twice, to have ten newly avoided ones."""
     pairs = [
         pair
         for week, (avoided, kept) in enumerate([(-10, 0), (0, 2), (-3, 9), (4, -4), (-20, 30)])
         for pair in paired(
             week,
-            (avoided, True, True),
-            ((avoided + kept) / 2 - 1, False, True),
-            (kept, False, False),
+            *[(avoided, True, True)] * 2,
+            *[((avoided + kept) / 2 - 1, False, True)] * 2,
+            *[(kept, False, False)] * 2,
         )
     ]
     baseline, combined = rules(pairs)
@@ -232,10 +241,24 @@ def test_no_change_interval_when_either_rule_has_too_few_calls_or_weeks():
         pairs = [pair for i, kind in enumerate(kinds) for pair in paired(i % weeks, kind)]
         return spread_change_interval(*rules(pairs))
 
-    assert interval(4, 8, 4, 8) is not None
-    assert interval(4, 4, 8, 8) is None  # the baseline avoids too few
-    assert interval(4, 8, 8, 4) is None  # the combined rule keeps too few
-    assert interval(3, 9, 9, 9) is None
+    assert interval(4, 8, 12, 8) is not None
+    assert interval(4, 4, 12, 8) is None  # the baseline avoids too few
+    assert interval(4, 8, 12, 4) is None  # the combined rule keeps too few
+    assert interval(3, 12, 12, 12) is None
+
+
+@pytest.mark.parametrize(
+    ("newly", "weeks", "known"), [(10, 4, True), (9, 4, False), (12, 3, False)]
+)
+def test_a_change_interval_needs_ten_newly_avoided_calls_in_four_weeks(newly, weeks, known):
+    pairs = [
+        pair
+        for week in range(6)
+        for pair in paired(week, *[(-2, True, True)] * 2, *[(1, False, False)] * 2)
+    ]
+    pairs += [pair for i in range(newly) for pair in paired(i % weeks, (-1, False, True))]
+
+    assert (spread_change_interval(*rules(pairs)) is not None) is known
 
 
 @pytest.mark.parametrize(("weeks_with_avoided", "known"), [(3, True), (2, False)])
@@ -245,7 +268,7 @@ def test_no_change_interval_when_many_draws_miss_one_side(weeks_with_avoided, kn
     pairs = [
         pair
         for week in range(5)
-        for pair in paired(week, (1, False, False), (-1, False, True))
+        for pair in paired(week, (1, False, False), *[(-1, False, True)] * 2)
         + (paired(week, *[(-2, True, True)] * 3) if week < weeks_with_avoided else [])
     ]
 
