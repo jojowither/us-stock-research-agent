@@ -233,7 +233,7 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
         f"  {validation.TOO_SMALL}",
     ]
     assert report.notes[0] == "Measured at 5 days but not at 20: 20 days not over yet (6)."
-    assert sum(note.startswith("Not corrected for: ") for note in report.notes) == 6
+    assert sum(note.startswith("Not corrected for: ") for note in report.notes) == 7
 
 
 def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
