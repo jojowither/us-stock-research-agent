@@ -1,0 +1,254 @@
+"""Reading and writing the earnings tables. Every write runs in a transaction of its own (a
+savepoint inside an open one), so one Company's failure leaves the others' work in place."""
+
+from datetime import date, datetime
+from importlib.resources import files
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from earnings_signals.calls import (
+    Announcement,
+    EpsResult,
+    FiscalQuarter,
+    StoredCall,
+    Transcript,
+    Turn,
+)
+from earnings_signals.signals import CallReading
+from earnings_signals.validation_report import ValidationReport
+from stock_agent import db
+from stock_agent.db import Company, DailyPrice
+
+
+def apply_schema(conn: psycopg.Connection) -> None:
+    db.apply_schema(conn)
+    conn.execute(files("earnings_signals").joinpath("schema.sql").read_bytes())
+    conn.commit()
+
+
+def is_ready(conn: psycopg.Connection) -> bool:
+    """Whether the earnings tables exist; False before the first earnings Ingestion."""
+    row = conn.execute("SELECT to_regclass('earnings.validation_reports')").fetchone()
+    return row != (None,)
+
+
+def add_company(conn: psycopg.Connection, company: Company) -> None:
+    """Store the Company, leaving any Financial Facts it already has in place."""
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO companies (cik, ticker, name) VALUES (%s, %s, %s)
+            ON CONFLICT (cik) DO UPDATE SET ticker = EXCLUDED.ticker, name = EXCLUDED.name
+            """,
+            (company.cik, company.ticker, company.name),
+        )
+
+
+def save_transcript(
+    conn: psycopg.Connection, cik: int, transcript: Transcript, fetched_at: datetime
+) -> None:
+    """Store the transcript; one without turns records that the source had none."""
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.transcripts (cik, fiscal_quarter, turns, fetched_at)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (cik, fiscal_quarter) DO UPDATE
+            SET turns = EXCLUDED.turns, fetched_at = EXCLUDED.fetched_at
+            """,
+            (
+                cik,
+                transcript.fiscal_quarter,
+                Jsonb([turn.model_dump() for turn in transcript.turns]),
+                fetched_at,
+            ),
+        )
+
+
+def find_transcript(
+    conn: psycopg.Connection, ticker: str, quarter: FiscalQuarter
+) -> Transcript | None:
+    """The stored transcript, or None when there is none or the source had none."""
+    row = conn.execute(
+        """
+        SELECT t.turns FROM earnings.transcripts t JOIN companies c USING (cik)
+        WHERE c.ticker = %s AND t.fiscal_quarter = %s AND t.turns <> '[]'::jsonb
+        """,
+        (ticker, quarter),
+    ).fetchone()
+    if row is None:
+        return None
+    turns = [Turn.model_validate(turn) for turn in row[0]]
+    return Transcript(ticker=ticker, fiscal_quarter=quarter, turns=turns)
+
+
+def transcript_checks(
+    conn: psycopg.Connection, ticker: str
+) -> dict[FiscalQuarter, tuple[bool, datetime]]:
+    """For each quarter asked for: whether the source had a transcript, and when it was asked."""
+    rows = conn.execute(
+        """
+        SELECT t.fiscal_quarter, t.turns <> '[]'::jsonb, t.fetched_at
+        FROM earnings.transcripts t JOIN companies c USING (cik)
+        WHERE c.ticker = %s
+        """,
+        (ticker,),
+    ).fetchall()
+    return {quarter: (found, fetched_at) for quarter, found, fetched_at in rows}
+
+
+def save_announcement(conn: psycopg.Connection, cik: int, announcement: Announcement) -> None:
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.announcements (
+                cik, fiscal_quarter, period_end, announced_at, accession_number, release_text
+            ) VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (cik, fiscal_quarter) DO UPDATE
+            SET period_end = EXCLUDED.period_end, announced_at = EXCLUDED.announced_at,
+                accession_number = EXCLUDED.accession_number,
+                release_text = EXCLUDED.release_text
+            """,
+            (
+                cik,
+                announcement.fiscal_quarter,
+                announcement.period_end,
+                announcement.announced_at,
+                announcement.accession_number,
+                announcement.release_text,
+            ),
+        )
+
+
+def find_announcements(conn: psycopg.Connection, ticker: str) -> list[Announcement]:
+    """The Company's stored announcements, oldest first."""
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT c.ticker, a.fiscal_quarter, a.period_end, a.announced_at,
+                   a.accession_number, a.release_text
+            FROM earnings.announcements a JOIN companies c USING (cik)
+            WHERE c.ticker = %s
+            ORDER BY a.announced_at
+            """,
+            (ticker,),
+        ).fetchall()
+    return [Announcement.model_validate(row) for row in rows]
+
+
+def save_eps_results(conn: psycopg.Connection, cik: int, results: list[EpsResult]) -> None:
+    """Replace the Company's EPS results."""
+    with conn.transaction():
+        conn.execute("DELETE FROM earnings.eps_results WHERE cik = %s", (cik,))
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                """
+                INSERT INTO earnings.eps_results (
+                    cik, period_end, reported_on, report_time, reported_eps, estimated_eps
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                [
+                    (
+                        cik,
+                        r.period_end,
+                        r.reported_on,
+                        r.report_time,
+                        r.reported_eps,
+                        r.estimated_eps,
+                    )
+                    for r in results
+                ],
+            )
+
+
+def find_eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
+    """The Company's stored EPS results, oldest first."""
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT c.ticker, e.period_end, e.reported_on, e.report_time, e.reported_eps,
+                   e.estimated_eps
+            FROM earnings.eps_results e JOIN companies c USING (cik)
+            WHERE c.ticker = %s
+            ORDER BY e.period_end
+            """,
+            (ticker,),
+        ).fetchall()
+    return [EpsResult.model_validate(row) for row in rows]
+
+
+def save_reading(
+    conn: psycopg.Connection, cik: int, reading: CallReading, read_at: datetime
+) -> None:
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.readings (cik, fiscal_quarter, reading, read_at)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (cik, fiscal_quarter) DO UPDATE
+            SET reading = EXCLUDED.reading, read_at = EXCLUDED.read_at
+            """,
+            (cik, reading.fiscal_quarter, Jsonb(reading.model_dump(mode="json")), read_at),
+        )
+
+
+def find_readings(conn: psycopg.Connection, ticker: str) -> list[CallReading]:
+    """The Company's stored Call Readings, oldest quarter first."""
+    rows = conn.execute(
+        """
+        SELECT r.reading FROM earnings.readings r JOIN companies c USING (cik)
+        WHERE c.ticker = %s
+        ORDER BY r.fiscal_quarter
+        """,
+        (ticker,),
+    ).fetchall()
+    return [CallReading.model_validate(reading) for (reading,) in rows]
+
+
+def stored_calls(conn: psycopg.Connection) -> list[StoredCall]:
+    """Every quarter with an announcement or a transcript, by ticker, newest quarter first."""
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT c.ticker, fiscal_quarter, a.announced_at,
+                   coalesce(t.turns <> '[]'::jsonb, false) AS has_transcript,
+                   r.cik IS NOT NULL AS has_reading
+            FROM earnings.announcements a
+            FULL JOIN earnings.transcripts t USING (cik, fiscal_quarter)
+            LEFT JOIN earnings.readings r USING (cik, fiscal_quarter)
+            JOIN companies c USING (cik)
+            ORDER BY c.ticker, fiscal_quarter DESC
+            """
+        ).fetchall()
+    return [StoredCall.model_validate(row) for row in rows]
+
+
+def daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[DailyPrice]:
+    """The Company's stored prices from `start` on, oldest first."""
+    rows = conn.execute(
+        """
+        SELECT s.trading_day, s.share_price, s.adjusted_close
+        FROM share_prices s JOIN companies c USING (cik)
+        WHERE c.ticker = %s AND s.trading_day >= %s
+        ORDER BY s.trading_day
+        """,
+        (ticker, start),
+    ).fetchall()
+    return [DailyPrice(*row) for row in rows]
+
+
+def save_report(conn: psycopg.Connection, report: ValidationReport) -> None:
+    with conn.transaction():
+        conn.execute(
+            "INSERT INTO earnings.validation_reports (created_at, report) VALUES (%s, %s)",
+            (report.created_at, Jsonb(report.model_dump(mode="json"))),
+        )
+
+
+def latest_report(conn: psycopg.Connection) -> ValidationReport | None:
+    row = conn.execute(
+        "SELECT report FROM earnings.validation_reports ORDER BY created_at DESC LIMIT 1"
+    ).fetchone()
+    return None if row is None else ValidationReport.model_validate(row[0])

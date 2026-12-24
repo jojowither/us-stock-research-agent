@@ -25,10 +25,18 @@ stock-ingest-task = "stock_agent.ingest_task:main"
 stock-prompt = "stock_agent.prompt_push:main"
 stock-eval = "stock_agent.evaluation:main"
 stock-judge-calibrate = "stock_agent.calibration:main"
+signals-ingest-calls = "earnings_signals.call_ingestion:main"
+signals-ingest-announcements = "earnings_signals.announcement_ingestion:main"
+signals-read = "earnings_signals.reading:main"
+signals-label = "earnings_signals.labelling:main"
+signals-validate = "earnings_signals.validation:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = ["stock_agent", "earnings_signals"]
 
 [dependency-groups]
 dev = [

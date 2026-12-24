@@ -19,3 +19,6 @@ chatbot-*.json
 
 # Airflow (ADR 0007): task logs may hold real Share Prices (ADR 0006)
 airflow/logs/
+
+# Labelling sheets quote transcripts, which never enter git (ADR 0008)
+/local/
