@@ -1,12 +1,17 @@
 """Seam: stock-ingest-prices against a fake Tiingo, in every case a scheduled run meets."""
 
+from datetime import date
+from decimal import Decimal
+
 import httpx
 import pytest
 from conftest import AAPL_PRICES, TEST_TIINGO_TOKEN, tiingo_day
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
+from earnings_signals import store
 from stock_agent import db, price_ingestion
+from stock_agent.db import DailyPrice
 from stock_agent.mcp_server import mcp
 from stock_agent.prices import GET_SHARE_PRICE_TOOL
 
@@ -171,6 +176,171 @@ async def test_a_company_that_stopped_trading_does_not_keep_the_others_from_new_
         four_companies(day, *others)
         assert ingest_prices() == 0
         assert sorted(_fetched(tiingo)) == ["AAPL", "BRK-B", "JPM", "WMT"]
+
+
+def _prices(database: str, ticker: str) -> list[DailyPrice]:
+    with db.connect(database) as conn:
+        return store.daily_prices(conn, ticker, date(1900, 1, 1))
+
+
+def test_the_adjusted_open_and_the_volume_as_traded_are_stored(
+    empty_database, ingest, ingest_prices, tiingo_prices
+):
+    assert ingest("AAPL") == 0
+    # After a later 2-for-1 split: the adjusted figures differ from those as traded.
+    day = tiingo_day("2026-06-30", 200.0, 100.0)
+    tiingo_prices["AAPL"] = [
+        day
+        | {"open": 198.0, "adjOpen": 99.01, "volume": 7_000_000_000, "adjVolume": 14_000_000_000}
+    ]
+
+    assert ingest_prices("AAPL") == 0
+
+    assert _prices(empty_database, "AAPL") == [
+        DailyPrice(
+            date(2026, 6, 30), Decimal("200.0"), Decimal("100.0"), Decimal("99.01"), 7_000_000_000
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("odd", "adjusted_open", "volume"),
+    [
+        ({"adjOpen": None, "volume": None}, None, None),
+        ({"adjOpen": "n/a", "volume": "n/a"}, None, None),
+        # No share opens at 0: the source has no open for that day.
+        ({"adjOpen": 0.0}, None, 1000),
+        # No share changed hands: a fact about the day, not a gap.
+        ({"volume": 0}, Decimal("10.0"), 0),
+        ({"volume": 1000.0}, Decimal("10.0"), 1000),
+        ({"volume": -1}, Decimal("10.0"), None),
+        # More than the column holds: Postgres would refuse the whole history.
+        ({"volume": 2**63}, Decimal("10.0"), None),
+    ],
+)
+def test_a_day_with_an_odd_open_or_volume_costs_only_that_figure(
+    empty_database, ingest, ingest_prices, tiingo_prices, odd, adjusted_open, volume
+):
+    assert ingest("AAPL") == 0
+    tiingo_prices["AAPL"] = [
+        tiingo_day("2026-06-29", 10.0, 10.0) | odd,
+        tiingo_day("2026-06-30", 11.0, 11.0),
+    ]
+
+    assert ingest_prices("AAPL") == 0
+
+    ten, eleven = Decimal("10.0"), Decimal("11.0")
+    assert _prices(empty_database, "AAPL") == [
+        DailyPrice(date(2026, 6, 29), ten, ten, adjusted_open, volume),
+        DailyPrice(date(2026, 6, 30), eleven, eleven, eleven, 1000),
+    ]
+
+
+def test_a_day_without_the_fields_keeps_its_close(
+    empty_database, ingest, ingest_prices, tiingo_prices
+):
+    assert ingest("AAPL") == 0
+    day = tiingo_day("2026-06-30", 10.0, 10.0)
+    del day["adjOpen"], day["volume"]
+    tiingo_prices["AAPL"] = [day]
+
+    assert ingest_prices("AAPL") == 0
+
+    assert _prices(empty_database, "AAPL") == [
+        DailyPrice(date(2026, 6, 30), Decimal("10.0"), Decimal("10.0"), None, None)
+    ]
+
+
+def _as_stored_before(database: str) -> None:
+    """Make every stored price one from before the open and volume were kept."""
+    with db.connect(database) as conn:
+        conn.execute("ALTER TABLE share_prices DROP COLUMN adjusted_open, DROP COLUMN volume")
+
+
+def test_98_companies_stored_before_get_open_and_volume_in_two_runs(
+    empty_database, tiingo, tiingo_prices, capsys
+):
+    tickers = [f"{first}{second}" for first in "ABCDEFGHIJ" for second in "ABCDEFGHIJ"][:98]
+    day = DailyPrice(date(2026, 7, 2), Decimal(10), Decimal(10))
+    with db.connect(empty_database) as conn:
+        db.apply_schema(conn)
+        for cik, ticker in enumerate(tickers, start=1):
+            db.add_company(conn, db.Company(cik, ticker, "Made up"))
+            db.save_share_prices(conn, cik, [day])
+            tiingo_prices[ticker] = [tiingo_day("2026-07-02", 10.0, 10.0)]
+    _as_stored_before(empty_database)
+
+    # No newer Trading Day exists; the same command adds the columns.
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 50)) == 1
+    assert _fetched(tiingo) == tickers[:50]
+    capsys.readouterr()
+
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 50)) == 0
+    assert _fetched(tiingo) == tickers[50:]
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "50 Companies already had the prices up to 2026-07-02"
+    )
+    assert all(
+        price.volume == 1000 and price.adjusted_open == 10
+        for ticker in tickers
+        for price in _prices(empty_database, ticker)
+    )
+
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 50)) == 0
+    assert _fetched(tiingo) == tickers[:3]
+
+
+def test_delisted_companies_do_not_keep_the_others_from_their_open_and_volume(
+    four_companies, empty_database, tiingo
+):
+    # Three delisted Companies have the oldest prices, and nothing newer will ever come.
+    four_companies("2026-07-01")
+    four_companies("2026-07-02", "WMT")
+    assert price_ingestion.main([], transport=tiingo) == 0
+    _as_stored_before(empty_database)
+    _fetched(tiingo)
+
+    asked = []
+    for _ in range(2):
+        price_ingestion.main([], transport=_limited_to(tiingo, 3))
+        asked.append(_fetched(tiingo))
+
+    assert asked == [["AAPL", "BRK-B", "JPM"], ["WMT", "AAPL", "BRK-B"]]
+
+
+@pytest.mark.parametrize("missing", ["adjOpen", "volume"])
+def test_a_company_whose_newest_day_lacks_a_figure_is_asked_for_after_the_others(
+    four_companies, ingest_prices, tiingo, tiingo_prices, missing
+):
+    four_companies("2026-07-01")
+    four_companies("2026-07-02")
+    tiingo_prices["AAPL"][-1][missing] = None
+    assert ingest_prices() == 0
+    _fetched(tiingo)
+
+    # By AAPL's turn the three others have shown that no newer day exists.
+    assert ingest_prices() == 0
+    assert _fetched(tiingo) == ["BRK-B", "JPM", "WMT", "AAPL"]
+
+
+@pytest.mark.parametrize("missing", ["adjOpen", "volume"])
+def test_a_company_tiingo_never_has_a_figure_for_leaves_the_others_their_turn(
+    four_companies, empty_database, tiingo, tiingo_prices, missing
+):
+    four_companies("2026-07-01")
+    four_companies("2026-07-02")
+    assert price_ingestion.main([], transport=tiingo) == 0
+    _as_stored_before(empty_database)
+    for day in tiingo_prices["AAPL"]:
+        day[missing] = None
+    _fetched(tiingo)
+
+    asked = []
+    for _ in range(4):
+        price_ingestion.main([], transport=_limited_to(tiingo, 1))
+        asked += _fetched(tiingo)
+
+    assert asked == ["AAPL", "BRK-B", "JPM", "WMT"]
 
 
 async def test_given_tickers_are_fetched_even_when_up_to_date(

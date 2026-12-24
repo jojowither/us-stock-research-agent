@@ -6,13 +6,21 @@ import sys
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Annotated, Any
 
 import httpx
 import psycopg
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 
 from stock_agent import db
-from stock_agent.db import Company, DailyPrice
+from stock_agent.db import Company, DailyPrice, StoredHistory
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
 from stock_agent.passing import Failure, database_passes, status_passes
@@ -27,12 +35,30 @@ HISTORY_START = "1900-01-01"
 NO_NEWER_DAY_SHOWN_BY = 3
 
 
+# The largest a Postgres bigint holds: one figure above it would cost the whole history.
+MOST_SHARES = 2**63 - 1
+
+
+def _none_if_odd(value: Any, validate: ValidatorFunctionWrapHandler) -> Any:
+    """None for a figure that cannot be right, so that it does not cost the day its close."""
+    try:
+        return validate(value)
+    except ValidationError:
+        return None
+
+
 class TiingoDay(BaseModel):
-    """One Trading Day of Tiingo's end-of-day prices, the fields Ingestion keeps."""
+    """One Trading Day of Tiingo's end-of-day prices, the fields Ingestion keeps
+    (https://www.tiingo.com/documentation/end-of-day)."""
 
     date: datetime
     close: Decimal
     adj_close: Decimal = Field(alias="adjClose")
+    # No share opens at 0, but on a day without trades its volume is 0.
+    adj_open: Annotated[Decimal | None, Field(gt=0), WrapValidator(_none_if_odd)] = Field(
+        default=None, alias="adjOpen"
+    )
+    volume: Annotated[int | None, Field(ge=0, le=MOST_SHARES), WrapValidator(_none_if_odd)] = None
 
 
 TIINGO_DAYS = TypeAdapter(list[TiingoDay])
@@ -72,9 +98,13 @@ class _LatestDay:
         elif newest == self.day:
             self.seen += 1
 
-    def is_reached_by(self, newest: date | None) -> bool:
-        """Whether a Company stored up to `newest` needs no request."""
-        return self.seen >= NO_NEWER_DAY_SHOWN_BY and newest is not None and newest == self.day
+    def is_reached_by(self, stored: StoredHistory) -> bool:
+        """Whether a Company with these stored prices needs no request."""
+        return (
+            self.seen >= NO_NEWER_DAY_SHOWN_BY
+            and stored.has_open_and_volume
+            and stored.newest == self.day
+        )
 
 
 def main(
@@ -121,7 +151,7 @@ def main(
             return 2
         try:
             # The oldest prices first: at the hourly limit, the next run starts with the rest.
-            stored = {} if args.tickers else dict(db.newest_trading_days(conn))
+            histories = [] if args.tickers else db.newest_trading_days(conn)
         except psycopg.Error as error:
             print(
                 "stock-ingest-prices: the database could not list the stored Companies "
@@ -129,6 +159,7 @@ def main(
                 file=sys.stderr,
             )
             return 2
+        stored = {history.ticker: history for history in histories}
         tickers = args.tickers or list(stored)
         if not tickers:
             print(
@@ -137,7 +168,9 @@ def main(
                 file=sys.stderr,
             )
             return 1
-        latest = _LatestDay(max((day for day in stored.values() if day), default=None))
+        latest = _LatestDay(
+            max((history.newest for history in histories if history.newest), default=None)
+        )
         failed = False
         up_to_date = 0
         for index, ticker in enumerate(tickers):
@@ -227,7 +260,10 @@ def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) ->
     days = _history(tiingo, company.ticker)
     if not days:
         raise PriceIngestionFailure("Tiingo has no prices for it")
-    prices = [DailyPrice(day.date.date(), day.close, day.adj_close) for day in days]
+    prices = [
+        DailyPrice(day.date.date(), day.close, day.adj_close, day.adj_open, day.volume)
+        for day in days
+    ]
     try:
         db.save_share_prices(conn, company.cik, prices)
     except psycopg.Error as error:

@@ -24,7 +24,15 @@ from earnings_signals.reading import (
     reading_instructions,
 )
 from earnings_signals.settings import ReadingSettings
-from earnings_signals.signals import CallReading, CallSignal, Guidance, SignalKind, Source
+from earnings_signals.signals import (
+    CallReading,
+    CallSignal,
+    Guidance,
+    OutlookItem,
+    SignalKind,
+    Source,
+    caution_score,
+)
 from stock_agent.db import Company
 
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
@@ -266,7 +274,136 @@ def test_a_call_whose_quotes_stay_wrong_is_not_stored_and_the_next_one_is_read(t
     assert "5 requests, " in captured.out
 
 
+# What was lowered, and the Earlier Outlook: for the reader only
+
+EARLIER = {"source": "release", "quote": OUTLOOK_QUOTE}
+
+
+def cut(**extra: object) -> dict:
+    """A guidance cut that is new in the call, with what the model says next to it."""
+    return signal(kind="guidance_cut") | extra
+
+
+def test_a_new_guidance_cut_keeps_what_was_lowered_and_the_earlier_outlook(stored_call):
+    marked = {"source": "release", "quote": f'"{OUTLOOK_QUOTE}"'}
+    gemini = FakeGemini(found(cut(lowered="revenue", earlier_outlook=marked)))
+
+    assert read(gemini) == 0
+
+    [stored] = readings(stored_call)["2027Q3"].signals
+    assert stored.lowered is OutlookItem.REVENUE
+    assert stored.earlier_outlook is not None
+    assert stored.earlier_outlook.model_dump(mode="json") == EARLIER
+
+
+@pytest.mark.parametrize(
+    ("extra", "dropped"),
+    [
+        ({}, 0),
+        ({"lowered": None, "earlier_outlook": None}, 0),
+        ({"lowered": "guidance", "earlier_outlook": "about 100 million dollars"}, 2),
+        ({"earlier_outlook": {"source": "last_year", "quote": OUTLOOK_QUOTE}}, 1),
+        ({"earlier_outlook": {"source": "release", "quote": ""}}, 1),
+        ({"earlier_outlook": {"source": "release", "quote": "We expect far more revenue."}}, 1),
+        ({"earlier_outlook": {"source": "release", "quote": "We continue to"}}, 1),
+        ({"earlier_outlook": {"source": "previous_call", "quote": OUTLOOK_QUOTE}}, 1),
+        ({"earlier_outlook": {"source": "call", "quote": DELAY_QUOTE}}, 1),
+        ({"lowered": "guidance", "earlier_outlook": {"source": "call", "quote": DELAY_QUOTE}}, 2),
+    ],
+    ids=[
+        "missing",
+        "null",
+        "wrong-shape",
+        "unknown-source",
+        "empty-quote",
+        "invented",
+        "too-short",
+        "other-source",
+        "from-the-call",
+        "one-of-each",
+    ],
+)
+def test_a_missing_or_wrong_reader_field_costs_no_signal_no_score_and_no_correction(
+    extra, dropped, stored_call, capfd
+):
+    good = cut(lowered="revenue", earlier_outlook=EARLIER)
+    assert read(FakeGemini(found(good, signal()))) == 0
+    with_both = readings(stored_call)["2027Q3"]
+    assert with_both.signals[0].earlier_outlook is not None
+    with psycopg.connect(stored_call) as conn:
+        conn.execute("DELETE FROM earnings.readings WHERE fiscal_quarter = '2027Q3'")
+    assert "dropped" not in capfd.readouterr().out
+    gemini = FakeGemini(found(cut(**extra), signal()))
+
+    assert read(gemini) == 0
+
+    # The count alone: a wrong value may hold words of a transcript.
+    [line] = [text for text in capfd.readouterr().out.splitlines() if "2027Q3: " in text]
+    assert line == "NVDA 2027Q3: guidance_cut (new), customer_delay (new)" + (
+        f"; dropped {dropped} unusable lowered or earlier_outlook" if dropped else ""
+    )
+
+    # One request: the model was never asked to look at its signals again.
+    assert len(gemini.requests) == 1
+    without = readings(stored_call)["2027Q3"]
+    assert without.signals == [CallSignal.model_validate(s) for s in (cut(), signal())]
+    # Guidance cut 3 and customer delay 2.
+    assert caution_score(without) == caution_score(with_both) == 5
+
+
+def test_a_correction_of_the_evidence_says_nothing_about_a_wrong_earlier_outlook(stored_call):
+    wrong = {"source": "release", "quote": "We expect far more revenue."}
+    refused = signal("Three customers cancelled everything.") | {"kind": "guidance_cut"}
+    gemini = FakeGemini(
+        found(refused | {"earlier_outlook": wrong}), found(cut(earlier_outlook=wrong))
+    )
+
+    assert read(gemini) == 0
+
+    assert "Three customers cancelled everything." in gemini.requests[1]
+    assert "far more revenue" not in gemini.requests[1]
+    assert readings(stored_call)["2027Q3"].signals == [CallSignal.model_validate(cut())]
+
+
+def test_a_reader_field_on_a_signal_it_does_not_belong_to_is_removed(stored_call, capfd):
+    known = cut(lowered="margin", earlier_outlook=EARLIER) | {
+        "new_in_call": False,
+        "evidence": [{"source": "call", "quote": DELAY_QUOTE}, EARLIER],
+    }
+    delay = signal() | {"lowered": "revenue", "earlier_outlook": EARLIER}
+    gemini = FakeGemini(found(known, delay))
+
+    assert read(gemini) == 0
+
+    assert len(gemini.requests) == 1
+    cut_read, delay_read = readings(stored_call)["2027Q3"].signals
+    # What was lowered applies to every cut, the Earlier Outlook only to a new one.
+    assert (cut_read.lowered, cut_read.earlier_outlook) == (OutlookItem.MARGIN, None)
+    assert delay_read == CallSignal.model_validate(signal())
+    assert "dropped" not in capfd.readouterr().out
+
+
+def test_without_a_text_to_compare_there_is_no_earlier_outlook(earnings_database, transcript):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+    gemini = FakeGemini(found(cut(lowered="revenue", earlier_outlook=EARLIER)))
+
+    assert read(gemini, "--quarter", "2027Q3") == 0
+
+    [stored] = readings(earnings_database)["2027Q3"].signals
+    assert (stored.new_in_call, stored.lowered) == (False, OutlookItem.REVENUE)
+    assert stored.earlier_outlook is None
+
+
 # The instructions
+
+
+def test_the_instructions_explain_the_reader_fields_after_the_decision():
+    text = reading_instructions()
+
+    assert [item for item in OutlookItem if f'"{item}"' not in text] == []
+    assert text.index("\nrelease_guidance\n") < text.index("\nlowered and earlier_outlook\n")
+    assert "never change whether a signal is reported" in text
 
 
 def test_the_instructions_name_every_kind_and_source_and_no_share_price():
