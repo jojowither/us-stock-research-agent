@@ -39,6 +39,22 @@ class RuleResult(BaseModel):
     kept_mean_after_costs: float | None
 
 
+class Improvement(BaseModel):
+    """The main question: what adding the Call Signals to the baseline changed. The two rules
+    judge the same calls, so the interval resamples them together; comparing the two rules' own
+    intervals would not answer it."""
+
+    weeks: Weeks
+    trading_days: int
+    # The spread of baseline_plus_signals minus the baseline's, in percentage points: above
+    # zero when the signals helped.
+    spread_change: float | None
+    low: float | None = Field(description="Lower end of the 95% interval.")
+    high: float | None = Field(description="Upper end of the 95% interval.")
+    # Calls only the signals avoided: with none, the two rules are the same.
+    newly_avoided: int
+
+
 class ValidationReport(BaseModel):
     created_at: AwareDatetime
     announced_from: date
@@ -50,3 +66,4 @@ class ValidationReport(BaseModel):
     round_trip_cost_percent: float
     models: list[str]
     results: list[RuleResult]
+    improvements: list[Improvement]
