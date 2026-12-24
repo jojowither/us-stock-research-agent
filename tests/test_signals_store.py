@@ -80,11 +80,22 @@ def test_the_store_is_ready_only_once_its_tables_exist(empty_database):
         assert store.is_ready(conn)
 
 
-def test_the_last_time_eps_was_asked_for_is_kept(earnings_database):
-    earlier = datetime(2026, 12, 1, tzinfo=UTC)
-    with psycopg.connect(earnings_database) as conn:
-        assert store.last_eps_check(conn, "NVDA") is None
-        store.save_eps_check(conn, 1, earlier)
-        store.save_eps_check(conn, 1, NOW)
+def test_requests_are_counted_by_day_and_failures_since_the_last_answer(earnings_database):
+    def at(day: int) -> datetime:
+        return datetime(2026, 12, day, 12, tzinfo=UTC)
 
-        assert store.last_eps_check(conn, "NVDA") == NOW
+    with psycopg.connect(earnings_database) as conn:
+        for day, item, answered in [
+            (1, "eps", False),
+            (2, "eps", True),
+            (3, "eps", False),
+            (4, "eps", False),
+            (4, "2027Q3", False),
+        ]:
+            store.log_request(conn, 1, item, at(day), answered=answered)
+
+        assert store.requests_since(conn, at(3)) == 3
+        history = store.request_history(conn, "NVDA")
+        assert history["eps"] == store.RequestHistory("eps", at(4), at(2), 2)
+        assert history["2027Q3"] == store.RequestHistory("2027Q3", at(4), None, 1)
+        assert store.request_history(conn, "AMD") == {}
