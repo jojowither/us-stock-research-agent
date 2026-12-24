@@ -607,9 +607,14 @@ def test_a_source_that_is_down_ends_the_run_after_two_requests(nvidia, run, sour
     assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
 
 
-def test_an_answer_between_two_server_faults_lets_the_run_go_on(nvidia, run, source):
+@pytest.mark.parametrize(
+    "between",
+    [message("Error Message", "Invalid API call."), transcript_answer("NVDA", "2027Q2")],
+    ids=["refusal", "transcript"],
+)
+def test_an_answer_between_two_server_faults_lets_the_run_go_on(nvidia, run, source, between):
     source.answers["NVDA 2027Q3"] = httpx.Response(500)
-    source.answers["NVDA 2027Q2"] = message("Error Message", "Invalid API call.")
+    source.answers["NVDA 2027Q2"] = between
     source.answers["NVDA EPS"] = httpx.Response(500)
 
     assert run("NVDA") == 1
