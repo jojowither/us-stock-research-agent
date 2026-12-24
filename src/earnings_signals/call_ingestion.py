@@ -15,14 +15,22 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import Enum, auto
-from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
 from pydantic import BaseModel, ValidationError
 
 from earnings_signals import store
-from earnings_signals.calls import Announcement, EpsResult, FiscalQuarter, Transcript, Turn
+from earnings_signals.calls import (
+    EASTERN,
+    Announcement,
+    EpsResult,
+    FiscalQuarter,
+    Transcript,
+    Turn,
+    eastern_date,
+    matching_result,
+)
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.signals import VALIDATED_FROM
@@ -39,11 +47,9 @@ DAILY_REQUESTS = 25
 REQUEST_GAP = 1.2
 
 QUARTERS = {Group.VALIDATION: 4, Group.WATCH: 2}
-EASTERN = ZoneInfo("America/New_York")
 # A transcript can appear days after its call; a month later it is not coming.
 TRANSCRIPT_RECHECK_DAYS = 3
 TRANSCRIPT_EXPECTED_DAYS = 30
-EPS_MATCH_DAYS = 3
 EPS_RECHECK_DAYS = 7
 EPS_EXPECTED_DAYS = 60
 # Days until an item is asked for again after its first, second, third and later failures.
@@ -173,16 +179,22 @@ def ingest_calls(
     with conn:
         try:
             store.apply_schema(conn)
+        except psycopg.Error as error:
+            raise Failure(
+                f"the database refused the schema ({first_line(error)})",
+                passing=database_passes(error),
+                setup=True,
+            ) from error
+        try:
             # Each stored item is committed at once: a request spent is never repeated.
             conn.autocommit = True
             work = _plan(conn, tickers or [], now, result)
-            midnight = datetime.combine(_eastern_date(now), datetime.min.time(), EASTERN)
+            midnight = datetime.combine(eastern_date(now), datetime.min.time(), EASTERN)
             allowance = max(0, limit - store.requests_since(conn, midnight))
         except psycopg.Error as error:
             raise Failure(
                 f"the database could not list the missing calls ({first_line(error)})",
                 passing=database_passes(error),
-                setup=True,
             ) from error
         key = settings.alpha_vantage_key.get_secret_value().strip()
         with httpx.Client(transport=transport, timeout=TIMEOUT_SECONDS) as http:
@@ -210,7 +222,19 @@ def _plan(
             result.failures.append(Failure(f"{ticker}: not in the Validation or Watch Group"))
             continue
         company = db.find_company(conn, ticker)
-        announcements = store.find_announcements(conn, ticker)
+        try:
+            announcements = store.find_announcements(conn, ticker)
+            due = _missing_from(conn, company, group, announcements, now) if company else []
+        except ValidationError as error:
+            # Its text quotes the row, and a row can hold a release's words.
+            result.failures.append(
+                Failure(
+                    f"{ticker}: a stored {error.title} does not have the expected form; "
+                    "store it again"
+                )
+            )
+            planned = True
+            continue
         if company is None or not announcements:
             if not wanted:
                 result.unannounced += 1
@@ -223,7 +247,7 @@ def _plan(
                 )
             continue
         planned = True
-        ranked += _missing_from(conn, company, group, announcements, now)
+        ranked += due
     if not planned and not wanted:
         raise Failure(
             "no announcements are stored yet; run `uv run signals-ingest-announcements` first"
@@ -312,8 +336,8 @@ def _eps_is_due(
     without = [
         announcement.announced_at
         for announcement in announcements
-        if _eastern_date(announcement.announced_at) >= VALIDATED_FROM
-        and not any(_covers(result, announcement) for result in results)
+        if (announced_on := eastern_date(announcement.announced_at)) >= VALIDATED_FROM
+        and matching_result(results, announced_on) is None
     ]
     if last_answered is None or not without:
         return bool(without)
@@ -324,21 +348,10 @@ def _eps_is_due(
     )
 
 
-def _covers(result: EpsResult, announcement: Announcement) -> bool:
-    """Whether the result is the announcement's, with both numbers the validation needs."""
-    days_apart = abs((result.reported_on - _eastern_date(announcement.announced_at)).days)
-    complete = result.reported_eps is not None and result.estimated_eps is not None
-    return complete and days_apart <= EPS_MATCH_DAYS
-
-
 def _days_since(moment: datetime, now: datetime) -> int:
     """Days by date, not by hours: a daily run that starts a second early must not wait one
     day more."""
-    return (_eastern_date(now) - _eastern_date(moment)).days
-
-
-def _eastern_date(moment: datetime) -> date:
-    return moment.astimezone(EASTERN).date()
+    return (eastern_date(now) - eastern_date(moment)).days
 
 
 class _Outcome(Enum):
@@ -436,7 +449,6 @@ def _storing() -> Iterator[None]:
             raise _RunStopped(
                 f"the database could not store an answer ({first_line(error)})",
                 passing=True,
-                setup=True,
             ) from error
         raise Failure(f"the database refused it ({first_line(error)})") from error
 

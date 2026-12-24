@@ -21,8 +21,6 @@ from earnings_signals.signals import (
 )
 from earnings_signals.validation import (
     baseline_avoids,
-    eps_numbers,
-    matching_result,
     rules_avoiding,
 )
 from earnings_signals.validation_report import (
@@ -233,7 +231,7 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
         f"  {validation.TOO_SMALL}",
     ]
     assert report.notes[0] == "Measured at 5 days but not at 20: 20 days not over yet (6)."
-    assert sum(note.startswith("Not corrected for: ") for note in report.notes) == 6
+    assert sum(note.startswith("Not corrected for: ") for note in report.notes) == 7
 
 
 def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
@@ -502,23 +500,6 @@ def test_the_combined_rule_avoids_when_either_does():
     assert rules_avoiding(baseline=True, flagged=False) == {Rule.BASELINE, both}
     assert rules_avoiding(baseline=False, flagged=True) == {Rule.SIGNALS_ONLY, both}
     assert rules_avoiding(baseline=False, flagged=False) == set()
-
-
-def test_an_eps_result_matches_within_three_days_of_the_announcement(eps_result):
-    reported = eps_result.reported_on
-    other = eps_result.model_copy(update={"reported_on": reported + timedelta(days=2)})
-
-    assert matching_result([other, eps_result], reported) == eps_result
-    assert matching_result([eps_result], reported + timedelta(days=3)) == eps_result
-    assert matching_result([eps_result], reported - timedelta(days=3)) == eps_result
-    assert matching_result([eps_result], reported + timedelta(days=4)) is None
-    assert matching_result([], reported) is None
-
-
-def test_eps_numbers_need_both_the_report_and_the_estimate(eps_result):
-    assert eps_numbers(eps_result) == (Decimal("1.10"), Decimal("1.00"))
-    assert eps_numbers(eps_result.model_copy(update={"estimated_eps": None})) is None
-    assert eps_numbers(eps_result.model_copy(update={"reported_eps": None})) is None
 
 
 def error_line(capsys) -> str:

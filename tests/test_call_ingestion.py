@@ -666,7 +666,7 @@ def test_a_lost_database_ends_the_run_before_more_requests_are_spent(nvidia, run
         ["NVDA"], transport=httpx.MockTransport(lose_the_database), request_gap=0, now=NOW
     )
 
-    assert exit_code == 2
+    assert exit_code == 1
     [line] = capsys.readouterr().err.splitlines()
     assert line.startswith("signals-ingest-calls: the database could not store an answer (")
     assert source.asked == ["NVDA 2027Q3"]
@@ -760,18 +760,47 @@ def test_an_unreachable_database_is_a_setup_problem(run, source, monkeypatch, ca
     assert "secret" not in line
 
 
-def test_a_database_that_cannot_be_read_is_a_setup_problem(
-    nvidia, run, source, monkeypatch, capsys
-):
+def test_a_database_that_cannot_be_read_fails_the_run(nvidia, run, source, monkeypatch, capsys):
     def refuse(conn, ticker):
         raise psycopg.errors.InsufficientPrivilege("permission denied for table announcements")
 
     monkeypatch.setattr(store, "find_announcements", refuse)
 
-    assert run() == 2
+    assert run() == 1
 
     assert capsys.readouterr().err == (
         "signals-ingest-calls: the database could not list the missing calls "
         "(permission denied for table announcements)\n"
     )
     assert source.asked == []
+
+
+def test_a_database_that_refuses_the_schema_is_a_setup_problem(empty_database, run, source, capsys):
+    with psycopg.connect(empty_database) as conn:
+        conn.execute("CREATE VIEW companies AS SELECT 1::bigint AS cik")
+    try:
+        assert run() == 2
+    finally:
+        with psycopg.connect(empty_database) as conn:
+            conn.execute("DROP VIEW companies")
+
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith("signals-ingest-calls: the database refused the schema (")
+    assert source.asked == []
+
+
+def test_a_stored_row_of_another_form_fails_its_company_alone(nvidia, run, source, capsys):
+    announce(nvidia, "MSFT", 2, count=1)
+    with psycopg.connect(nvidia) as conn:
+        conn.execute(
+            "UPDATE earnings.announcements SET fiscal_quarter = 'Q3 made up' WHERE cik = 2"
+        )
+
+    assert run("MSFT", "NVDA", "--limit", "1") == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == (
+        "signals-ingest-calls: MSFT: a stored Announcement does not have the expected form; "
+        "store it again\n"
+    )
+    assert source.asked == ["NVDA 2027Q3"]

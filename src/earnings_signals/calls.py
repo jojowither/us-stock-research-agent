@@ -1,9 +1,11 @@
 """An Earnings Call and the published numbers around it: what Ingestion stores and the
 reading and the validation use."""
 
-from datetime import date, datetime
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, StringConstraints
 
@@ -17,6 +19,15 @@ FiscalQuarter = Annotated[str, StringConstraints(pattern=r"^\d{4}Q[1-4]$")]
 def previous_quarter(quarter: FiscalQuarter) -> FiscalQuarter:
     year, number = int(quarter[:4]), int(quarter[-1])
     return f"{year - 1}Q4" if number == 1 else f"{year}Q{number - 1}"
+
+
+# The clock of the exchanges, the SEC and the Companies' announcements.
+EASTERN = ZoneInfo("America/New_York")
+
+
+def eastern_date(moment: datetime) -> date:
+    """The day it is in US Eastern time at `moment`, whatever zone it is given in."""
+    return moment.astimezone(EASTERN).date()
 
 
 class Turn(BaseModel):
@@ -61,6 +72,32 @@ class EpsResult(BaseModel):
     report_time: Literal["pre-market", "post-market"] | None
     reported_eps: Decimal | None
     estimated_eps: Decimal | None
+
+    @property
+    def numbers(self) -> tuple[Decimal, Decimal] | None:
+        """The reported and the estimated EPS, or None when either is missing."""
+        if self.reported_eps is None or self.estimated_eps is None:
+            return None
+        return self.reported_eps, self.estimated_eps
+
+
+# A source dates a report by its own clock, so it can be a day or two off the SEC's.
+EPS_MATCH_DAYS = 3
+
+
+def matching_result(results: Iterable[EpsResult], announced_on: date) -> EpsResult | None:
+    """The EPS result with both numbers reported nearest the announcement, or None when none is
+    near enough."""
+
+    def distance(result: EpsResult) -> timedelta:
+        return abs(result.reported_on - announced_on)
+
+    near = [
+        result
+        for result in results
+        if result.numbers is not None and distance(result) <= timedelta(days=EPS_MATCH_DAYS)
+    ]
+    return min(near, key=distance, default=None)
 
 
 class StoredCall(BaseModel):
