@@ -60,7 +60,7 @@ def test_the_latest_report_is_the_newest(earnings_database):
             announced_to=None,
             calls=0,
             excluded={},
-            round_trip_cost_percent=0.2,
+            position_usd=1_000_000,
             models=[],
             results=[],
             improvements=[],

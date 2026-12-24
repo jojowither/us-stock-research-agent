@@ -75,14 +75,17 @@ class CallResult(BaseModel):
     announced_at: AwareDatetime
     entry_day: date
     main: HorizonReturn
-    secondary: HorizonReturn | None = Field(description="Null while its days are not over.")
+    secondary: HorizonReturn | None = Field(
+        description="Null while its days are not over, or without a price it needs."
+    )
     # Only those with a price on both days.
     peers: list[PeerReturn]
     caution_score: int
     avoided_by: list[Rule]
     read_at: AwareDatetime
     in_time: bool = Field(
-        description="Whether the reading was stored before the entry day's close. When false, "
+        description="Whether the reading was stored after the announcement and before the entry "
+        "day's close. When false, "
         "the call is a backtest: nobody could have acted on its signals at entry."
     )
     opening_gap: float | None = Field(
@@ -90,7 +93,8 @@ class CallResult(BaseModel):
         "without that open."
     )
     cost_percent: float | None = Field(
-        description="Estimated cost of buying and selling the share once; null without volume."
+        description="Estimated cost of buying and selling the share once; null when a "
+        "price or a volume it needs is missing."
     )
 
 
@@ -118,7 +122,8 @@ class ValidationReport(BaseModel):
     calls: int
     # Calls left out, by reason: every call of the Validation Group is measured or named here.
     excluded: dict[str, int]
-    round_trip_cost_percent: float
+    # The size of the position the Trading Costs are estimated for.
+    position_usd: int
     models: list[str]
     results: list[RuleResult]
     improvements: list[Improvement]
