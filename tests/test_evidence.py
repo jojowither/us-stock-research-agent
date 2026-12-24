@@ -3,7 +3,12 @@
 import pytest
 
 from earnings_signals.calls import Transcript, Turn
-from earnings_signals.evidence import CallTexts, evidence_problems, without_added_marks
+from earnings_signals.evidence import (
+    CallTexts,
+    evidence_problems,
+    with_checked_reader_fields,
+    without_added_marks,
+)
 from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
 
 SAID = (
@@ -195,3 +200,32 @@ def test_a_kind_is_listed_once():
 def test_marks_put_around_a_whole_quote_are_taken_off(quote, kept):
     [cleaned] = without_added_marks([signal(("call", quote))])
     assert cleaned.evidence[0].quote == kept
+
+
+@pytest.mark.parametrize(
+    ("source", "quote", "kept"),
+    [
+        ("previous_call", "We expect revenue of 90 to 100 million dollars.", True),
+        ("release", RELEASE, True),
+        ("previous_call", "I assume you still expect 100 million dollars.", False),
+    ],
+    ids=["management", "release", "analyst"],
+)
+def test_an_earlier_outlook_is_the_companys_own_words(source, quote, kept):
+    previous = PREVIOUS.model_copy(
+        update={
+            "turns": [
+                turn("Pat", "CEO", "We expect revenue of 90 to 100 million dollars."),
+                turn("Kim", "Equity Analyst", "I assume you still expect 100 million dollars."),
+            ]
+        }
+    )
+    earlier = Evidence(source=Source(source), quote=quote)
+    cut = signal(("call", PLAIN)).model_copy(
+        update={"kind": SignalKind.GUIDANCE_CUT, "earlier_outlook": earlier}
+    )
+
+    [checked], refused = with_checked_reader_fields([cut], CallTexts(1, CALL, previous, RELEASE))
+
+    assert checked.earlier_outlook == (earlier if kept else None)
+    assert refused == (0 if kept else 1)
