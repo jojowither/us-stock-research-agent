@@ -30,7 +30,7 @@ from earnings_signals.returns import (
     spread_change_interval,
     spread_interval,
 )
-from earnings_signals.signals import CallReading, Guidance, is_flagged
+from earnings_signals.signals import VALIDATED_MODEL, CallReading, Guidance, is_flagged
 from earnings_signals.universe import VALIDATION_GROUP
 from earnings_signals.validation_report import (
     Improvement,
@@ -157,7 +157,7 @@ def _validate(conn: psycopg.Connection) -> str:
     calls, excluded = measure(stored)
     report = build_report(calls, excluded, datetime.now(UTC))
     store.save_report(conn, report)
-    return summarize(report, calls, stored.trading_days[-1])
+    return summarize(report, stored.trading_days[-1])
 
 
 def _load(conn: psycopg.Connection) -> Stored:
@@ -216,6 +216,8 @@ def _measure_call(
     )
     if reading is None:
         raise Unmeasurable("no reading")
+    if reading.model != VALIDATED_MODEL:
+        raise Unmeasurable("read by another model")
 
     days = stored.trading_days
     entry = day_after_announcement(days, announcement.announced_at)
@@ -330,6 +332,7 @@ def build_report(
             for horizon in (MAIN_HORIZON, SECONDARY_HORIZON)
             for weeks in Weeks
         ],
+        notes=_notes(calls),
     )
 
 
@@ -393,23 +396,38 @@ RULE_NAMES = {
     Rule.BASELINE_PLUS_SIGNALS: "numbers + signals",
     Rule.SIGNALS_ONLY: "signals only",
 }
-LIMITS = """\
-Not corrected for:
-- A Peer that announces in the same days moves the peer mean with its own news.
-- Calls announced in neighbouring weeks share Trading Days, most of all at 20 days; only calls
-  of the same week are treated as related, so the intervals may be too narrow.
-- Many intervals are shown: by chance alone about one in twenty would leave out zero.
-- Peers are weighted equally, whatever their size or how strongly they move with the market.
-- The Companies were chosen in December 2026, after these calls, so ones that had shrunk or
-  been delisted by then may be missing.
-This describes past calls. It is not investment advice."""
+NOT_CORRECTED_FOR = [
+    "Not corrected for: a Peer that announces in the same days moves the peer mean with its own "
+    "news.",
+    "Not corrected for: calls announced in neighbouring weeks share Trading Days, most of all at "
+    f"{SECONDARY_HORIZON} days. Only calls of the same week are treated as related, so the "
+    "intervals may be too narrow.",
+    "Not corrected for: many intervals are shown, and by chance alone about one in twenty would "
+    "leave out zero.",
+    "Not corrected for: Peers are weighted equally, whatever their size or how strongly they move "
+    "with the market.",
+    "Not corrected for: the Companies were chosen in December 2026, after these calls, so ones "
+    "that had shrunk or been delisted by then may be missing.",
+]
 
 
-def summarize(report: ValidationReport, calls: list[MeasuredCall], prices_until: date) -> str:
-    """The report as text, the main question first."""
+def _notes(calls: list[MeasuredCall]) -> list[str]:
     not_at_secondary = Counter(
         call.secondary_return for call in calls if isinstance(call.secondary_return, str)
     )
+    return [
+        f"Measured at {MAIN_HORIZON} days but not at {SECONDARY_HORIZON}: "
+        f"{_counts(not_at_secondary)}.",
+        f"Without a matching EPS result, counted as not negative: "
+        f"{sum(call.eps_missing for call in calls)} of {len(calls)}.",
+        f"With a Peer announcing between the announcement and the {MAIN_HORIZON}-day exit: "
+        f"{sum(call.peer_announced for call in calls)} of {len(calls)}.",
+        *NOT_CORRECTED_FOR,
+    ]
+
+
+def summarize(report: ValidationReport, prices_until: date) -> str:
+    """The report as text, the main question first."""
     main_results = {
         result.rule: result
         for result in report.results
@@ -449,14 +467,10 @@ def summarize(report: ValidationReport, calls: list[MeasuredCall], prices_until:
         f"{report.announced_to or 'none'}; prices stored up to {prices_until}.",
         f"Models: {', '.join(report.models) or 'none'}.",
         f"Left out: {_counts(report.excluded)}.",
-        f"Measured at {MAIN_HORIZON} days but not at {SECONDARY_HORIZON}: "
-        f"{_counts(not_at_secondary)}.",
-        f"Without a matching EPS result, counted as not negative: "
-        f"{sum(call.eps_missing for call in calls)} of {report.calls}.",
-        f"With a Peer announcing between the announcement and the {MAIN_HORIZON}-day exit: "
-        f"{sum(call.peer_announced for call in calls)} of {report.calls}.",
         "",
-        LIMITS,
+        "Notes:",
+        *(f"- {note}" for note in report.notes),
+        "This describes past calls. It is not investment advice.",
     ]
     return "\n".join(lines)
 

@@ -174,12 +174,14 @@ def test_no_interval_from_fewer_than_five_calls_on_a_side_or_four_weeks():
     assert spread_interval([]) is None
 
 
-def test_a_draw_without_an_avoided_call_is_left_out():
-    outcomes = [outcome(0, -1, avoided=True)] * 5 + [
-        outcome(week, 1, avoided=False) for week in range(5)
-    ]
+@pytest.mark.parametrize(("weeks_with_avoided", "interval"), [(3, (2, 2)), (2, None)])
+def test_no_interval_when_many_draws_miss_one_side(weeks_with_avoided, interval):
+    """Of five weeks, three hold the avoided calls: (2/5)^5 = 1% of draws miss them all, and
+    are left out. With two it is (3/5)^5 = 8%, over the 5% allowed."""
+    outcomes = [outcome(week, 1, avoided=False) for week in range(5)]
+    outcomes += [outcome(i % weeks_with_avoided, -1, avoided=True) for i in range(6)]
 
-    assert spread_interval(outcomes) == pytest.approx((2, 2))
+    assert spread_interval(outcomes) == (interval and pytest.approx(interval))
 
 
 def paired(week: int, *calls: tuple[float, bool, bool]) -> list[tuple[Outcome, Outcome]]:

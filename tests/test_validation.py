@@ -8,7 +8,15 @@ import pytest
 
 from earnings_signals import macro_events, store, validation
 from earnings_signals.calls import Announcement, EpsResult
-from earnings_signals.signals import CallReading, CallSignal, Evidence, Guidance, SignalKind, Source
+from earnings_signals.signals import (
+    VALIDATED_MODEL,
+    CallReading,
+    CallSignal,
+    Evidence,
+    Guidance,
+    SignalKind,
+    Source,
+)
 from earnings_signals.universe import VALIDATION_GROUP
 from earnings_signals.validation import baseline_avoids, matching_eps, rules_avoiding
 from earnings_signals.validation_report import (
@@ -57,6 +65,7 @@ class Market:
         eps: str | None = "1.10",
         guidance: Guidance | None = Guidance.MAINTAINED,
         flagged: bool = False,
+        model: str = VALIDATED_MODEL,
     ) -> None:
         """An announcement at 16:30 in New York with its EPS (against 1.00) and reading."""
         cik, quarter = CIKS[ticker], f"2026Q{(day.month + 2) // 3}"
@@ -94,7 +103,7 @@ class Market:
                 fiscal_quarter=quarter,
                 release_guidance=guidance,
                 signals=[delay] if flagged else [],
-                model="test-model",
+                model=model,
                 instructions_hash="test",
                 had_previous_call=True,
                 had_release=True,
@@ -162,7 +171,7 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
     assert validation.main([]) == 0
 
     report = latest_report(conn)
-    assert (report.calls, report.excluded, report.models) == (10, {}, ["test-model"])
+    assert (report.calls, report.excluded, report.models) == (10, {}, [VALIDATED_MODEL])
     assert (report.announced_from, report.announced_to) == (date(2026, 4, 1), MONDAYS[-1])
     assert len(report.results) == 18
 
@@ -213,8 +222,8 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
         "- numbers + signals: spread +5.00, 95% interval none (6 avoided, 4 kept)",
         f"  {validation.TOO_SMALL}",
     ]
-    assert "Measured at 5 days but not at 20: 20 days not over yet (6)." in lines
-    assert any(line.startswith("Not corrected for") for line in lines)
+    assert report.notes[0] == "Measured at 5 days but not at 20: 20 days not over yet (6)."
+    assert sum(note.startswith("Not corrected for: ") for note in report.notes) == 5
 
 
 def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
@@ -228,6 +237,7 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
     market.missing.add(("TXN", date(2026, 4, 14)))  # its exit
     market.announce("INTC", MONDAYS[0])
     market.missing.add(("INTC", date(2026, 4, 6)))  # the close its reaction starts from
+    market.announce("ADI", MONDAYS[0], model="another-model")
     market.announce("MU", date(2026, 5, 4), eps=None)
     market.save_prices()
 
@@ -237,13 +247,20 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
     assert report.calls == 1
     assert report.excluded == {
         "no reading": 3,
+        "read by another model": 1,
         "5 days not over yet": 1,
         "no price on a needed Trading Day": 2,
     }
-    out = capsys.readouterr().out
-    assert "Without a matching EPS result, counted as not negative: 1 of 1." in out
+    assert report.models == [VALIDATED_MODEL]
+    assert "Without a matching EPS result, counted as not negative: 1 of 1." in report.notes
     # QCOM announced on the second day of MU's window.
-    assert "With a Peer announcing between the announcement and the 5-day exit: 1 of 1." in out
+    assert "With a Peer announcing between the announcement and the 5-day exit: 1 of 1." in (
+        report.notes
+    )
+    printed = capsys.readouterr().out.splitlines()
+    assert [line for line in printed if line in {f"- {note}" for note in report.notes}] == [
+        f"- {note}" for note in report.notes
+    ]
 
 
 def test_two_calls_in_the_same_days_are_in_each_others_peer_mean(conn):

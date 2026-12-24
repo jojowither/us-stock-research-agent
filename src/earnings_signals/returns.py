@@ -117,8 +117,7 @@ def spread_interval(outcomes: Collection[Outcome]) -> tuple[float, float] | None
     weeks = _by_week(outcomes, lambda outcome: outcome.announced_on)
     if not _enough_calls(outcomes) or len(weeks) < MIN_WEEKS:
         return None
-    # A draw can hold only weeks in which nothing was avoided; it has no spread to count.
-    return _middle_95_percent([value for value in _resample(weeks, spread) if value is not None])
+    return _middle_95_percent(_resample(weeks, spread))
 
 
 def spread_change_interval(
@@ -137,11 +136,7 @@ def spread_change_interval(
     def change(drawn: Sequence[tuple[Outcome, Outcome]]) -> float | None:
         return spread_change([before for before, _ in drawn], [after for _, after in drawn])
 
-    draws = _resample(weeks, change)
-    known = [draw for draw in draws if draw is not None]
-    if len(draws) - len(known) > MAX_SKIPPED_SHARE * len(draws):
-        return None
-    return _middle_95_percent(known)
+    return _middle_95_percent(_resample(weeks, change))
 
 
 def _enough_calls(outcomes: Collection[Outcome]) -> bool:
@@ -168,6 +163,10 @@ def _resample[T](
     ]
 
 
-def _middle_95_percent(draws: list[float]) -> tuple[float, float]:
-    cuts = quantiles(draws, n=40, method="inclusive")
+def _middle_95_percent(draws: list[float | None]) -> tuple[float, float] | None:
+    # A draw can hold only weeks in which nothing was avoided; it has no spread to count.
+    known = [draw for draw in draws if draw is not None]
+    if len(draws) - len(known) > MAX_SKIPPED_SHARE * len(draws):
+        return None
+    cuts = quantiles(known, n=40, method="inclusive")
     return cuts[0], cuts[-1]
