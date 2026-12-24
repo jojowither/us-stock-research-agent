@@ -11,16 +11,9 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from earnings_signals import store
 from earnings_signals.calls import Announcement, FiscalQuarter, StoredCall, Transcript, eastern_date
 from earnings_signals.signals import VALIDATED_FROM, CallReading, CallSignal, Guidance
+from stock_agent.passing import Failure
 
 QUARTER = TypeAdapter(FiscalQuarter)
-
-
-class CommandFailure(Exception):
-    """The command cannot go on; the message says why in one line, and what to run."""
-
-    def __init__(self, message: str, *, exit_code: int = 1) -> None:
-        super().__init__(message)
-        self.exit_code = exit_code
 
 
 class ReadSignals(BaseModel):
@@ -47,32 +40,30 @@ def instructions_hash() -> str:
 
 
 def valid_quarter(value: str | None) -> FiscalQuarter | None:
-    """The --quarter argument, None when it was not given; raises CommandFailure."""
+    """The --quarter argument, None when it was not given; raises Failure."""
     if value is None:
         return None
     try:
         return QUARTER.validate_python(value)
     except ValidationError:
-        raise CommandFailure(
-            f"{value!r} is not a fiscal quarter like 2027Q3", exit_code=2
-        ) from None
+        raise Failure(f"{value!r} is not a fiscal quarter like 2027Q3", setup=True) from None
 
 
 def require_tables(conn: psycopg.Connection) -> None:
     if not store.is_ready(conn):
-        raise CommandFailure(
+        raise Failure(
             "the earnings tables do not exist yet; run `uv run signals-ingest-announcements` first",
-            exit_code=2,
+            setup=True,
         )
 
 
 def stored_calls(conn: psycopg.Connection, quarter: FiscalQuarter | None) -> list[StoredCall]:
-    """Every stored call, or those of `quarter`. Raises CommandFailure without any announcement,
+    """Every stored call, or those of `quarter`. Raises Failure without any announcement,
     unless a quarter is named: its calls are read with or without one."""
     try:
         calls = store.stored_calls(conn)
     except ValidationError:
-        raise CommandFailure(
+        raise Failure(
             "a call is stored under a quarter this version cannot read; delete the rows of "
             "earnings.announcements and earnings.transcripts whose fiscal_quarter is not like "
             "2027Q3, then run `uv run signals-ingest-announcements`"
@@ -80,7 +71,7 @@ def stored_calls(conn: psycopg.Connection, quarter: FiscalQuarter | None) -> lis
     if quarter is not None:
         return [call for call in calls if call.fiscal_quarter == quarter]
     if all(call.announced_at is None for call in calls):
-        raise CommandFailure(
+        raise Failure(
             "no announcements are stored yet; run `uv run signals-ingest-announcements` first"
         )
     return calls
@@ -89,14 +80,26 @@ def stored_calls(conn: psycopg.Connection, quarter: FiscalQuarter | None) -> lis
 def find_transcript(
     conn: psycopg.Connection, ticker: str, quarter: FiscalQuarter
 ) -> Transcript | None:
-    """The stored transcript, if any. Raises CommandFailure for one in an older format."""
+    """The stored transcript, if any. Raises Failure for one in an older format."""
     try:
         return store.find_transcript(conn, ticker, quarter)
     except ValidationError:
         # Deleted first, since calls Ingestion never asks again for a transcript it has.
-        raise CommandFailure(
+        raise Failure(
             f"the {quarter} transcript of {ticker} is stored in an older format; delete its row "
             f"in earnings.transcripts, then run `uv run signals-ingest-calls {ticker}`"
+        ) from None
+
+
+def find_announcements(conn: psycopg.Connection, ticker: str) -> list[Announcement]:
+    """The Company's announcements, oldest first. Raises Failure for one in an older format."""
+    try:
+        return store.find_announcements(conn, ticker)
+    except ValidationError:
+        raise Failure(
+            f"an announcement of {ticker} is stored in an older format; delete the Company's "
+            "rows in earnings.announcements, then run "
+            f"`uv run signals-ingest-announcements {ticker}`"
         ) from None
 
 
@@ -129,7 +132,7 @@ def find_release(
     return next(
         (
             announcement
-            for announcement in store.find_announcements(conn, ticker)
+            for announcement in find_announcements(conn, ticker)
             if announcement.fiscal_quarter == quarter and announcement.release_text.strip()
         ),
         None,
