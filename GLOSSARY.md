@@ -74,6 +74,52 @@ _Avoid_: Return, performance, gain
 Copying a Company's data (Financial Facts, Passages, Share Prices) from an outside source into the project's own store, ahead of any question.
 _Avoid_: Sync, import, load, crawl
 
+## Earnings signals
+
+**Earnings Release**:
+The press release in which a Company publishes a quarter's results, attached to an 8-K Filing.
+_Avoid_: Earnings report, announcement text, press release (on its own)
+
+**Earnings Call**:
+The call on which a Company's management discusses a quarter's results and answers analysts, named by the Company and its fiscal quarter.
+_Avoid_: Conference call, webcast, meeting
+
+**Fiscal Quarter**:
+One quarter of a Fiscal Year, named as the Company names it (NVIDIA's quarter ended 2026-10-25 is 2027Q3).
+_Avoid_: Calendar quarter, quarter (on its own)
+
+**Call Signal**:
+One kind of warning management gives on an Earnings Call, with the exact words that show it: guidance cut, cautious tone, customer delay, milestone delay or funding pressure. A guidance cut is an explicit lowering of the Company's own outlook; wording that is only more careful is a cautious tone.
+_Avoid_: Sentiment, red flag, trading signal
+
+**New in the Call**:
+Said of a Call Signal that neither the Earnings Release nor the previous Earnings Call contains.
+_Avoid_: Surprise, change
+
+**Call Reading**:
+Every Call Signal a model found in one Earnings Call. It holds no price and no opinion on the share.
+_Avoid_: Analysis, summary, rating
+
+**Caution Score**:
+The fixed sum of weights of a Call Reading's signals that are New in the Call. A Company is Flagged when it reaches the threshold.
+_Avoid_: Sentiment score, rating, recommendation
+
+**Validation Group**:
+The Companies whose calls measure whether Call Signals help. The others, the **Watch Group**, are shown without that claim.
+_Avoid_: Portfolio, universe, watchlist (for both)
+
+**Peer**:
+Another Company of the same industry in the same group.
+_Avoid_: Competitor, comparable
+
+**Peer-Relative Return**:
+A Company's Price Change minus the average Price Change of its Peers over the same Trading Days.
+_Avoid_: Alpha, excess return, outperformance
+
+**Validation Report**:
+The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.
+_Avoid_: Backtest, performance report
+
 ## Evaluation
 
 **Golden Dataset**:

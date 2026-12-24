@@ -25,6 +25,9 @@ from stock_agent.settings import IngestSettings
 
 models.ALLOW_MODEL_REQUESTS = False
 
+# Made-up Companies, calls and releases for the earnings_signals tests.
+pytest_plugins = ["signals_fixtures"]
+
 # A separate database, so tests never touch data a developer ingested.
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql://stock:stock@localhost:5432/stock_test"
@@ -114,6 +117,8 @@ def isolated_settings(monkeypatch, tmp_path):
         "LANGFUSE_BASE_URL",
         "STOCK_AGENT_GIT_COMMIT",
         "TIINGO_API_KEY",
+        "ALPHA_VANTAGE_KEY",
+        "SIGNALS_MODEL",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
@@ -133,6 +138,7 @@ def test_database() -> str:
 def empty_database(test_database):
     """Start from a database with no tables, as on a fresh clone."""
     with psycopg.connect(test_database) as conn:
+        conn.execute("DROP SCHEMA IF EXISTS earnings CASCADE")
         conn.execute(db.drop_tables_sql())
         conn.execute("DROP EXTENSION IF EXISTS vector")
     return test_database

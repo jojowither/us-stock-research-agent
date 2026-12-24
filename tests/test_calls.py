@@ -1,0 +1,46 @@
+"""The rules about calls and their numbers that Ingestion, the reading and the validation share."""
+
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from earnings_signals.calls import eastern_date, matching_result
+
+
+def test_a_moments_date_is_the_one_in_new_york():
+    # Midnight there is 04:00 UTC in summer and 05:00 in winter.
+    assert eastern_date(datetime(2026, 4, 1, 3, 59, tzinfo=UTC)) == date(2026, 3, 31)
+    assert eastern_date(datetime(2026, 4, 1, 4, 0, tzinfo=UTC)) == date(2026, 4, 1)
+    assert eastern_date(datetime(2026, 12, 1, 4, 59, tzinfo=UTC)) == date(2026, 11, 30)
+
+
+def test_an_eps_result_matches_within_three_days_of_the_announcement(eps_result):
+    reported = eps_result.reported_on
+
+    assert matching_result([eps_result], reported + timedelta(days=3)) == eps_result
+    assert matching_result([eps_result], reported - timedelta(days=3)) == eps_result
+    assert matching_result([eps_result], reported + timedelta(days=4)) is None
+    assert matching_result([eps_result], reported - timedelta(days=4)) is None
+    assert matching_result([], reported) is None
+
+
+def test_the_nearest_eps_result_matches(eps_result):
+    reported = eps_result.reported_on
+    other = eps_result.model_copy(update={"reported_on": reported + timedelta(days=2)})
+
+    assert matching_result([other, eps_result], reported) == eps_result
+
+
+@pytest.mark.parametrize("missing", ["reported_eps", "estimated_eps"])
+def test_a_nearer_eps_result_without_both_numbers_does_not_match(eps_result, missing):
+    reported = eps_result.reported_on
+    incomplete = eps_result.model_copy(update={missing: None})
+    complete = eps_result.model_copy(update={"reported_on": reported + timedelta(days=2)})
+
+    assert matching_result([incomplete, complete], reported) == complete
+    assert matching_result([incomplete], reported) is None
+
+
+def test_the_eps_numbers_are_the_report_and_the_estimate(eps_result):
+    assert eps_result.numbers == (Decimal("1.10"), Decimal("1.00"))

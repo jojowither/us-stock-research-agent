@@ -15,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from pydantic_ai.models import Model
 
+from earnings_signals.api import signals_router
 from stock_agent import answering
 from stock_agent.agent import Answer
 from stock_agent.prompt import FetchPrompt, instructions_for_run
@@ -71,6 +72,7 @@ def create_app(
         description="Answers US stock research questions from SEC filings and prices.",
         lifespan=lifespan,
     )
+    app.include_router(signals_router(settings.database_url))
 
     def require_database() -> None:
         if (problem := answering.database_problem(settings.database_url)) is not None:

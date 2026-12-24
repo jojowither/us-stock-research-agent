@@ -1,0 +1,93 @@
+"""Made-up Companies, calls and releases: a real transcript never enters git (ADR 0008)."""
+
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+import psycopg
+import pytest
+
+from earnings_signals import store
+from earnings_signals.calls import Announcement, EpsResult, Transcript, Turn
+from earnings_signals.signals import (
+    CallReading,
+    CallSignal,
+    Evidence,
+    Guidance,
+    SignalKind,
+    Source,
+)
+from stock_agent.db import Company
+
+# Tickers from the Validation Group so industry lookups work; every word and number is made up.
+CHIPCO = Company(cik=1, ticker="NVDA", name="Chipco (made up)")
+
+DELAY_QUOTE = "Two large customers asked us to move their orders into next year."
+OUTLOOK_QUOTE = "We continue to expect revenue of about 100 million dollars next quarter."
+
+
+def call(quarter: str, *lines: str, ticker: str = "NVDA") -> Transcript:
+    turns = [Turn(speaker="Pat Example", title="CEO", text=line) for line in lines]
+    return Transcript(ticker=ticker, fiscal_quarter=quarter, turns=turns)
+
+
+@pytest.fixture
+def transcript() -> Transcript:
+    return call("2027Q3", "Thank you for joining.", DELAY_QUOTE)
+
+
+@pytest.fixture
+def previous_transcript() -> Transcript:
+    return call("2027Q2", "Thank you for joining.", "Orders are on schedule.")
+
+
+@pytest.fixture
+def announcement() -> Announcement:
+    return Announcement(
+        ticker="NVDA",
+        fiscal_quarter="2027Q3",
+        period_end=date(2026, 10, 25),
+        announced_at=datetime(2026, 11, 17, 21, 20, tzinfo=UTC),
+        accession_number="0000000001-26-000001",
+        release_text=f"Chipco reports third quarter results. {OUTLOOK_QUOTE}",
+    )
+
+
+@pytest.fixture
+def eps_result() -> EpsResult:
+    return EpsResult(
+        ticker="NVDA",
+        period_end=date(2026, 10, 31),
+        reported_on=date(2026, 11, 17),
+        report_time="post-market",
+        reported_eps=Decimal("1.10"),
+        estimated_eps=Decimal("1.00"),
+    )
+
+
+@pytest.fixture
+def reading() -> CallReading:
+    delay = CallSignal(
+        kind=SignalKind.CUSTOMER_DELAY,
+        new_in_call=True,
+        explanation="Management says customers moved orders out.",
+        evidence=[Evidence(source=Source.CALL, quote=DELAY_QUOTE)],
+    )
+    return CallReading(
+        ticker="NVDA",
+        fiscal_quarter="2027Q3",
+        release_guidance=Guidance.MAINTAINED,
+        signals=[delay],
+        model="test-model",
+        instructions_hash="test",
+        had_previous_call=True,
+        had_release=True,
+    )
+
+
+@pytest.fixture
+def earnings_database(empty_database) -> str:
+    """The test database with every table and one Company, CHIPCO."""
+    with psycopg.connect(empty_database) as conn:
+        store.apply_schema(conn)
+        store.add_company(conn, CHIPCO)
+    return empty_database

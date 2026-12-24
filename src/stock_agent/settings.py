@@ -200,9 +200,8 @@ class ModelSettings(BaseSettings):
         return env
 
 
-class IngestSettings(DatabaseSettings, ModelSettings):
-    """What Ingestion needs: the database, how to identify itself to the SEC, and the
-    model credentials that embed Passages."""
+class SecSettings(DatabaseSettings):
+    """What reading from the SEC needs: the database, and a name to identify itself with."""
 
     sec_user_agent: str = Field(default="", validate_default=True)
 
@@ -215,6 +214,11 @@ class IngestSettings(DatabaseSettings, ModelSettings):
                 "every request, e.g. SEC_USER_AGENT='Jane Doe jane@example.com'."
             )
         return value
+
+
+class IngestSettings(SecSettings, ModelSettings):
+    """What Ingestion needs: the database, how to identify itself to the SEC, and the
+    model credentials that embed Passages."""
 
 
 class PriceIngestSettings(DatabaseSettings):

@@ -1,0 +1,597 @@
+"""signals-ingest-calls: copy transcripts and EPS results from Alpha Vantage into Postgres, a
+few requests a day: each run fetches the most useful missing items and stores each at once."""
+
+import argparse
+import json
+import logging
+import math
+import re
+import sys
+import time
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from enum import Enum, auto
+
+import httpx
+import psycopg
+from pydantic import BaseModel, ValidationError
+
+from earnings_signals import store
+from earnings_signals.calls import (
+    EASTERN,
+    Announcement,
+    EpsResult,
+    FiscalQuarter,
+    Transcript,
+    Turn,
+    eastern_date,
+    matching_result,
+)
+from earnings_signals.groups import Group, companies, group_of
+from earnings_signals.settings import CallIngestSettings
+from earnings_signals.signals import VALIDATED_FROM
+from stock_agent import db
+from stock_agent.db import Company
+from stock_agent.error_text import first_line
+from stock_agent.passing import Failure, database_passes, status_passes
+from stock_agent.settings import explain
+
+URL = "https://www.alphavantage.co/query"
+TIMEOUT_SECONDS = 30.0
+# The free plan's limits: 25 requests a day, and one a second.
+DAILY_REQUESTS = 25
+REQUEST_GAP = 1.2
+
+QUARTERS = {Group.VALIDATION: 4, Group.WATCH: 2}
+# A transcript can appear days after its call; a month later it is not coming.
+TRANSCRIPT_RECHECK_DAYS = 3
+TRANSCRIPT_EXPECTED_DAYS = 30
+EPS_RECHECK_DAYS = 7
+EPS_EXPECTED_DAYS = 60
+# Days until an item is asked for again after its first, second, third and later failures.
+BACK_OFF_DAYS = (1, 3, 7, 14)
+# Two requests in a row without an answer mean the source is down, not that an item is bad.
+UNREACHED_IN_A_ROW = 2
+# Logged after the item's name when the source, not the item, was at fault: the request counts
+# towards the day, but the item keeps its place and is not backed off from...
+UNREACHED = " unreached"
+# ...unless it happens this often, more than one bad day's run and its retries: then the item
+# may be what breaks the source, and it must not stop every run at its start.
+UNREACHED_SUSPECT = 5
+
+
+class _DailyLimit(Exception):
+    """Alpha Vantage answers no more requests today: a normal end of a run."""
+
+
+class _RunStopped(Failure):
+    """A failure every later request would share, so the run ends with it."""
+
+
+@dataclass(frozen=True)
+class _Item:
+    """One request's worth of work: a quarter's transcript, or every EPS result."""
+
+    company: Company
+    # None: the Company's EPS results.
+    quarter: FiscalQuarter | None
+
+    @property
+    def name(self) -> str:
+        """The name its requests are logged under."""
+        return self.quarter or store.EPS_ITEM
+
+    def __str__(self) -> str:
+        what = "EPS results" if self.quarter is None else f"{self.quarter} transcript"
+        return f"{self.company.ticker}: {what}"
+
+
+@dataclass
+class CallIngestion:
+    """What one run did: a line to print, and the failures that did not stop it."""
+
+    summary: str = ""
+    # Companies of the groups left out for want of a stored announcement.
+    unannounced: int = 0
+    failures: list[Failure] = field(default_factory=list)
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    request_gap: float = REQUEST_GAP,
+    now: datetime | None = None,
+) -> int:
+    """Run one day's Ingestion. Tests replace the source and the clock."""
+    parser = argparse.ArgumentParser(
+        prog="signals-ingest-calls",
+        description="Copy earnings call transcripts and EPS results from Alpha Vantage, for "
+        "the quarters signals-ingest-announcements has stored.",
+    )
+    parser.add_argument(
+        "tickers",
+        nargs="*",
+        metavar="TICKER",
+        help="Companies to ingest (default: both groups)",
+    )
+    parser.add_argument(
+        "--limit",
+        type=_request_count,
+        default=DAILY_REQUESTS,
+        metavar="N",
+        help="most requests to make today, earlier runs' included (default: %(default)s, the "
+        "free plan's daily limit)",
+    )
+    args = parser.parse_args(argv)
+    try:
+        result = ingest_calls(
+            args.tickers, limit=args.limit, transport=transport, request_gap=request_gap, now=now
+        )
+    except Failure as error:
+        print(f"signals-ingest-calls: {error}", file=sys.stderr)
+        return 2 if error.setup else 1
+    if result.summary:
+        print(result.summary)
+    for failure in result.failures:
+        print(f"signals-ingest-calls: {failure}", file=sys.stderr)
+    if any(failure.setup for failure in result.failures):
+        return 2
+    return 1 if result.failures else 0
+
+
+def _request_count(text: str) -> int:
+    count = int(text)
+    if count < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return count
+
+
+def ingest_calls(
+    tickers: list[str] | None = None,
+    *,
+    limit: int = DAILY_REQUESTS,
+    transport: httpx.BaseTransport | None = None,
+    request_gap: float = REQUEST_GAP,
+    now: datetime | None = None,
+) -> CallIngestion:
+    """Fetch and store missing items, the most useful first, until `limit` requests were made
+    today (US Eastern), earlier runs' included. Raises Failure when nothing could be tried;
+    what fails later is in the result."""
+    # httpx logs each request's URL, which holds the API key.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    now = now or datetime.now(UTC)
+    try:
+        settings = CallIngestSettings()
+    except ValidationError as error:
+        problems = "; ".join(explain(problem) for problem in error.errors())
+        raise Failure(problems, setup=True) from None
+    try:
+        conn = db.connect(settings.database_url)
+    except db.DatabaseUnreachable as error:
+        raise Failure(str(error), passing=True, setup=True) from error
+
+    result = CallIngestion()
+    with conn:
+        try:
+            store.apply_schema(conn)
+        except psycopg.Error as error:
+            raise Failure(
+                f"the database refused the schema ({first_line(error)})",
+                passing=database_passes(error),
+                setup=True,
+            ) from error
+        try:
+            # Each stored item is committed at once: a request spent is never repeated.
+            conn.autocommit = True
+            work = _plan(conn, tickers or [], now, result)
+            midnight = datetime.combine(eastern_date(now), datetime.min.time(), EASTERN)
+            allowance = max(0, limit - store.requests_since(conn, midnight))
+        except psycopg.Error as error:
+            raise Failure(
+                f"the database could not list the missing calls ({first_line(error)})",
+                passing=database_passes(error),
+            ) from error
+        key = settings.alpha_vantage_key.get_secret_value().strip()
+        with httpx.Client(transport=transport, timeout=TIMEOUT_SECONDS) as http:
+            source = _AlphaVantage(http, key, request_gap)
+            # Without any usable Company there is nothing to sum up, only the failures.
+            if work is not None:
+                result.summary = _work_through(conn, source, work, allowance, now, result.failures)
+                if result.unannounced:
+                    result.summary += (
+                        f"; {result.unannounced} Companies have no announcement stored"
+                    )
+    return result
+
+
+def _plan(
+    conn: psycopg.Connection, tickers: list[str], now: datetime, result: CallIngestion
+) -> list[_Item] | None:
+    """The missing items, the most useful first; None when no Company could be planned."""
+    wanted = list(dict.fromkeys(ticker.strip().upper() for ticker in tickers))
+    ranked: list[tuple[_Place, _Item]] = []
+    planned = False
+    for ticker in wanted or [ticker for group in Group for ticker in companies(group)]:
+        group = group_of(ticker)
+        if group is None:
+            result.failures.append(Failure(f"{ticker}: not in the Validation or Watch Group"))
+            continue
+        company = db.find_company(conn, ticker)
+        try:
+            announcements = store.find_announcements(conn, ticker)
+            due = _missing_from(conn, company, group, announcements, now) if company else []
+        except ValidationError as error:
+            # Its text quotes the row, and a row can hold a release's words.
+            result.failures.append(
+                Failure(
+                    f"{ticker}: a stored {error.title} does not have the expected form; "
+                    "store it again"
+                )
+            )
+            planned = True
+            continue
+        if company is None or not announcements:
+            if not wanted:
+                result.unannounced += 1
+            else:
+                result.failures.append(
+                    Failure(
+                        f"{ticker}: no announcements stored; run "
+                        f"`uv run signals-ingest-announcements {ticker}` first"
+                    )
+                )
+            continue
+        planned = True
+        ranked += due
+    if not planned and not wanted:
+        raise Failure(
+            "no announcements are stored yet; run `uv run signals-ingest-announcements` first"
+        )
+    # Stable, so Companies keep the groups' order within a rank.
+    ranked.sort(key=lambda entry: entry[0])
+    return [item for _, item in ranked] if planned else None
+
+
+# The order of work. A newest call is read against its previous one, so both come before
+# anything older.
+_TRANSCRIPT_RANKS = {Group.VALIDATION: (0, 1, 5, 6), Group.WATCH: (2, 3)}
+_EPS_RANK = 4
+# Whether the item failed before, when it was last asked for if so, and its rank.
+type _Place = tuple[bool, datetime, int]
+_NEVER = datetime.min.replace(tzinfo=UTC)
+
+
+def _missing_from(
+    conn: psycopg.Connection,
+    company: Company,
+    group: Group,
+    announcements: list[Announcement],
+    now: datetime,
+) -> list[tuple[_Place, _Item]]:
+    """The Company's due items, each with its place in the order of work."""
+    history = store.request_history(conn, company.ticker)
+    checks = store.transcript_checks(conn, company.ticker)
+    newest_first = announcements[::-1][: QUARTERS[group]]
+    items = [
+        (rank, _Item(company, announcement.fiscal_quarter))
+        for rank, announcement in zip(_TRANSCRIPT_RANKS[group], newest_first, strict=False)
+        if _transcript_is_due(checks.get(announcement.fiscal_quarter), announcement, now)
+    ]
+    if group is Group.VALIDATION:
+        results = store.find_eps_results(conn, company.ticker)
+        asked = history.get(store.EPS_ITEM)
+        if _eps_is_due(results, asked.last_answered if asked else None, announcements, now):
+            items.append((_EPS_RANK, _Item(company, None)))
+    return [
+        (_place(history, item, rank), item)
+        for rank, item in items
+        if _back_off_is_over(history.get(item.name), now)
+    ]
+
+
+def _place(history: dict[str, store.RequestHistory], item: _Item, rank: int) -> _Place:
+    """Items that failed before go after every other, so they cannot use up each day, and the
+    one asked for longest ago goes first, so that none of them stops every run before the rest."""
+    asked, unreached = history.get(item.name), history.get(item.name + UNREACHED)
+    failed = (asked is not None and asked.failures_since > 0) or (
+        unreached is not None and unreached.failures_since >= UNREACHED_SUSPECT
+    )
+    if not failed:
+        return (False, _NEVER, rank)
+    return (True, max(past.last_asked for past in (asked, unreached) if past is not None), rank)
+
+
+def _back_off_is_over(asked: store.RequestHistory | None, now: datetime) -> bool:
+    if asked is None or asked.failures_since == 0:
+        return True
+    wait = BACK_OFF_DAYS[min(asked.failures_since, len(BACK_OFF_DAYS)) - 1]
+    return _days_since(asked.last_asked, now) >= wait
+
+
+def _transcript_is_due(
+    check: tuple[bool, datetime] | None, announcement: Announcement, now: datetime
+) -> bool:
+    if check is None:
+        return True
+    found, asked_at = check
+    if found or now - announcement.announced_at >= timedelta(days=TRANSCRIPT_EXPECTED_DAYS):
+        return False
+    return _days_since(asked_at, now) >= TRANSCRIPT_RECHECK_DAYS
+
+
+def _eps_is_due(
+    results: list[EpsResult],
+    last_answered: datetime | None,
+    announcements: list[Announcement],
+    now: datetime,
+) -> bool:
+    """Whether to ask for the Company's EPS results: a measured announcement lacks a complete
+    one. Once the source has answered, it is asked again at once for a newer announcement, and
+    weekly for one that may still be completed."""
+    without = [
+        announcement.announced_at
+        for announcement in announcements
+        if (announced_on := eastern_date(announcement.announced_at)) >= VALIDATED_FROM
+        and matching_result(results, announced_on) is None
+    ]
+    if last_answered is None or not without:
+        return bool(without)
+    newest = max(without)
+    return newest > last_answered or (
+        _days_since(newest, now) < EPS_EXPECTED_DAYS
+        and _days_since(last_answered, now) >= EPS_RECHECK_DAYS
+    )
+
+
+def _days_since(moment: datetime, now: datetime) -> int:
+    """Days by date, not by hours: a daily run that starts a second early must not wait one
+    day more."""
+    return (eastern_date(now) - eastern_date(moment)).days
+
+
+class _Outcome(Enum):
+    TRANSCRIPT = auto()
+    NO_TRANSCRIPT = auto()
+    EPS_RESULTS = auto()
+    NO_EPS_RESULTS = auto()
+
+
+def _work_through(
+    conn: psycopg.Connection,
+    source: _AlphaVantage,
+    work: list[_Item],
+    allowance: int,
+    now: datetime,
+    failures: list[Failure],
+) -> str:
+    """Fetch and store the first `allowance` items, adding to `failures`. Returns the
+    summary."""
+    if not work:
+        return "nothing to fetch: every transcript and EPS result due by now was asked for"
+    done: Counter[_Outcome] = Counter()
+    stopped = "" if allowance else "today's requests are already made; "
+    without_eps: list[str] = []
+    unreached = 0
+    for item in work[:allowance]:
+        try:
+            outcome = _fetch(conn, source, item, now)
+        except _DailyLimit:
+            stopped = "Alpha Vantage's daily limit is reached; "
+            break
+        except _RunStopped as error:
+            failures.append(error)
+            break
+        except Failure as error:
+            failures.append(Failure(f"{item}: {error}", passing=error.passing))
+            unreached = unreached + 1 if error.passing else 0
+            if unreached == UNREACHED_IN_A_ROW:
+                stopped = f"stopped after {unreached} requests in a row without an answer; "
+                break
+            continue
+        unreached = 0
+        done[outcome] += 1
+        if outcome is _Outcome.NO_EPS_RESULTS:
+            without_eps.append(item.company.ticker)
+    remaining = len(work) - done.total()
+    days = math.ceil(remaining / DAILY_REQUESTS)
+    absent_eps = (
+        f"; Alpha Vantage has no EPS results for {', '.join(without_eps)}" if without_eps else ""
+    )
+    return (
+        f"{stopped}stored {done[_Outcome.TRANSCRIPT]} transcripts and the EPS results of "
+        f"{done[_Outcome.EPS_RESULTS]} Companies; {done[_Outcome.NO_TRANSCRIPT]} transcripts "
+        f"were not available; {remaining} requests remain, about {days} days at "
+        f"{DAILY_REQUESTS} a day{absent_eps}"
+    )
+
+
+def _fetch(conn: psycopg.Connection, source: _AlphaVantage, item: _Item, now: datetime) -> _Outcome:
+    """Make the item's request, store its answer and log the request. Raises Failure or
+    _DailyLimit."""
+    ticker, cik = item.company.ticker, item.company.cik
+    try:
+        if item.quarter is not None:
+            transcript = source.transcript(ticker, item.quarter)
+            with _storing(), conn.transaction():
+                store.save_transcript(conn, cik, transcript, now)
+                store.log_request(conn, cik, item.name, now, answered=True)
+            return _Outcome.TRANSCRIPT if transcript.turns else _Outcome.NO_TRANSCRIPT
+        results = source.eps_results(ticker)
+        with _storing(), conn.transaction():
+            # An answer without any must not erase the stored ones.
+            if results:
+                store.save_eps_results(conn, cik, results)
+            store.log_request(conn, cik, item.name, now, answered=True)
+        return _Outcome.EPS_RESULTS if results else _Outcome.NO_EPS_RESULTS
+    except (_DailyLimit, Failure) as error:
+        items_fault = (
+            isinstance(error, Failure) and not isinstance(error, _RunStopped) and not error.passing
+        )
+        name = item.name if items_fault else item.name + UNREACHED
+        with _storing():
+            store.log_request(conn, cik, name, now, answered=False)
+        raise
+
+
+@contextmanager
+def _storing() -> Iterator[None]:
+    """Turn a database error into a Failure, or into the run's end when the database is gone."""
+    try:
+        yield
+    except psycopg.Error as error:
+        if database_passes(error):
+            # Going on would spend the day's requests on answers that cannot be kept.
+            raise _RunStopped(
+                f"the database could not store an answer ({first_line(error)})",
+                passing=True,
+            ) from error
+        raise Failure(f"the database refused it ({first_line(error)})") from error
+
+
+class _SourceTurn(BaseModel):
+    speaker: str
+    title: str | None
+    content: str
+
+
+class _SourceTranscript(BaseModel):
+    symbol: str
+    quarter: str
+    transcript: list[_SourceTurn]
+
+
+class _SourceQuarter(BaseModel):
+    fiscalDateEnding: date
+    # Text, since a missing one may be written "None" or "-".
+    reportedDate: str | None
+    reportedEPS: str | None
+    estimatedEPS: str | None
+    reportTime: str | None = None
+
+
+class _SourceEarnings(BaseModel):
+    symbol: str
+    quarterlyEarnings: list[_SourceQuarter]
+
+
+class _AlphaVantage:
+    """Alpha Vantage's API. Its failures never show the key, which is part of every URL."""
+
+    def __init__(self, http: httpx.Client, key: str, gap: float) -> None:
+        self.http = http
+        self.key = key
+        self.gap = gap
+        self.last: float | None = None
+
+    def transcript(self, ticker: str, quarter: FiscalQuarter) -> Transcript:
+        """The call's transcript, without turns when the source has none."""
+        body = self._get(function="EARNINGS_CALL_TRANSCRIPT", symbol=ticker, quarter=quarter)
+        try:
+            answer = _SourceTranscript.model_validate(body)
+        except ValidationError:
+            raise Failure("Alpha Vantage sent a transcript Ingestion cannot read") from None
+        if (answer.symbol, answer.quarter) != (ticker, quarter):
+            raise Failure("Alpha Vantage answered with another call's transcript")
+        turns = [
+            Turn(speaker=turn.speaker, title=turn.title or "", text=turn.content)
+            for turn in answer.transcript
+        ]
+        return Transcript(ticker=ticker, fiscal_quarter=quarter, turns=turns)
+
+    def eps_results(self, ticker: str) -> list[EpsResult]:
+        """The Company's EPS results; empty when the source has none."""
+        body = self._get(function="EARNINGS", symbol=ticker)
+        # An unknown symbol's answer is an empty object.
+        if body == {}:
+            return []
+        try:
+            answer = _SourceEarnings.model_validate(body)
+            results = [
+                EpsResult(
+                    ticker=ticker,
+                    period_end=quarter.fiscalDateEnding,
+                    reported_on=date.fromisoformat(reported_on),
+                    report_time=_report_time(quarter.reportTime),
+                    reported_eps=_number(quarter.reportedEPS),
+                    estimated_eps=_number(quarter.estimatedEPS),
+                )
+                for quarter in answer.quarterlyEarnings
+                # A quarter without a report date has not been reported.
+                if (reported_on := _present(quarter.reportedDate)) is not None
+            ]
+        except ValueError, InvalidOperation:  # pydantic's ValidationError is a ValueError.
+            raise Failure("Alpha Vantage sent EPS results Ingestion cannot read") from None
+        if answer.symbol != ticker:
+            raise Failure("Alpha Vantage answered with another Company's EPS results")
+        return results
+
+    def _get(self, **params: str) -> object:
+        if self.last is not None:
+            time.sleep(max(0.0, self.last + self.gap - time.monotonic()))
+        self.last = time.monotonic()
+        try:
+            response = self.http.get(URL, params={**params, "apikey": self.key})
+            response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            # Every request has the same URL, and an item is refused with HTTP 200, so any
+            # status but a server fault would meet the next request too.
+            failure = Failure if status >= 500 else _RunStopped
+            raise failure(
+                f"Alpha Vantage answered {status} {error.response.reason_phrase}",
+                passing=status_passes(status),
+            ) from None
+        except httpx.RequestError as error:
+            raise Failure(
+                f"could not reach Alpha Vantage ({self._quote(error)})", passing=True
+            ) from None
+        try:
+            body = json.loads(response.content)
+        except ValueError:
+            # A page for people, as during maintenance: it says nothing about the item.
+            raise Failure(
+                "Alpha Vantage answered with something other than JSON", passing=True
+            ) from None
+        if isinstance(body, dict):
+            for name in ("Error Message", "Information", "Note"):
+                if name in body:
+                    self._refuse(str(body[name]))
+        return body
+
+    def _refuse(self, message: str) -> None:
+        """Raise what a message in place of data means; the API sends it with HTTP 200."""
+        text = message.lower()
+        if "per second" in text and "sparingly" in text:
+            raise _RunStopped("Alpha Vantage asks for slower requests; try again", passing=True)
+        if "rate limit" in text or "per day" in text:
+            raise _DailyLimit
+        # Only a blank or malformed key gets this: the API answers a mistyped one as if valid.
+        if re.search(r"api ?key\b.*\b(invalid|missing|demo)|demo\W+api ?key", text):
+            raise _RunStopped(
+                "Alpha Vantage rejected the API key; check ALPHA_VANTAGE_KEY", setup=True
+            )
+        # "Invalid API call" is about this item's parameters. Anything else, such as a premium
+        # endpoint, would answer every request.
+        failure = Failure if "invalid api call" in text else _RunStopped
+        raise failure(f"Alpha Vantage refused the request ({self._quote(message)})")
+
+    def _quote(self, text: object) -> str:
+        return first_line(text).replace(self.key, "***")[:200]
+
+
+def _present(text: str | None) -> str | None:
+    return None if text is None or text.strip() in ("", "None", "-") else text.strip()
+
+
+def _number(text: str | None) -> Decimal | None:
+    present = _present(text)
+    return None if present is None else Decimal(present)
+
+
+def _report_time(text: str | None):
+    return text if text in ("pre-market", "post-market") else None
