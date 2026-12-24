@@ -32,7 +32,12 @@ from pydantic_ai.usage import RunUsage
 from earnings_signals import store
 from earnings_signals.call_ingestion import QUARTERS
 from earnings_signals.calls import FiscalQuarter, StoredCall, previous_quarter
-from earnings_signals.evidence import CallTexts, evidence_problems, without_added_marks
+from earnings_signals.evidence import (
+    CallTexts,
+    evidence_problems,
+    with_checked_reader_fields,
+    without_added_marks,
+)
 from earnings_signals.groups import group_of
 from earnings_signals.readings import (
     ReadSignals,
@@ -117,6 +122,7 @@ def evidence_must_come_from_the_texts(
     signals = without_added_marks(output.signals)
     if problems := evidence_problems(signals, ctx.deps):
         raise ModelRetry("\n".join(problems))
+    signals = with_checked_reader_fields(signals, ctx.deps)
     return output.model_copy(update={"signals": signals})
 
 

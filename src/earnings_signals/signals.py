@@ -3,8 +3,15 @@ that scores them (ADR 0008)."""
 
 from datetime import date
 from enum import StrEnum
+from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+)
 
 from earnings_signals.calls import FiscalQuarter
 from stock_agent.facts import Ticker
@@ -74,6 +81,16 @@ class CallSignal(BaseModel):
         description="For a guidance_cut that is new in the call only: the outlook the company "
         "gave before, quoted from the previous call or the release; null when neither has it.",
     )
+
+    @field_validator("lowered", "earlier_outlook", mode="wrap")
+    @classmethod
+    def _none_when_malformed(cls, value: Any, validate: ValidatorFunctionWrapHandler) -> Any:
+        # An error here would send the whole answer back to the model, which could then drop the
+        # signal, or fail the call.
+        try:
+            return validate(value)
+        except ValidationError:
+            return None
 
 
 class CallReading(BaseModel):

@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from earnings_signals.calls import FiscalQuarter, Transcript, Turn
-from earnings_signals.signals import CallSignal, Evidence, Source
+from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
 
 # Shorter quotes ("we expect") are found in almost any call and show nothing.
 MIN_QUOTE_WORDS = 4
@@ -105,6 +105,31 @@ def _unmarked(quote: str) -> str:
     if len(text) > 2 and QUOTATION_MARKS.get(text[0]) == text[-1]:
         return text[1:-1].strip() or quote
     return quote
+
+
+def with_checked_reader_fields(signals: Sequence[CallSignal], texts: CallTexts) -> list[CallSignal]:
+    """The same signals, without a `lowered` or `earlier_outlook` that does not apply or whose
+    quote is refused. Never a problem for the model to correct: asked again, it could drop the
+    signal, and these fields must not decide whether one counts (ADR 0008)."""
+    return [
+        signal.model_copy(
+            update={
+                "lowered": signal.lowered if signal.kind is SignalKind.GUIDANCE_CUT else None,
+                "earlier_outlook": _checked_earlier_outlook(signal, texts),
+            }
+        )
+        for signal in signals
+    ]
+
+
+def _checked_earlier_outlook(signal: CallSignal, texts: CallTexts) -> Evidence | None:
+    earlier = signal.earlier_outlook
+    if earlier is None or signal.kind is not SignalKind.GUIDANCE_CUT or not signal.new_in_call:
+        return None
+    earlier = Evidence(source=earlier.source, quote=_unmarked(earlier.quote))
+    if earlier.source is Source.CALL or _quote_problem(earlier, texts) is not None:
+        return None
+    return earlier
 
 
 def evidence_problems(signals: Sequence[CallSignal], texts: CallTexts) -> list[str]:
