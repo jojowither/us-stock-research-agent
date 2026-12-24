@@ -20,7 +20,8 @@ from earnings_signals.calls import (
 from earnings_signals.signals import CallReading
 from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
-from stock_agent.db import Company, DailyPrice
+from stock_agent.db import DailyPrice
+from stock_agent.db import add_company as add_company
 
 # The item under which requests for a Company's EPS results are logged.
 EPS_ITEM = "eps"
@@ -46,18 +47,6 @@ def is_ready(conn: psycopg.Connection) -> bool:
     """Whether the earnings tables exist; False before the first earnings Ingestion."""
     row = conn.execute("SELECT to_regclass('earnings.validation_reports')").fetchone()
     return row != (None,)
-
-
-def add_company(conn: psycopg.Connection, company: Company) -> None:
-    """Store the Company, leaving any Financial Facts it already has in place."""
-    with conn.transaction():
-        conn.execute(
-            """
-            INSERT INTO companies (cik, ticker, name) VALUES (%s, %s, %s)
-            ON CONFLICT (cik) DO UPDATE SET ticker = EXCLUDED.ticker, name = EXCLUDED.name
-            """,
-            (company.cik, company.ticker, company.name),
-        )
 
 
 def save_transcript(
