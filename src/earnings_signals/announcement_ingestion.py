@@ -19,7 +19,6 @@ from pydantic import BaseModel, ValidationError, field_validator
 from earnings_signals import store
 from earnings_signals.calls import Announcement, FiscalQuarter
 from earnings_signals.groups import Group, companies, group_of
-from earnings_signals.settings import AnnouncementIngestSettings
 from stock_agent import db
 from stock_agent.db import Company
 from stock_agent.error_text import first_line
@@ -27,14 +26,14 @@ from stock_agent.filings import FILING_DOCUMENT_URL, SUBMISSIONS_URL, TEN_K, Rec
 from stock_agent.ingestion import (
     SEC_REQUEST_GAP,
     IngestionFailure,
-    _companies_by_ticker,
-    _find,
-    _get_json,
-    _get_text,
-    _Spacer,
+    companies_by_ticker,
+    find_company,
+    get_json,
+    get_text,
+    sec_client,
 )
 from stock_agent.passing import database_passes
-from stock_agent.settings import explain
+from stock_agent.settings import SecSettings, explain
 
 OLDER_FILINGS_URL = "https://data.sec.gov/submissions/{name}"
 RESULTS_ITEM = "2.02"  # Results of Operations and Financial Condition.
@@ -77,7 +76,7 @@ def main(
     args = parser.parse_args(argv)
 
     try:
-        settings = AnnouncementIngestSettings()
+        settings = SecSettings()
     except ValidationError as error:
         for problem in error.errors():
             _complain(explain(problem))
@@ -90,19 +89,14 @@ def main(
     # Each release is kept as it is stored: a run takes minutes, and may be interrupted.
     conn.autocommit = True
 
-    headers = {"User-Agent": settings.sec_user_agent}
-    hooks = {"request": [_Spacer(request_gap)]}
-    with (
-        conn,
-        httpx.Client(headers=headers, transport=transport, timeout=30, event_hooks=hooks) as sec,
-    ):
+    with conn, sec_client(settings.sec_user_agent, transport, request_gap) as sec:
         try:
             store.apply_schema(conn)
         except psycopg.Error as error:
             _complain(f"the database refused the schema ({first_line(error)})")
             return 2
         try:
-            listed = _companies_by_ticker(sec)
+            listed = companies_by_ticker(sec)
         except IngestionFailure as error:
             _complain(f"{error} for its tickers file, so nothing was ingested")
             return 1
@@ -154,7 +148,7 @@ class _Outcome:
 
 
 def _company(listed: dict[str, Company], ticker: str) -> Company:
-    company = _find(listed, ticker)
+    company = find_company(listed, ticker)
     if group_of(company.ticker if company else ticker) is None:
         raise IngestionFailure("not in the Validation or Watch Group")
     if company is None:
@@ -170,6 +164,12 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
         known = {a.fiscal_quarter: a for a in store.find_announcements(conn, company.ticker)}
     except psycopg.Error as error:
         raise _database_failure("could not look up its releases", error) from error
+    except ValidationError as error:
+        # Stored by another version. Its own text would quote the release.
+        raise IngestionFailure(
+            f"a stored {error.title} does not have the expected form; delete its rows from "
+            "earnings.announcements to store them again"
+        ) from None
     texts = {a.accession_number: a.release_text for a in known.values()}
 
     def read(filing: ListedFiling) -> str:
@@ -322,7 +322,7 @@ class Listing:
 
 
 def _listing(sec: httpx.Client, cik: int) -> Listing:
-    submissions = _get_json(sec, SUBMISSIONS_URL.format(cik=cik))
+    submissions = get_json(sec, SUBMISSIONS_URL.format(cik=cik))
     try:
         parsed = _Submissions.model_validate(submissions)
         filings = _rows(parsed.filings.recent)
@@ -332,7 +332,7 @@ def _listing(sec: httpx.Client, cik: int) -> Listing:
         for older in sorted(parsed.filings.files, key=lambda f: f.filingTo, reverse=True):
             if older.filingTo < since or min(f.filed_on for f in filings) <= since:
                 break
-            page = _get_json(sec, OLDER_FILINGS_URL.format(name=older.name))
+            page = get_json(sec, OLDER_FILINGS_URL.format(name=older.name))
             filings += _rows(FilingColumns.model_validate(page))
     except ValueError as error:  # Includes ValidationError, and columns of unequal length.
         raise IngestionFailure(
@@ -593,7 +593,7 @@ class _NoRelease(IngestionFailure):
 
 def _document(sec: httpx.Client, cik: int, filing: ListedFiling, name: str) -> str:
     folder = filing.accession_number.replace("-", "")
-    return _get_text(sec, FILING_DOCUMENT_URL.format(cik=cik, folder=folder, document=name))
+    return get_text(sec, FILING_DOCUMENT_URL.format(cik=cik, folder=folder, document=name))
 
 
 @dataclass(frozen=True)
