@@ -10,7 +10,12 @@ import pytest
 from conftest import TEST_SEC_USER_AGENT
 
 from earnings_signals import announcement_ingestion, store
-from earnings_signals.announcement_ingestion import name_quarter, release_text, stated_period_end
+from earnings_signals.announcement_ingestion import (
+    has_statements,
+    name_quarter,
+    release_text,
+    stated_period_end,
+)
 from stock_agent.ingestion import COMPANY_TICKERS_URL
 
 NVDA, AMD = 1045810, 2488
@@ -75,6 +80,9 @@ class FakeSec:
                 "items": items,
             }
         )
+        if form in ("10-Q", "10-K"):
+            page = index_page(f"{filed} 16:30:00", {"main.htm": form})
+            self.serve(f"{self.folder(cik, accession)}{accession}-index.htm", page)
         return accession
 
     def add_release(
@@ -146,8 +154,6 @@ def sec(monkeypatch) -> FakeSec:
     monkeypatch.setenv("SEC_USER_AGENT", TEST_SEC_USER_AGENT)
     fake = FakeSec()
     fake.add_company(NVDA, "NVDA", "0131")
-    fake.add_filing(NVDA, "10-K", "2026-02-25", report="2026-01-25")
-    fake.add_filing(NVDA, "10-Q", "2026-05-27", report="2026-04-26")
     fake.add_release(NVDA, "2026-08-26", "Second quarter.")
     fake.add_filing(NVDA, "10-Q", "2026-08-26", report="2026-07-26")
     fake.add_release(NVDA, "2026-11-17", "Third quarter.")
@@ -192,8 +198,8 @@ def test_the_acceptance_time_is_the_index_pages_eastern_time_not_the_listings(
 ):
     # 2026-11-18T01:30Z in truth; the SEC has served some Companies' times 5 hours late.
     sec.add_filing(NVDA, "10-Q", "2026-11-18", report="2026-10-25")
-    sec.companies[NVDA][1][4]["acceptanceDateTime"] = "2026-11-18T06:30:00.000Z"
-    accession = sec.companies[NVDA][1][4]["accessionNumber"]
+    sec.companies[NVDA][1][2]["acceptanceDateTime"] = "2026-11-18T06:30:00.000Z"
+    accession = sec.companies[NVDA][1][2]["accessionNumber"]
     page = f"{sec.folder(NVDA, accession)}{accession}-index.htm"
     sec.serve(page, index_page("2026-11-17 20:30:00", {"ex991.htm": "EX-99.1"}))
 
@@ -264,13 +270,13 @@ def test_a_company_without_a_10_k_yet_is_named_from_its_listed_year_end(
 
     assert ingest("AMD") == 0
 
-    [release] = stored(empty_database, "AMD").values()
+    _, release = stored(empty_database, "AMD").values()
     # A month's end is followed by a month's end, not by 13 weeks.
     assert (release.fiscal_quarter, release.period_end) == ("2027Q3", date(2026, 10, 31))
 
 
 def test_the_period_end_before_a_10_q_is_the_one_the_release_states(ingest, empty_database, sec):
-    accession = sec.companies[NVDA][1][4]["accessionNumber"]
+    accession = sec.companies[NVDA][1][2]["accessionNumber"]
     words = "For the 14 weeks ended November 1, 2026. Dated November 17, 2026."
     sec.serve(sec.folder(NVDA, accession) + "ex991.htm", exhibit(words))
 
@@ -393,14 +399,14 @@ def test_older_filings_are_read_from_the_listings_next_file(ingest, empty_databa
     name = "CIK0001045810-submissions-001.json"
     url = "https://data.sec.gov/submissions/"
     submissions["filings"] = {
-        "recent": sec.columns(rows[4:]),
+        "recent": sec.columns(rows[2:]),
         "files": [
             {"name": "CIK0001045810-submissions-002.json", "filingTo": "2020-01-01"},
             {"name": name, "filingTo": "2026-08-26"},
         ],
     }
     sec.serve(f"{url}CIK0001045810.json", submissions)
-    sec.serve(url + name, sec.columns(rows[:4]))
+    sec.serve(url + name, sec.columns(rows[:2]))
 
     assert ingest("NVDA") == 0
 
@@ -408,11 +414,156 @@ def test_older_filings_are_read_from_the_listings_next_file(ingest, empty_databa
     assert not [u for u in sec.requests if "submissions-002" in u]
 
 
+def test_a_two_row_table_header_does_not_make_a_date_of_two_columns():
+    text = release_text(
+        "<table><tr><td></td><td>October 25,</td><td>October 26,</td></tr>"
+        "<tr><td></td><td>2026</td><td>2025</td></tr></table>"
+    )
+
+    assert text == "October 25, October 26,\n2026 2025"
+    # Not October 26, 2026.
+    assert stated_period_end(text, date(2026, 10, 25)) == date(2026, 10, 25)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "CONSOLIDATED BALANCE SHEETS\nChipco Inc. Statements of Consolidated Income",
+            1,
+        ),
+        ("Consolidated balance sheets\n\nCondensed consolidated statements of operations", 1),
+        ("Balance Sheets\nIncome Statements", 1),
+        ("We have not completed our balance sheet or income statement", 0),
+        ("Estimates.\n\nOur Balance Sheet and Income Statement may still change.", 0),
+        ("Balance Sheet and Cash Flow\n\nWe expect revenue of 9.", 0),
+    ],
+)
+def test_financial_statements_are_known_by_their_headings(text, expected):
+    assert has_statements(text) is bool(expected)
+
+
+def test_a_table_left_open_and_a_hidden_paragraph_left_open_lose_no_text():
+    html = (
+        '<p style="display:none">Hidden<p>Shown.'
+        "<table><tr><td>Revenue</td><td>9</table><p>One.</p><p>Two.</p>"
+        "<table><tr><td style='display:none'>x<td>Shares<tr><td>7</table>"
+    )
+
+    assert release_text(html) == "Shown.\n\n\nRevenue 9\n\n\nOne.\n\nTwo.\n\n\nShares\n7"
+
+
+def test_the_10_q_corrects_the_period_end_without_fetching_the_release_again(
+    ingest, empty_database, sec, capsys
+):
+    ingest("NVDA")
+    before = stored(empty_database)["2027Q3"]
+    assert before.period_end == date(2026, 10, 25)
+    sec.add_filing(NVDA, "10-Q", "2026-11-18", report="2026-11-01")
+    sec.requests.clear()
+    capsys.readouterr()
+
+    assert ingest("NVDA") == 0
+
+    after = stored(empty_database)["2027Q3"]
+    assert after == before.model_copy(update={"period_end": date(2026, 11, 1)})
+    assert not [url for url in sec.requests if "/Archives/" in url]
+    assert capsys.readouterr().out == (
+        "NVDA: stored nothing new; corrected the Period End of 2027Q3; already had 2027Q2\n"
+    )
+
+
+def test_a_quarter_without_a_release_is_dated_by_its_periodic_report(
+    ingest, empty_database, sec, capsys
+):
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "10-K", "2026-03-24", report="2025-12-31")
+    accession = sec.add_filing(AMD, "10-Q", "2026-05-12", report="2026-03-31")
+
+    assert ingest("AMD") == 0
+
+    note = "2026Q1 (no release, dated by its 10-Q), 2025Q4 (no release, dated by its 10-K)"
+    assert capsys.readouterr().out == f"AMD: stored {note}\n"
+    row = stored(empty_database, "AMD")["2026Q1"]
+    assert (row.accession_number, row.release_text) == (accession, "")
+    assert row.announced_at == datetime(2026, 5, 12, 20, 30, tzinfo=UTC)
+    assert row.period_end == date(2026, 3, 31)
+
+    ingest("AMD")
+    assert capsys.readouterr().out == f"AMD: stored nothing new; already had {note}\n"
+
+    release = sec.add_release(AMD, "2026-05-13", "We made 9.")
+    ingest("AMD")
+
+    assert capsys.readouterr().out.startswith("AMD: stored 2026Q1; already had 2025Q4 (")
+    row = stored(empty_database, "AMD")["2026Q1"]
+    assert row.accession_number == release
+    assert row.release_text.startswith("We made 9.")
+
+
+def test_an_8_k_without_a_press_release_gives_way_to_the_10_q_once_filed(
+    ingest, empty_database, sec, capsys
+):
+    sec.add_release(NVDA, "2027-02-24", documents={})
+
+    assert ingest("NVDA") == 1
+    assert "2027Q4: 8-K" in capsys.readouterr().err
+
+    sec.add_filing(NVDA, "10-K", "2027-02-26", report="2027-01-31")
+
+    assert ingest("NVDA") == 0
+    assert stored(empty_database)["2027Q4"].release_text == ""
+
+
+def test_a_release_filed_late_with_its_10_k_takes_the_10_ks_quarter(
+    ingest, empty_database, sec, capsys
+):
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "10-Q", "2025-11-14", report="2025-09-30")
+    late = sec.add_release(AMD, "2026-04-14", "The year, late.")
+
+    # Until the 10-K is there, it looks like the release of the quarter that ended in March.
+    ingest("AMD")
+    assert stored(empty_database, "AMD")["2026Q1"].accession_number == late
+    capsys.readouterr()
+
+    sec.add_filing(AMD, "10-K", "2026-04-15", report="2025-12-31")
+    assert ingest("AMD") == 0
+
+    assert capsys.readouterr().out == (
+        "AMD: stored 2025Q4; already had 2025Q3 (no release, dated by its 10-Q); "
+        "removed 2026Q1, whose release was another quarter's\n"
+    )
+    rows = stored(empty_database, "AMD")
+    assert rows["2025Q4"].accession_number == late
+    assert "2026Q1" not in rows
+
+
 # --- Failures
 
 
+@pytest.mark.parametrize(
+    ("body", "status", "problem"),
+    [
+        ("gone", 404, "the SEC answered 404 Not Found"),
+        ({"form": []}, 200, "the SEC's list of its Filings has an entry Ingestion cannot read"),
+    ],
+)
+def test_an_unreadable_older_file_of_the_listing_is_one_line(
+    ingest, sec, capsys, body, status, problem
+):
+    submissions = sec.submissions(NVDA)
+    submissions["filings"]["files"] = [{"name": "older.json", "filingTo": "2026-08-01"}]
+    sec.serve(f"https://data.sec.gov/submissions/CIK{NVDA:010d}.json", submissions)
+    sec.serve("https://data.sec.gov/submissions/older.json", body, status)
+
+    assert ingest("NVDA") == 1
+
+    assert capsys.readouterr() == ("", f"signals-ingest-announcements: NVDA: {problem}\n")
+
+
 def test_one_quarters_failure_leaves_the_others(ingest, empty_database, sec, capsys):
-    accession = sec.companies[NVDA][1][4]["accessionNumber"]
+    accession = sec.companies[NVDA][1][2]["accessionNumber"]
     folder = sec.folder(NVDA, accession)
     index = f"{folder}{accession}-index.htm"
     sec.serve(index, index_page("2026-11-17 16:20:15", {"main.htm": "8-K"}))
@@ -445,7 +596,7 @@ def test_one_companys_failure_leaves_the_others(ingest, empty_database, sec, cap
     out, err = capsys.readouterr()
     prefix = "signals-ingest-announcements: "
     assert err.splitlines() == [
-        f"{prefix}AMD: the SEC lists no 8-K with quarterly results for it",
+        f"{prefix}AMD: the SEC lists no 10-Q, 10-K or 8-K with results for it",
         f"{prefix}AAPL: not in the Validation or Watch Group",
         f"{prefix}AVGO: no SEC Company has this ticker",
     ]
@@ -469,13 +620,13 @@ def test_every_company_of_both_groups_is_read_by_default(ingest, capsys):
         (lambda s: s["filings"]["recent"]["form"].pop(), "has an entry Ingestion cannot read"),
         (lambda s: s.update(fiscalYearEnd="1399"), "has an entry Ingestion cannot read"),
         (
-            lambda s: s["filings"]["recent"].update(form=["8-K"] * 5),
+            lambda s: s["filings"]["recent"].update(form=["8-K"] * 3),
             "the SEC lists no 10-Q or 10-K to tell when its quarters end",
         ),
         (
             lambda s: (
                 s.update(fiscalYearEnd=None),
-                s["filings"]["recent"].update(form=["8-K", "10-Q", "8-K", "10-Q", "10-Q"]),
+                s["filings"]["recent"].update(form=["8-K", "10-Q", "8-K"]),
             ),
             "the SEC does not say when its Fiscal Year ends",
         ),
