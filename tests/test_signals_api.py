@@ -81,7 +81,7 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
         "name": "Chipco (made up)",
         "industry": "semiconductors",
         "group": "validation",
-        "quarter": "2027Q3",
+        "fiscal_quarter": "2027Q3",
         "caution_score": 2,
         "flagged": True,
         "signals": [
@@ -100,6 +100,7 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
         ],
         "had_previous_call": True,
         "had_release": True,
+        "newer_unread": None,
     }
 
 
@@ -115,7 +116,9 @@ def test_the_latest_calls_are_ranked_by_score_then_newest(save):
 
     calls = get("/signals/calls?group=validation").json()["calls"]
 
-    assert [(c["ticker"], c["quarter"], c["caution_score"], c["flagged"]) for c in calls] == [
+    assert [
+        (c["ticker"], c["fiscal_quarter"], c["caution_score"], c["flagged"]) for c in calls
+    ] == [
         ("NVDA", "2027Q3", 2, True),
         ("MSFT", "2027Q1", 1, False),
         ("AMD", "2026Q3", 1, False),
@@ -125,6 +128,25 @@ def test_the_latest_calls_are_ranked_by_score_then_newest(save):
     assert [(c["ticker"], c["group"], c["industry"]) for c in watched] == [
         ("OKLO", "watch", "nuclear")
     ]
+
+
+def test_a_newer_announced_quarter_without_a_reading_is_named(save, announcement):
+    save("AMD", 2, "2026Q2", date(2026, 8, 4))
+    save("INTC", 3, "2026Q3", date(2026, 10, 22))
+    at = datetime(2026, 11, 3, 21, tzinfo=UTC)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        for quarter in ("2026Q1", "2026Q3"):
+            update = {"ticker": "AMD", "fiscal_quarter": quarter, "announced_at": at}
+            store.save_announcement(conn, 2, announcement.model_copy(update=update))
+
+    calls = get("/signals/calls?group=validation").json()["calls"]
+
+    amd, intc = sorted(calls, key=lambda call: call["ticker"])
+    assert amd["fiscal_quarter"] == "2026Q2"
+    assert amd["newer_unread"]["fiscal_quarter"] == "2026Q3"
+    assert datetime.fromisoformat(amd["newer_unread"]["announced_at"]) == at
+    assert intc["newer_unread"] is None
+    assert [c["fiscal_quarter"] for c in get("/signals/calls/AMD").json()] == ["2026Q2"]
 
 
 def test_companies_without_a_reading_are_counted_by_industry(save):
@@ -156,7 +178,7 @@ def test_a_companys_calls_are_newest_first(save):
 
     calls = get("/signals/calls/amd").json()
 
-    assert [(c["ticker"], c["quarter"]) for c in calls] == [
+    assert [(c["ticker"], c["fiscal_quarter"]) for c in calls] == [
         ("AMD", "2026Q2"),
         ("AMD", "2026Q1"),
         ("AMD", "2025Q4"),
@@ -275,7 +297,7 @@ def test_a_reading_stored_under_an_old_ticker_is_listed_under_the_current_one(sa
     (listed,) = get("/signals/calls?group=validation").json()["calls"]
     (own,) = get("/signals/calls/NVDA").json()
 
-    assert listed == own
+    assert listed == {**own, "newer_unread": None}
     assert (own["ticker"], own["name"], own["industry"], own["group"]) == (
         "NVDA",
         "Renamed (made up)",
@@ -305,10 +327,11 @@ def test_a_reading_in_an_older_format_is_skipped_and_counted(save):
     assert body["unreadable"] == 3
     # INTC's listed quarter is not its latest; AMD's is.
     assert body["newest_unreadable"] == ["INTC", "NVDA"]
+    assert [c["newer_unread"] for c in body["calls"]] == [None, None]
     # NVDA was read, so its call needs another reading, not another Ingestion.
     chips = body["industries"][0]
     assert chips["companies"] - chips["unread"] == 3
-    assert [c["quarter"] for c in get("/signals/calls/AMD").json()] == ["2026Q3"]
+    assert [c["fiscal_quarter"] for c in get("/signals/calls/AMD").json()] == ["2026Q3"]
 
 
 def test_a_company_with_only_older_readings_is_a_503_naming_the_command(earnings_database):

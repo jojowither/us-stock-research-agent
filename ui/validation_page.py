@@ -7,13 +7,17 @@ from typing import Any
 import streamlit as st
 from api_client import ApiFailed, NothingYet, fetch, plain, sentence
 
+# The names `signals-validate` prints.
 RULES = {
-    "baseline": "Baseline",
-    "baseline_plus_signals": "Baseline plus signals",
+    "baseline": "Published numbers",
+    "baseline_plus_signals": "Numbers + signals",
     "signals_only": "Signals only",
 }
-MAIN_DAYS = 5
-LATER_DAYS = 20
+WEEKS = {
+    "all": "All weeks",
+    "macro": "Fed or inflation weeks",
+    "quiet": "Quiet weeks",
+}
 
 
 @dataclass(frozen=True)
@@ -33,7 +37,7 @@ class Result:
 
 @dataclass(frozen=True)
 class Improvement:
-    """What adding the signals to the baseline changed."""
+    """What adding the signals to the published numbers changed."""
 
     weeks: str
     days: int
@@ -56,10 +60,28 @@ class Report:
     improvements: list[Improvement]
     notes: list[str]
 
-    def improvement(self, weeks: str, days: int) -> Improvement | None:
+    @property
+    def horizons(self) -> list[int]:
+        """The trading days after entry that were measured; the first is the main measure."""
+        return sorted({r.days for r in self.results} | {i.days for i in self.improvements})
+
+    @property
+    def main_days(self) -> int | None:
+        return next(iter(self.horizons), None)
+
+    @property
+    def parts(self) -> list[tuple[str, str, int]]:
+        """Each part of the calls that may have a result: its title, weeks and horizon."""
+        return [
+            (f"{title}, {days} trading days", weeks, days)
+            for days in self.horizons
+            for weeks, title in WEEKS.items()
+        ]
+
+    def improvement(self, weeks: str, days: int | None) -> Improvement | None:
         return next((i for i in self.improvements if (i.weeks, i.days) == (weeks, days)), None)
 
-    def find(self, rule: str, weeks: str, days: int) -> Result | None:
+    def find(self, rule: str, weeks: str, days: int | None) -> Result | None:
         wanted = (rule, weeks, days)
         return next((r for r in self.results if (r.rule, r.weeks, r.days) == wanted), None)
 
@@ -142,7 +164,10 @@ def answer(improvement: Improvement | None) -> str:
     if improvement is None or improvement.change is None:
         return "Too few calls to tell."
     if improvement.newly_avoided == 0:
-        return "The signals changed nothing: they avoided no call that the baseline kept."
+        return (
+            "The signals changed nothing: they avoided no call that the published numbers had "
+            "not already avoided."
+        )
     change, low, high = improvement.change, improvement.low, improvement.high
     if low is None or high is None:
         return "Too few calls to tell."
@@ -224,12 +249,12 @@ def show_intervals(results: list[Result]) -> None:
 
 def show_main(report: Report) -> None:
     st.subheader("Do the signals improve on the published numbers?", anchor=False)
-    improvement = report.improvement("all", MAIN_DAYS)
+    improvement = report.improvement("all", report.main_days)
     st.markdown(f"**{answer(improvement)}**")
     if improvement is not None:
         with st.container(border=True):
             st.metric(
-                f"Change in spread after {MAIN_DAYS} trading days",
+                f"Change in spread after {improvement.days} trading days",
                 points(improvement.change, " pts"),
             )
             st.markdown(f"95% interval: {interval(improvement.low, improvement.high)}")
@@ -247,7 +272,7 @@ def show_main(report: Report) -> None:
     results = [
         result
         for rule in ("baseline", "baseline_plus_signals")
-        if (result := report.find(rule, "all", MAIN_DAYS)) is not None
+        if (result := report.find(rule, "all", report.main_days)) is not None
     ]
     if not results:
         st.caption("The report has no result for this.")
@@ -265,12 +290,9 @@ def show_more(report: Report) -> None:
     st.subheader("More detail", anchor=False)
     others = [
         (title, improvement)
-        for title, weeks, days in (
-            ("All weeks, 20 trading days", "all", LATER_DAYS),
-            ("Fed or inflation weeks, 5 trading days", "macro", MAIN_DAYS),
-            ("Quiet weeks, 5 trading days", "quiet", MAIN_DAYS),
-        )
-        if (improvement := report.improvement(weeks, days)) is not None
+        for title, weeks, days in report.parts
+        if (weeks, days) != ("all", report.main_days)
+        and (improvement := report.improvement(weeks, days)) is not None
     ]
     if others:
         st.markdown("**What adding the signals changed elsewhere**")
@@ -287,18 +309,11 @@ def show_more(report: Report) -> None:
             hide_index=True,
             width="stretch",
         )
-    for title, weeks, days in (
-        ("After 5 trading days, all rules", "all", MAIN_DAYS),
-        ("After 20 trading days", "all", LATER_DAYS),
-        ("Weeks with a Fed decision or an inflation report, 5 trading days", "macro", MAIN_DAYS),
-        ("Quiet weeks, 5 trading days", "quiet", MAIN_DAYS),
-    ):
-        st.markdown(f"**{title}**")
+    for title, weeks, days in report.parts:
         results = [r for rule in RULES if (r := report.find(rule, weeks, days)) is not None]
         if results:
+            st.markdown(f"**{title}**")
             show_table(results)
-        else:
-            st.caption("The report has no result for this.")
 
     st.markdown("**Kept calls after trading costs**")
     st.caption(
@@ -313,7 +328,7 @@ def show_more(report: Report) -> None:
                 "Before costs": points(r.kept_mean),
                 "After costs": points(r.after_costs),
             }
-            for days in (MAIN_DAYS, LATER_DAYS)
+            for days in report.horizons
             for rule in RULES
             if (r := report.find(rule, "all", days)) is not None
         ],
@@ -333,6 +348,7 @@ def show_more(report: Report) -> None:
 
 
 def show_definitions(report: Report) -> None:
+    main = f" The main measure is {report.main_days} trading days." if report.main_days else ""
     with st.expander("Fixed definitions"):
         st.markdown(
             f"""
@@ -341,10 +357,13 @@ def show_definitions(report: Report) -> None:
 - **Entry:** the close of the first trading day after the announcement's date in US Eastern
   time.
 - **Return:** the share's price change minus the average change of the other companies in its
-  industry over the same trading days. The main measure is {MAIN_DAYS} trading days.
-- **Baseline:** earnings per share against the estimate, the outlook in the earnings release,
-  and the share's reaction around the announcement. That reaction is never counted as a result.
-- **Baseline plus signals:** the same, with the caution score from the call added.
+  industry over the same trading days.{main}
+- **Fed or inflation weeks:** calls with a Fed decision or a consumer price report between
+  the announcement and the end of the main measure. The others are quiet.
+- **Published numbers** (the baseline): earnings per share against the estimate, the outlook in
+  the earnings release, and the share's reaction around the announcement. That
+  reaction is never counted as a result.
+- **Numbers + signals:** the same, with the caution score from the call added.
 - **Fixed in advance:** the score's weights and threshold were set before any result was seen.
 """
         )

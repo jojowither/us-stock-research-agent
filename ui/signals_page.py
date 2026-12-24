@@ -34,13 +34,15 @@ class Call:
     ticker: str
     name: str
     industry: str
-    quarter: str
+    fiscal_quarter: str
     announced: str
     score: int
     flagged: bool
     signals: list[Signal]
     had_previous_call: bool
     had_release: bool
+    # The newest announced fiscal quarter and its date, when that one is not read yet.
+    newer_unread: tuple[str, str] | None
 
     @property
     def new_signals(self) -> str:
@@ -76,11 +78,13 @@ def announced_on(announced_at: str | None) -> str:
 
 
 def parse_call(body: dict[str, Any]) -> Call:
+    # Only the list has it: a Company's own calls leave it out.
+    newer = body.get("newer_unread")
     return Call(
         ticker=str(body["ticker"]),
         name=str(body["name"]),
         industry=str(body["industry"]),
-        quarter=str(body["quarter"]),
+        fiscal_quarter=str(body["fiscal_quarter"]),
         announced=announced_on(body["announced_at"]),
         score=int(body["caution_score"]),
         flagged=bool(body["flagged"]),
@@ -95,6 +99,7 @@ def parse_call(body: dict[str, Any]) -> Call:
         ],
         had_previous_call=bool(body["had_previous_call"]),
         had_release=bool(body["had_release"]),
+        newer_unread=newer and (str(newer["fiscal_quarter"]), announced_on(newer["announced_at"])),
     )
 
 
@@ -162,19 +167,27 @@ def show_call(call: Call) -> None:
 
 def summary(call: Call) -> str:
     flag = " · Flagged" if call.flagged else ""
-    return f"{call.quarter} · Announced {call.announced} · Caution score {call.score}{flag}"
+    return f"{call.fiscal_quarter} · Announced {call.announced} · Caution score {call.score}{flag}"
 
 
-def show_company(ticker: str) -> None:
-    calls = fetch(f"/signals/calls/{ticker}", lambda body: [parse_call(call) for call in body])
+def show_company(listed: Call) -> None:
+    calls = fetch(
+        f"/signals/calls/{listed.ticker}", lambda body: [parse_call(call) for call in body]
+    )
     if not calls:
         st.info("No call of this company has been read yet.")
         return
     latest, *earlier = calls
     st.subheader(plain(f"{latest.name} ({latest.ticker})"), anchor=False)
+    if listed.newer_unread is not None:
+        quarter, announced = listed.newer_unread
+        st.warning(
+            f"{quarter} was announced on {announced} and is not read yet. The reading below is of "
+            f"an older fiscal quarter, {latest.fiscal_quarter}."
+        )
     st.caption(summary(latest))
     show_call(latest)
-    st.markdown("#### Earlier quarters")
+    st.markdown("#### Earlier fiscal quarters")
     if not earlier:
         st.caption("No earlier call has been read.")
     for call in earlier:
@@ -195,14 +208,25 @@ def show_progress(industries: list[Industry]) -> None:
 
 
 def show_list(calls: list[Call]) -> None:
+    if late := sum(call.newer_unread is not None for call in calls):
+        have = "has" if late == 1 else "have"
+        st.caption(
+            f"{late} of the companies below {have} a newer announced fiscal quarter that is not "
+            "read yet, so an older one is listed. See the column “Not read yet”."
+        )
     st.dataframe(
         [
             {
                 "Company": f"{call.ticker} · {call.name}",
                 "Score": call.score,
                 "Flagged": "Yes" if call.flagged else "No",
-                "Quarter": call.quarter,
+                "Fiscal quarter": call.fiscal_quarter,
                 "Announced": call.announced,
+                **(
+                    {"Not read yet": call.newer_unread[0] if call.newer_unread else ""}
+                    if late
+                    else {}
+                ),
                 "New signals": call.new_signals,
             }
             for call in calls
@@ -235,8 +259,8 @@ def show_page() -> None:
         message = f"{readings} made in an older format; run `signals-read --redo`."
         if listing.newest_unreadable:
             message += (
-                " For these companies the newest reading is one of them, so the latest quarter "
-                f"is missing here: {', '.join(listing.newest_unreadable)}."
+                " For these companies the newest reading is one of them, so the latest "
+                f"fiscal quarter is missing here: {', '.join(listing.newest_unreadable)}."
             )
         st.warning(message)
     calls = [call for call in listing.calls if chosen in (ALL, call.industry)]
@@ -245,9 +269,11 @@ def show_page() -> None:
         return
     show_list(calls)
 
-    labels = {call.ticker: f"{call.ticker} · {call.name}" for call in calls}
-    ticker = st.selectbox("Company to look at", list(labels), format_func=labels.__getitem__)
-    show_company(ticker)
+    listed = {call.ticker: call for call in calls}
+    ticker = st.selectbox(
+        "Company to look at", list(listed), format_func=lambda t: f"{t} · {listed[t].name}"
+    )
+    show_company(listed[ticker])
 
 
 st.title("Earnings signals")

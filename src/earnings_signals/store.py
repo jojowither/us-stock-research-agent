@@ -4,6 +4,7 @@ savepoint inside an open one), so one Company's failure leaves the others' work 
 from dataclasses import dataclass
 from datetime import date, datetime
 from importlib.resources import files
+from typing import Any
 
 import psycopg
 from psycopg.rows import class_row, dict_row
@@ -249,6 +250,34 @@ def find_readings(conn: psycopg.Connection, ticker: str) -> list[CallReading]:
         (ticker,),
     ).fetchall()
     return [CallReading.model_validate(reading) for (reading,) in rows]
+
+
+@dataclass(frozen=True)
+class QuarterRow:
+    """A quarter of one Company with an announcement, a Call Reading or both."""
+
+    ticker: str
+    name: str
+    fiscal_quarter: FiscalQuarter
+    announced_at: datetime | None
+    # As stored, since one of an older format must not hide the others; None when not read.
+    reading: dict[str, Any] | None
+
+
+def announced_or_read_quarters(conn: psycopg.Connection, tickers: list[str]) -> list[QuarterRow]:
+    """Every quarter of `tickers` that is announced or read, by ticker, newest quarter first."""
+    with conn.cursor(row_factory=class_row(QuarterRow)) as cursor:
+        return cursor.execute(
+            """
+            SELECT c.ticker, c.name, fiscal_quarter, a.announced_at, r.reading
+            FROM earnings.announcements a
+            FULL JOIN earnings.readings r USING (cik, fiscal_quarter)
+            JOIN companies c USING (cik)
+            WHERE c.ticker = ANY(%s)
+            ORDER BY c.ticker, fiscal_quarter DESC
+            """,
+            (tickers,),
+        ).fetchall()
 
 
 def stored_calls(conn: psycopg.Connection) -> list[StoredCall]:
