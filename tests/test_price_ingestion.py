@@ -43,6 +43,72 @@ async def test_with_no_tickers_every_stored_company_is_ingested(
     assert await share_price("WMT", "2026-06-30") == "95.5"
 
 
+def _limited_to(tiingo: httpx.MockTransport, requests: int) -> httpx.MockTransport:
+    """Tiingo with `requests` left in the hour; after them it answers 429."""
+    left = iter(range(requests))
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if next(left, None) is None:
+            return httpx.Response(429)
+        return tiingo.handle_request(request)
+
+    return httpx.MockTransport(respond)
+
+
+async def test_at_the_hourly_limit_the_run_stops_and_the_next_one_starts_with_the_rest(
+    ingest, tiingo, tiingo_prices, capsys
+):
+    assert ingest("AAPL", "JPM", "WMT") == 0
+    for ticker in ("AAPL", "JPM", "WMT"):
+        tiingo_prices[ticker] = list(WMT_PRICES)
+    capsys.readouterr()
+
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 1)) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == "AAPL: stored the prices of 1 Trading Days\n"
+    assert captured.err == (
+        "stock-ingest-prices: Tiingo's hourly limit is reached with 2 Companies left; run "
+        "`uv run stock-ingest-prices` again in an hour\n"
+    )
+
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 2)) == 1
+
+    assert capsys.readouterr().out.splitlines() == [
+        "JPM: stored the prices of 1 Trading Days",
+        "WMT: stored the prices of 1 Trading Days",
+    ]
+
+
+async def test_the_companies_whose_prices_are_oldest_go_first(
+    ingest, ingest_prices, tiingo_prices, capsys
+):
+    assert ingest("AAPL", "JPM", "WMT") == 0
+    tiingo_prices["AAPL"] = [tiingo_day("2026-07-02", 10.0, 10.0)]
+    tiingo_prices["WMT"] = [tiingo_day("2026-07-01", 10.0, 10.0)]
+    assert ingest_prices("AAPL", "WMT") == 0
+    tiingo_prices["JPM"] = list(WMT_PRICES)
+    capsys.readouterr()
+
+    assert ingest_prices() == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(":")[0] for line in lines] == ["JPM", "WMT", "AAPL"]
+
+
+async def test_at_the_hourly_limit_given_tickers_are_named_for_the_next_run(
+    apple_and_walmart, tiingo, capsys
+):
+    capsys.readouterr()
+
+    assert price_ingestion.main(["WMT", "AAPL"], transport=_limited_to(tiingo, 1)) == 1
+
+    assert capsys.readouterr().err == (
+        "stock-ingest-prices: Tiingo's hourly limit is reached with 1 Companies left; run "
+        "`uv run stock-ingest-prices AAPL` again in an hour\n"
+    )
+
+
 async def test_a_rerun_replaces_the_companys_prices(ingest, ingest_prices, tiingo_prices):
     assert ingest("AAPL") == 0
     assert ingest_prices("AAPL") == 0

@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
 from statistics import fmean, quantiles
-from zoneinfo import ZoneInfo
 
-NEW_YORK = ZoneInfo("America/New_York")
+from earnings_signals.calls import EASTERN, eastern_date
+
 # Early closes (13:00, a few days a year) are not modelled: a release between 13:00 and 16:00
 # on one has its reaction measured from the day before.
 MARKET_CLOSE = time(16)
@@ -42,21 +42,16 @@ class Unmeasurable(Exception):
     """A return cannot be computed; the message is the reason, in plain words."""
 
 
-def announcement_date(announced_at: datetime) -> date:
-    """The day of the announcement in US Eastern time, whatever zone the moment is given in."""
-    return announced_at.astimezone(NEW_YORK).date()
-
-
 def close_before(trading_days: Sequence[date], announced_at: datetime) -> date | None:
     """The last Trading Day whose close came strictly before the announcement."""
-    moment = announced_at.astimezone(NEW_YORK)
-    before = [day for day in trading_days if datetime.combine(day, MARKET_CLOSE, NEW_YORK) < moment]
+    moment = announced_at.astimezone(EASTERN)
+    before = [day for day in trading_days if datetime.combine(day, MARKET_CLOSE, EASTERN) < moment]
     return before[-1] if before else None
 
 
 def day_before_announcement(trading_days: Sequence[date], announced_at: datetime) -> date | None:
     """The last Trading Day before the announcement's date."""
-    index = bisect_left(trading_days, announcement_date(announced_at))
+    index = bisect_left(trading_days, eastern_date(announced_at))
     return trading_days[index - 1] if index else None
 
 
@@ -65,7 +60,7 @@ def day_after_announcement(
 ) -> date | None:
     """The entry day, the first Trading Day strictly after the announcement's date, or the one
     `later` Trading Days after it. None when the stored prices do not reach it yet."""
-    index = bisect_right(trading_days, announcement_date(announced_at)) + later
+    index = bisect_right(trading_days, eastern_date(announced_at)) + later
     return trading_days[index] if index < len(trading_days) else None
 
 
