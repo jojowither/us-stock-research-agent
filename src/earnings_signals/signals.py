@@ -11,7 +11,7 @@ from stock_agent.facts import Ticker
 
 # The one model whose readings are validated: its knowledge ends in March 2026, before the first
 # validated call (ADR 0008). A reading by any other model rests on another cutoff.
-VALIDATED_MODEL = "gemini-helium"
+VALIDATED_MODEL = "gemini-3.8-flash"
 # The first announcement date the validation counts, in US Eastern time: after that cutoff.
 VALIDATED_FROM = date(2026, 4, 1)
 
@@ -69,6 +69,8 @@ class CallReading(BaseModel):
     # Without the previous call or the release, "new in the call" rests on less.
     had_previous_call: bool
     had_release: bool
+    # The release it was read with; a corrected one is filed under another number.
+    release_accession: str | None = None
 
 
 # Set on 2026-12-24, before any result was seen. Changing them after looking at a validation

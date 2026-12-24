@@ -12,10 +12,18 @@ import psycopg
 import yaml
 from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter, ValidationError
 
-from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.groups import Group, group_of
-from earnings_signals.reading import can_be_validated, find_release, stored_readings
+from earnings_signals.readings import (
+    CommandFailure,
+    can_be_validated,
+    find_release,
+    find_transcript,
+    require_tables,
+    stored_calls,
+    stored_readings,
+    valid_quarter,
+)
 from earnings_signals.signals import CallReading, CallSignal, Evidence, SignalKind
 from stock_agent import db
 from stock_agent.error_text import first_line
@@ -130,92 +138,90 @@ def main(argv: list[str] | None = None, *, labels: Path = DEFAULT_LABELS) -> int
     )
     commands.add_parser("score", help="compare the filled-in sheet with the readings")
     args = parser.parse_args(argv)
-    if args.command == "score":
-        return _score(labels)
-    return _export(labels, args.count, args.quarter, args.force)
-
-
-def _export(labels: Path, count: int, quarter: str | None, force: bool) -> int:
-    if count < 1:
-        _complain("--count must be at least 1")
-        return 2
-    if labels.exists() and not force:
-        try:
-            has_labels = any(call.touched for call in load_sheet(labels))
-        except ValueError as error:
-            _complain(f"{error}; it may hold labels, so it was kept (--force overwrites it)")
-            return 2
-        if has_labels:
-            _complain(f"{labels} already holds labels, so it was kept (--force overwrites it)")
-            return 2
-
-    def sample(conn: psycopg.Connection) -> list[tuple[CallReading, str]] | None:
-        """The chosen readings with their texts; None when one is in an older format."""
-        eligible = {
-            (call.ticker, call.fiscal_quarter)
-            for call in store.stored_calls(conn)
-            if group_of(call.ticker) is Group.VALIDATION
-            and (can_be_validated(call) if quarter is None else call.fiscal_quarter == quarter)
-        }
-        readings = []
-        for key, reading in stored_readings(conn).items():
-            if key in eligible:
-                if reading is None:
-                    return None
-                readings.append(reading)
-        return [(reading, _call_texts(conn, reading)) for reading in choose(readings, count)]
-
-    result = _from_database(sample)
-    if isinstance(result, int):
-        return result
-    if result is None:
-        _complain(
-            "a stored reading has an outdated format; `uv run signals-read --redo` reads the "
-            "outdated ones again"
-        )
-        return 1
-    if not result:
-        which = f" for {quarter}" if quarter else ""
-        _complain(
-            f"no readings of the Validation Group are stored yet{which}; make them with "
-            "`uv run signals-read`"
-        )
-        return 1
-    chosen = [reading for reading, _ in result]
     try:
-        (labels.parent / CALLS_FOLDER).mkdir(parents=True, exist_ok=True)
-        for reading, text in result:
-            _texts_path(labels, reading).write_text(text, encoding="utf-8")
-        labels.write_text(render_sheet(chosen, labels), encoding="utf-8")
-    except OSError as error:
-        _complain(f"cannot write {labels} ({error.strerror})")
-        return 2
-    print(f"Wrote {len(chosen)} readings to {labels}; fill it in, then run `signals-label score`")
+        if args.command == "score":
+            print(_score(labels))
+        else:
+            print(_export(labels, args.count, valid_quarter(args.quarter), args.force))
+    except CommandFailure as error:
+        print(f"signals-label: {error}", file=sys.stderr)
+        return error.exit_code
     return 0
 
 
-def _from_database[T](query: Callable[[psycopg.Connection], T]) -> T | int:
-    """What `query` reads, or the exit code after saying in one line why it could not."""
+def _export(labels: Path, count: int, quarter: FiscalQuarter | None, force: bool) -> str:
+    """Write the sheet and each call's texts. Returns the line to print."""
+    if count < 1:
+        raise CommandFailure("--count must be at least 1", exit_code=2)
+    if labels.exists() and not force:
+        _refuse_to_lose_labels(labels)
+    chosen = _from_database(lambda conn: _sample(conn, count, quarter))
+    try:
+        (labels.parent / CALLS_FOLDER).mkdir(parents=True, exist_ok=True)
+        for reading, text in chosen:
+            _texts_path(labels, reading).write_text(text, encoding="utf-8")
+        labels.write_text(render_sheet([r for r, _ in chosen], labels), encoding="utf-8")
+    except OSError as error:
+        raise CommandFailure(f"cannot write {labels} ({error.strerror})", exit_code=2) from error
+    return f"Wrote {len(chosen)} readings to {labels}; fill it in, then run `signals-label score`"
+
+
+def _refuse_to_lose_labels(labels: Path) -> None:
+    kept = "so it was kept (--force overwrites it)"
+    try:
+        has_labels = any(call.touched for call in load_sheet(labels))
+    except ValueError as error:
+        raise CommandFailure(f"{error}; it may hold labels, {kept}", exit_code=2) from error
+    if has_labels:
+        raise CommandFailure(f"{labels} already holds labels, {kept}", exit_code=2)
+
+
+def _sample(
+    conn: psycopg.Connection, count: int, quarter: FiscalQuarter | None
+) -> list[tuple[CallReading, str]]:
+    """The chosen readings, each with its call's texts."""
+    eligible = {
+        (call.ticker, call.fiscal_quarter)
+        for call in stored_calls(conn, quarter)
+        if group_of(call.ticker) is Group.VALIDATION
+        and (quarter is not None or can_be_validated(call))
+    }
+    readings = []
+    for key, reading in stored_readings(conn).items():
+        if key not in eligible:
+            continue
+        if reading is None:
+            raise CommandFailure(
+                "a stored reading has an outdated format; `uv run signals-read --redo` reads "
+                "the outdated ones again"
+            )
+        readings.append(reading)
+    if not readings:
+        which = f" for {quarter}" if quarter else ""
+        raise CommandFailure(
+            f"no readings of the Validation Group are stored yet{which}; make them with "
+            "`uv run signals-read`"
+        )
+    return [(reading, _call_texts(conn, reading)) for reading in choose(readings, count)]
+
+
+def _from_database[T](query: Callable[[psycopg.Connection], T]) -> T:
+    """What `query` reads; raises CommandFailure when it cannot."""
     try:
         settings = DatabaseSettings()
     except ValidationError as error:
-        for problem in error.errors():
-            _complain(explain(problem))
-        return 2
+        problems = "; ".join(explain(problem) for problem in error.errors())
+        raise CommandFailure(problems, exit_code=2) from None
     try:
         with db.connect(settings.database_url) as conn:
-            if not store.is_ready(conn):
-                _complain(
-                    "no readings of the Validation Group are stored yet; make them with "
-                    "`uv run signals-read`"
-                )
-                return 1
+            require_tables(conn)
             return query(conn)
     except db.DatabaseUnreachable as error:
-        _complain(str(error))
+        raise CommandFailure(str(error), exit_code=2) from error
     except psycopg.Error as error:
-        _complain(f"the database could not list the readings ({first_line(error)})")
-    return 2
+        raise CommandFailure(
+            f"the database could not list the readings ({first_line(error)})"
+        ) from error
 
 
 def _texts_path(labels: Path, reading: CallReading) -> Path:
@@ -224,14 +230,14 @@ def _texts_path(labels: Path, reading: CallReading) -> Path:
 
 def _call_texts(conn: psycopg.Connection, reading: CallReading) -> str:
     """The call's transcript, then the release, as they are stored now."""
-    transcript = store.find_transcript(conn, reading.ticker, reading.fiscal_quarter)
+    transcript = find_transcript(conn, reading.ticker, reading.fiscal_quarter)
     release = find_release(conn, reading.ticker, reading.fiscal_quarter)
     return "\n\n".join(
         [
             f"EARNINGS CALL: {reading.ticker} {reading.fiscal_quarter}",
             "No transcript is stored." if transcript is None else transcript.text,
             "EARNINGS RELEASE",
-            release or "No earnings release is stored.",
+            "No earnings release is stored." if release is None else release.release_text,
         ]
     )
 
@@ -331,28 +337,24 @@ def _explain_entry(raw: object, loc: tuple[int | str, ...], message: str) -> str
     return f"{where}: {name}: {message}"
 
 
-def _score(labels: Path) -> int:
+def _score(labels: Path) -> str:
     try:
         calls = load_sheet(labels)
     except ValueError as error:
-        _complain(str(error))
-        return 2
+        raise CommandFailure(str(error), exit_code=2) from error
     readings = _from_database(stored_readings)
-    if isinstance(readings, int):
-        return readings
     changed = [
         f"{call.ticker} {call.fiscal_quarter}"
         for call in calls
         if not call.is_about(readings.get((call.ticker, call.fiscal_quarter)))
     ]
     if changed:
-        _complain(
+        raise CommandFailure(
             f"the stored reading differs from the one on the sheet for {', '.join(changed)}; "
-            "remove those entries, or write a new sheet with `signals-label export --force`"
+            "remove those entries, or write a new sheet with `signals-label export --force`",
+            exit_code=2,
         )
-        return 2
-    print(score_report(calls))
-    return 0
+    return score_report(calls)
 
 
 def score_report(calls: Sequence[LabelledCall]) -> str:
@@ -380,7 +382,3 @@ def score_report(calls: Sequence[LabelledCall]) -> str:
 def _share(answers: Sequence[bool]) -> str:
     share = f"{sum(answers)}/{len(answers)}"
     return f"{share} ({sum(answers) / len(answers):.0%})" if answers else share
-
-
-def _complain(problem: str) -> None:
-    print(f"signals-label: {problem}", file=sys.stderr)
