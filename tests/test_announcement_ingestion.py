@@ -12,6 +12,7 @@ from conftest import TEST_SEC_USER_AGENT
 from earnings_signals import announcement_ingestion, store
 from earnings_signals.announcement_ingestion import (
     has_statements,
+    is_full_length,
     name_quarter,
     release_text,
     stated_period_end,
@@ -435,9 +436,6 @@ def test_a_two_row_table_header_does_not_make_a_date_of_two_columns():
         ("Consolidated balance sheets\n\nCondensed consolidated statements of operations", 1),
         ("Balance Sheets\nIncome Statements", 1),
         ("Statement of Financial Position\n\nStatement of Income (Loss)", 1),
-        ("A letter to shareholders. Our net loss narrowed again. " * 200, 1),
-        ("A letter to shareholders about our long and winding history. " * 200, 0),
-        ("We expect net income to rise. Net income and net loss are estimates. " * 3, 0),
         ("We have not completed our balance sheet or income statement", 0),
         ("Estimates.\n\nOur Balance Sheet and Income Statement may still change.", 0),
         ("Balance Sheet and Cash Flow\n\nWe expect revenue of 9.", 0),
@@ -445,6 +443,112 @@ def test_a_two_row_table_header_does_not_make_a_date_of_two_columns():
 )
 def test_financial_statements_are_known_by_their_headings(text, expected):
     assert has_statements(text) is bool(expected)
+
+
+LETTER = "A letter to shareholders. Our net loss narrowed again. " * 200
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (LETTER, True),
+        ("A letter to shareholders about our long and winding history. " * 200, False),
+        ("We expect net income to rise. Net income and net loss are estimates. " * 3, False),
+        ("Chipco announces a financing and preliminary third quarter results. " + LETTER, False),
+        ("Chipco gives estimated unaudited revenue for the quarter. " + LETTER, False),
+        ("Our results for the quarter are preliminary. " + LETTER, False),
+        # Not about the results, or not in the opening.
+        ("We received a preliminary permit. " + LETTER, True),
+        (LETTER + "These results are preliminary.", True),
+    ],
+)
+def test_a_letter_as_long_and_full_of_results_as_a_release_is_one(text, expected):
+    assert is_full_length(text) is expected
+
+
+def add_letter(sec, filed: str, words: str = "Results.") -> str:
+    """An 8-K as long as a full release, without the headings of financial statements."""
+    return sec.add_release(AMD, filed, f"{words} {LETTER}", statements=False)
+
+
+def chosen(database: str) -> str:
+    return stored(database, "AMD")["2026Q3"].accession_number
+
+
+@pytest.fixture
+def amd(sec) -> None:
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "10-K", "2026-02-20", report="2025-12-31")
+
+
+def test_long_preliminary_results_do_not_block_the_release(ingest, empty_database, sec, amd):
+    first = add_letter(sec, "2026-10-12", "Chipco raises funds.")
+    ingest("AMD")
+    assert chosen(empty_database) == first
+
+    # Before the 10-Q, the latest letter; whenever it comes, one with statements.
+    second = add_letter(sec, "2026-11-09")
+    ingest("AMD")
+    assert chosen(empty_database) == second
+
+    real = sec.add_release(AMD, "2026-11-10", "We made 9.")
+    ingest("AMD")
+    assert chosen(empty_database) == real
+
+
+def test_statements_are_looked_for_past_a_long_letter(ingest, empty_database, sec, amd):
+    add_letter(sec, "2026-10-12")
+    real = sec.add_release(AMD, "2026-11-09", "We made 9.")
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == real
+
+
+@pytest.mark.parametrize("stepwise", [True, False])
+def test_the_letter_closest_to_the_10_q_is_the_release(ingest, empty_database, sec, amd, stepwise):
+    add_letter(sec, "2026-10-12")
+    real = add_letter(sec, "2026-11-09")
+    add_letter(sec, "2026-11-13")
+    if stepwise:
+        ingest("AMD")
+    sec.add_filing(AMD, "10-Q", "2026-11-10", report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    assert chosen(empty_database) == real
+
+
+@pytest.mark.parametrize(("filed", "taken"), [("2026-11-14", True), ("2026-11-15", False)])
+def test_a_letter_well_after_the_10_q_is_not_the_release(
+    ingest, empty_database, sec, amd, filed, taken
+):
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-11-10", report="2026-09-30")
+    letter = add_letter(sec, filed)
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == (letter if taken else ten_q)
+
+
+def test_a_settled_choice_is_not_downloaded_again_until_another_filing_comes(
+    ingest, empty_database, sec, amd
+):
+    add_letter(sec, "2026-10-12")
+    settled = add_letter(sec, "2026-11-09")
+    add_letter(sec, "2026-11-13")
+    sec.add_filing(AMD, "10-Q", "2026-11-10", report="2026-09-30")
+    ingest("AMD")
+    sec.requests.clear()
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == settled
+    assert not [url for url in sec.requests if "/Archives/" in url]
+
+    real = sec.add_release(AMD, "2026-11-14", "We made 9.")
+    ingest("AMD")
+    assert chosen(empty_database) == real
 
 
 def test_a_table_left_open_and_a_hidden_paragraph_left_open_lose_no_text():

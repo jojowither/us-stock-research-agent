@@ -53,6 +53,17 @@ MAX_QUARTER_DAYS = 120
 # A 53rd week moves a quarter's end by up to a week from 13 weeks after the last one.
 PERIOD_END_MARGIN = 8
 
+# The Filings each stored quarter was chosen from, so that the same ones are not downloaded
+# again to make the same choice.
+CHOICES_TABLE = """
+CREATE TABLE IF NOT EXISTS earnings.announcement_choices (
+    cik bigint NOT NULL REFERENCES companies (cik),
+    fiscal_quarter text NOT NULL,
+    accession_numbers text[] NOT NULL,
+    PRIMARY KEY (cik, fiscal_quarter)
+)
+"""
+
 EASTERN = ZoneInfo("America/New_York")
 
 
@@ -98,6 +109,7 @@ def main(
     ):
         try:
             store.apply_schema(conn)
+            conn.execute(CHOICES_TABLE)
         except psycopg.Error as error:
             _complain(f"the database refused the schema ({first_line(error)})")
             return 2
@@ -168,6 +180,7 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
     try:
         store.add_company(conn, company)
         known = {a.fiscal_quarter: a for a in store.find_announcements(conn, company.ticker)}
+        chosen_from = _choices(conn, company.cik)
     except psycopg.Error as error:
         raise _database_failure("could not look up its releases", error) from error
     texts = {a.accession_number: a.release_text for a in known.values()}
@@ -192,12 +205,17 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
             break
         before = None if quarter.name in misplaced else known.get(quarter.name)
         try:
-            after = _best(sec, company, quarter, before)
+            settled = chosen_from.get(quarter.name) == quarter.filings
+            after = _best(sec, company, quarter, before, settled=settled)
             if after is None:
                 outcome.preliminary.append(quarter.name)
                 continue
+            with conn.transaction():
+                if after != before:
+                    store.save_announcement(conn, company.cik, after)
+                if not settled:
+                    _save_choice(conn, company.cik, quarter)
             if after != before:
-                store.save_announcement(conn, company.cik, after)
                 written.add(quarter.name)
         except IngestionFailure as error:
             outcome.failures.append(f"{quarter.name}: {error}")
@@ -230,15 +248,21 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
 
 
 def _best(
-    sec: httpx.Client, company: Company, quarter: ReportedQuarter, stored: Announcement | None
+    sec: httpx.Client,
+    company: Company,
+    quarter: ReportedQuarter,
+    stored: Announcement | None,
+    *,
+    settled: bool,
 ) -> Announcement | None:
-    """The stored announcement, unless the SEC now has a strictly better one."""
+    """The stored announcement, unless the SEC now has a strictly better one. When `settled`,
+    it was already chosen from the same Filings, so none is fetched."""
     if stored is None:
         return _announcement(sec, company, quarter)
-    rank = quarter.rank(stored)
-    if rank < Rank.STATEMENTS and (quarter.candidates or rank is Rank.UNSUPPORTED):
+    merit = quarter.merit(stored)
+    if merit[0] < Rank.STATEMENTS and not settled:
         found = _announcement(sec, company, quarter)
-        if found is not None and quarter.rank(found) > rank:
+        if found is not None and quarter.merit(found) > merit:
             return found
     if quarter.periodic is None:
         return stored  # The release's own date is better than another estimate.
@@ -253,6 +277,27 @@ def _misplaced(
     owner = {f.accession_number: quarter.name for quarter in quarters for f in quarter.candidates}
     owners = {name: owner.get(a.accession_number, name) for name, a in known.items()}
     return {name: owner for name, owner in owners.items() if owner != name}
+
+
+def _choices(conn: psycopg.Connection, cik: int) -> dict[FiscalQuarter, list[str]]:
+    rows = conn.execute(
+        "SELECT fiscal_quarter, accession_numbers FROM earnings.announcement_choices"
+        " WHERE cik = %s",
+        (cik,),
+    ).fetchall()
+    return dict(rows)
+
+
+def _save_choice(conn: psycopg.Connection, cik: int, quarter: ReportedQuarter) -> None:
+    conn.execute(
+        """
+        INSERT INTO earnings.announcement_choices (cik, fiscal_quarter, accession_numbers)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (cik, fiscal_quarter) DO UPDATE
+        SET accession_numbers = EXCLUDED.accession_numbers
+        """,
+        (cik, quarter.name, quarter.filings),
+    )
 
 
 def _remove(conn: psycopg.Connection, cik: int, quarter: FiscalQuarter) -> None:
@@ -364,8 +409,9 @@ class Rank(IntEnum):
 
     UNSUPPORTED = 0  # No longer what the SEC's listing suggests.
     PERIODIC = 1  # The 10-Q or 10-K, for a quarter without a release.
-    WORDS = 2  # A release without financial statements, next to the 10-Q or 10-K.
-    STATEMENTS = 3
+    WORDS = 2  # A short release without financial statements, next to the 10-Q or 10-K.
+    LONG = 3  # One as long as a full release, but without the headings of statements.
+    STATEMENTS = 4
 
 
 @dataclass(frozen=True)
@@ -379,15 +425,36 @@ class ReportedQuarter:
     periodic: ListedFiling | None
     candidates: list[ListedFiling]  # Oldest first.
 
-    def rank(self, announcement: Announcement) -> Rank:
-        if has_statements(announcement.release_text):
-            return Rank.STATEMENTS
+    @property
+    def filings(self) -> list[str]:
+        """The accession numbers of everything the choice of a release rests on."""
+        filings = [*self.candidates, *([self.periodic] if self.periodic else [])]
+        return sorted(f.accession_number for f in filings)
+
+    def merit(self, announcement: Announcement) -> tuple[Rank, int]:
+        """The announcement's rank, and what decides between two of the same: more is better."""
         accession = announcement.accession_number
-        if any(f.accession_number == accession and self.vouches_for(f) for f in self.candidates):
-            return Rank.WORDS
+        if has_statements(announcement.release_text):
+            return Rank.STATEMENTS, 0
+        filing = next((f for f in self.candidates if f.accession_number == accession), None)
+        if filing is not None:
+            return self.merit_of(filing, announcement.release_text)
         if self.periodic is not None and self.periodic.accession_number == accession:
-            return Rank.PERIODIC
-        return Rank.UNSUPPORTED
+            return Rank.PERIODIC, 0
+        return Rank.UNSUPPORTED, 0
+
+    def merit_of(self, filing: ListedFiling, text: str) -> tuple[Rank, int]:
+        if has_statements(text):
+            return Rank.STATEMENTS, 0
+        if is_full_length(text):
+            if self.periodic is None:
+                return Rank.LONG, filing.filed_on.toordinal()
+            days_after = (filing.filed_on - self.periodic.filed_on).days
+            if days_after <= SAME_REPORT.days:
+                return Rank.LONG, -abs(days_after)
+        elif self.vouches_for(filing):
+            return Rank.WORDS, 0
+        return Rank.UNSUPPORTED, 0
 
     def vouches_for(self, filing: ListedFiling) -> bool:
         """Whether an 8-K without statements is this quarter's release: only when the 10-Q or
@@ -528,8 +595,9 @@ def _announcement(
 
     Preliminary results, a repeated outlook and a correction come under Item 2.02 too. The
     release is the first 8-K with financial statements: that is when the results became
-    public, whatever was corrected later. One that has none must have its 10-Q or 10-K
-    right behind it."""
+    public, whatever was corrected later. Next best is one as long as a release: the closest
+    to the 10-Q or 10-K, or the latest before that is filed. A short one must have the 10-Q
+    or 10-K right behind it."""
     releases: list[_Release] = []
     missing: _NoRelease | None = None
     for filing in quarter.candidates:
@@ -542,16 +610,19 @@ def _announcement(
         if has_statements(release.text):
             break
     else:
+        merits = [(quarter.merit_of(r.filing, r.text), r) for r in releases]
+        best = max((merit for merit, _ in merits), default=(Rank.UNSUPPORTED, 0))
         periodic = quarter.periodic
-        if periodic is None:
-            if not releases and missing is not None:
-                raise missing
-            return None
-        vouched = [r for r in releases if quarter.vouches_for(r.filing)]
-        if vouched:
-            release = vouched[-1]
-        else:
+        if best[0] > Rank.PERIODIC:
+            equals = [release for merit, release in merits if merit == best]
+            # The last short one before the 10-Q, but the first of two letters around it.
+            release = equals[-1] if best[0] is Rank.WORDS else equals[0]
+        elif periodic is not None:
             release = _Release(periodic, _index(sec, company.cik, periodic).accepted_at, "")
+        elif not releases and missing is not None:
+            raise missing
+        else:
+            return None
     period_end = quarter.period_end
     if quarter.periodic is None:
         period_end = stated_period_end(release.text, period_end)
@@ -598,7 +669,7 @@ def _release(sec: httpx.Client, cik: int, filing: ListedFiling) -> _Release:
     texts: list[str] = []
     for name in index.press_exhibits:
         texts.append(release_text(_document(sec, cik, filing, name)))
-        if has_statements(texts[-1]):
+        if has_statements(texts[-1]) or is_full_length(texts[-1]):
             # A short 99.1 may only point to the shareholder letter or tables in 99.2.
             return _Release(filing, index.accepted_at, "\n\n".join(filter(None, texts)))
     text = next(filter(None, texts), None)
@@ -626,19 +697,39 @@ _RESULT = re.compile(
 
 
 def has_statements(text: str) -> bool:
-    """Whether the text is a full Earnings Release: it holds the financial statements, or is as
-    long and as full of results as one. Words about statements to come are not enough."""
+    """Whether the text holds the financial statements, not only words about them."""
     headings = [
         line
         for line in text.splitlines()
         if not line.endswith((".", ",", ";", "!", "?")) and len(line.split()) <= HEADING_MAX_WORDS
     ]
-    if any(map(_BALANCE_SHEET.search, headings)) and any(map(_INCOME_STATEMENT.search, headings)):
-        return True
-    # A shareholder letter or an unusual heading: thirteen of the ninety Companies had no line
-    # like the ones above. All but one of 434 real releases were 13,000 characters or longer
-    # and named their profit or loss at least four times; preliminary results are short.
-    return len(text) >= FULL_RELEASE_LENGTH and len(_RESULT.findall(text)) >= FULL_RELEASE_RESULTS
+    return any(map(_BALANCE_SHEET.search, headings)) and any(
+        map(_INCOME_STATEMENT.search, headings)
+    )
+
+
+OPENING_LENGTH = 1_500
+_RESULT_WORD = r"(?:results|revenues?|earnings|(?:income|loss)(?:es)?|financial)\b"
+# "preliminary third quarter results", "our results for the quarter are preliminary".
+_PRELIMINARY = re.compile(
+    rf"\b(?:preliminary|estimated)\b[^.;\n]{{0,60}}?\b{_RESULT_WORD}"
+    rf"|\b{_RESULT_WORD}[^.;\n]{{0,60}}?\b(?:is|are)\s(?:\w+\s)?(?:preliminary|estimate[sd]?)\b",
+    re.IGNORECASE,
+)
+
+
+def is_full_length(text: str) -> bool:
+    """Whether the text is as long and as full of results as an Earnings Release, such as a
+    shareholder letter or one with unusual headings, and does not open as an estimate.
+
+    Thirteen of the ninety Companies had no headings has_statements knows. All but one of 434
+    real releases were 13,000 characters or longer and named their profit or loss at least
+    four times. An 8-K about a financing may be long too, so this is weaker evidence."""
+    return (
+        len(text) >= FULL_RELEASE_LENGTH
+        and len(_RESULT.findall(text)) >= FULL_RELEASE_RESULTS
+        and not _PRELIMINARY.search(text[:OPENING_LENGTH])
+    )
 
 
 # On one line only: a header's second row, "2026 2025", does not belong to one date.
