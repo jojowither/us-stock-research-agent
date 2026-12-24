@@ -190,6 +190,25 @@ def test_a_call_without_the_other_texts_is_read_alone(earnings_database, transcr
     assert stored.release_guidance is Guidance.NONE
 
 
+def test_an_empty_release_is_no_release(earnings_database, transcript, announcement):
+    """An announcement without a text: the Company published no release through the SEC."""
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_announcement(conn, 1, announcement.model_copy(update={"release_text": ""}))
+    cites_release = signal()
+    cites_release["evidence"] = [*cites_release["evidence"], {"source": "release", "quote": "x"}]
+    gemini = FakeGemini(found(cites_release), found(signal(), guidance="lowered"))
+
+    assert read(gemini) == 0
+
+    assert "<release>\n" not in gemini.requests[0]
+    assert "No <release> is available." in gemini.requests[0]
+    assert "cites release, which was not given to you" in gemini.requests[1]
+    stored = readings(earnings_database)["2027Q3"]
+    assert not stored.had_release
+    assert stored.release_guidance is Guidance.NONE
+
+
 def test_a_quote_that_is_not_in_the_call_is_sent_back_and_the_corrected_one_stored(
     stored_call, capfd
 ):

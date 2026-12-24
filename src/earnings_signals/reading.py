@@ -540,6 +540,8 @@ def _texts(conn: psycopg.Connection, call: StoredCall) -> CallTexts:
             announcement.release_text
             for announcement in store.find_announcements(conn, call.ticker)
             if announcement.fiscal_quarter == call.fiscal_quarter
+            # Empty when the Company published no release through the SEC.
+            and announcement.release_text.strip()
         ),
         None,
     )
