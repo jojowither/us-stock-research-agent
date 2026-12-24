@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from earnings_signals import macro_events, store
 from earnings_signals.calls import Announcement, EpsResult
+from earnings_signals.reading import instructions_hash
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
@@ -34,7 +35,13 @@ from earnings_signals.returns import (
     spread_change_interval,
     spread_interval,
 )
-from earnings_signals.signals import VALIDATED_MODEL, CallReading, Guidance, is_flagged
+from earnings_signals.signals import (
+    VALIDATED_FROM,
+    VALIDATED_MODEL,
+    CallReading,
+    Guidance,
+    is_flagged,
+)
 from earnings_signals.universe import VALIDATION_GROUP
 from earnings_signals.validation_report import (
     Improvement,
@@ -51,9 +58,8 @@ from stock_agent.settings import DatabaseSettings, explain
 # the command: trying values until one looks good would fit the test to the past (ADR 0008).
 
 # The first day after the model's knowledge cutoff (March 2026), as a US Eastern date.
-ANNOUNCED_FROM = date(2026, 4, 1)
 # Long enough before it to hold the close that the first announcement's reaction starts from.
-PRICES_FROM = ANNOUNCED_FROM - timedelta(days=14)
+PRICES_FROM = VALIDATED_FROM - timedelta(days=14)
 # A week is the main measure: soon enough after the call to be about it. A month is secondary.
 MAIN_HORIZON = 5
 SECONDARY_HORIZON = 20
@@ -105,7 +111,7 @@ class MeasuredCall:
 class Stored:
     """The Validation Group's rows, by ticker."""
 
-    # Only those from ANNOUNCED_FROM on.
+    # Only those from VALIDATED_FROM on.
     announcements: dict[str, list[Announcement]]
     readings: dict[str, list[CallReading]]
     eps_results: dict[str, list[EpsResult]]
@@ -116,9 +122,9 @@ class Stored:
     undated_readings: int
 
 
-def main(argv: list[str] | None = None, *, instructions_hash: str | None = None) -> int:
-    """Validate the stored calls. With `instructions_hash`, only readings made under those
-    instructions count: under others the same words may be read differently."""
+def main(argv: list[str] | None = None) -> int:
+    """Validate the stored calls. Only readings made under the current instructions count:
+    under others the same words may be read differently."""
     parser = argparse.ArgumentParser(
         prog="signals-validate",
         description="Measure the Call Signals against the published numbers, from the stored "
@@ -134,7 +140,7 @@ def main(argv: list[str] | None = None, *, instructions_hash: str | None = None)
         return 2
     try:
         with db.connect(settings.database_url) as conn:
-            summary = _validate(conn, instructions_hash)
+            summary = _validate(conn, instructions_hash())
     except db.DatabaseUnreachable as error:
         print(f"signals-validate: {error}", file=sys.stderr)
         return 2
@@ -148,7 +154,7 @@ def main(argv: list[str] | None = None, *, instructions_hash: str | None = None)
     return 0
 
 
-def _validate(conn: psycopg.Connection, instructions_hash: str | None) -> str:
+def _validate(conn: psycopg.Connection, instructions: str) -> str:
     """Store a new Validation Report. Returns its summary; raises ValidationFailure."""
     if not store.is_ready(conn):
         raise ValidationFailure(
@@ -164,14 +170,14 @@ def _validate(conn: psycopg.Connection, instructions_hash: str | None) -> str:
         ) from None
     if not any(stored.announcements.values()):
         raise ValidationFailure(
-            f"no Validation Group announcement from {ANNOUNCED_FROM} on is stored; run "
+            f"no Validation Group announcement from {VALIDATED_FROM} on is stored; run "
             "`uv run signals-ingest-announcements` first"
         )
     if not stored.trading_days:
         raise ValidationFailure(
             "no Validation Group prices are stored; run `uv run stock-ingest-prices` first"
         )
-    calls, excluded = measure(stored, instructions_hash=instructions_hash)
+    calls, excluded = measure(stored, instructions=instructions)
     report = build_report(calls, excluded, datetime.now(UTC))
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
@@ -194,7 +200,7 @@ def _load(conn: psycopg.Connection) -> Stored:
             ticker: [
                 announcement
                 for announcement in announcements[ticker]
-                if announcement_date(announcement.announced_at) >= ANNOUNCED_FROM
+                if announcement_date(announcement.announced_at) >= VALIDATED_FROM
             ]
             for ticker in tickers
         },
@@ -210,9 +216,7 @@ def _load(conn: psycopg.Connection) -> Stored:
     )
 
 
-def measure(
-    stored: Stored, *, instructions_hash: str | None = None
-) -> tuple[list[MeasuredCall], dict[str, int]]:
+def measure(stored: Stored, *, instructions: str) -> tuple[list[MeasuredCall], dict[str, int]]:
     """Every call that can be measured at the main horizon, and the others counted by the
     first reason that rules each one out."""
     calls: list[MeasuredCall] = []
@@ -223,7 +227,7 @@ def measure(
         for ticker in industry:
             for announcement in stored.announcements[ticker]:
                 try:
-                    calls.append(_measure_call(stored, announcement, industry, instructions_hash))
+                    calls.append(_measure_call(stored, announcement, industry, instructions))
                 except Unmeasurable as reason:
                     excluded[str(reason)] += 1
     return calls, dict(excluded)
@@ -233,12 +237,12 @@ def _measure_call(
     stored: Stored,
     announcement: Announcement,
     industry: Sequence[str],
-    instructions_hash: str | None,
+    instructions: str,
 ) -> MeasuredCall:
     """Measure one call; raises Unmeasurable with the reason it is left out."""
     ticker = announcement.ticker
     announced_on = announcement_date(announcement.announced_at)
-    reading = _usable_reading(stored.readings[ticker], announcement, instructions_hash)
+    reading = _usable_reading(stored.readings[ticker], announcement, instructions)
 
     days = stored.trading_days
     entry = day_after_announcement(days, announcement.announced_at)
@@ -291,7 +295,7 @@ def _measure_call(
 
 
 def _usable_reading(
-    readings: list[CallReading], announcement: Announcement, instructions_hash: str | None
+    readings: list[CallReading], announcement: Announcement, instructions: str
 ) -> CallReading:
     """The call's reading; raises Unmeasurable when there is none the validation may use."""
     quarter = announcement.fiscal_quarter
@@ -300,7 +304,7 @@ def _usable_reading(
         raise Unmeasurable("no reading")
     if reading.model != VALIDATED_MODEL:
         raise Unmeasurable("read by another model")
-    if instructions_hash is not None and reading.instructions_hash != instructions_hash:
+    if reading.instructions_hash != instructions:
         raise Unmeasurable("read under other instructions")
     # Without either text, "new in the call" was judged against less than for other calls.
     if not reading.had_release:
@@ -374,7 +378,7 @@ def build_report(
 ) -> ValidationReport:
     return ValidationReport(
         created_at=created_at,
-        announced_from=ANNOUNCED_FROM,
+        announced_from=VALIDATED_FROM,
         announced_to=max((call.announced_on for call in calls), default=None),
         calls=len(calls),
         excluded=excluded,

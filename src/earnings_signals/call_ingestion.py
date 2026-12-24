@@ -24,6 +24,7 @@ from pydantic import BaseModel, ValidationError
 from earnings_signals import store
 from earnings_signals.calls import Announcement, EpsResult, FiscalQuarter, Transcript, Turn
 from earnings_signals.settings import CallIngestSettings
+from earnings_signals.signals import VALIDATED_FROM
 from earnings_signals.universe import Group, companies, group_of
 from stock_agent import db
 from stock_agent.db import Company
@@ -42,8 +43,6 @@ EASTERN = ZoneInfo("America/New_York")
 # A transcript can appear days after its call; a month later it is not coming.
 TRANSCRIPT_RECHECK_DAYS = 3
 TRANSCRIPT_EXPECTED_DAYS = 30
-# The first announcements the validation measures (ADR 0008).
-EPS_NEEDED_FROM = date(2026, 4, 1)
 EPS_MATCH_DAYS = 3
 EPS_RECHECK_DAYS = 7
 EPS_EXPECTED_DAYS = 60
@@ -313,7 +312,7 @@ def _eps_is_due(
     without = [
         announcement.announced_at
         for announcement in announcements
-        if _eastern_date(announcement.announced_at) >= EPS_NEEDED_FROM
+        if _eastern_date(announcement.announced_at) >= VALIDATED_FROM
         and not any(_covers(result, announcement) for result in results)
     ]
     if last_answered is None or not without:

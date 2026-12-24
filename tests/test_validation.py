@@ -8,6 +8,7 @@ import pytest
 
 from earnings_signals import macro_events, store, validation
 from earnings_signals.calls import Announcement, EpsResult
+from earnings_signals.reading import instructions_hash
 from earnings_signals.signals import (
     VALIDATED_MODEL,
     CallReading,
@@ -110,7 +111,7 @@ class Market:
                 release_guidance=guidance,
                 signals=[delay] if flagged else [],
                 model=VALIDATED_MODEL,
-                instructions_hash="test",
+                instructions_hash=instructions_hash(),
                 had_previous_call=True,
                 had_release=True,
             ).model_copy(update=reading_fields)
@@ -279,18 +280,16 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
     ]
 
 
-def test_only_readings_under_the_given_instructions_are_pooled(conn):
+def test_only_readings_under_the_current_instructions_are_pooled(conn):
     market = Market(conn, last=date(2026, 5, 12))
     market.announce("NVDA", MONDAYS[0])
     market.announce("AMD", MONDAYS[0], instructions_hash="older")
     market.save_prices()
 
-    assert validation.main([], instructions_hash="test") == 0
+    assert validation.main([]) == 0
+
     report = latest_report(conn)
     assert (report.calls, report.excluded) == (1, {"read under other instructions": 1})
-
-    assert validation.main([]) == 0
-    assert latest_report(conn).calls == 2
 
 
 @pytest.mark.parametrize(("pre_market", "avoided"), [(True, 1), (False, 0)])

@@ -1,6 +1,7 @@
 """A Call Reading: the Call Signals a model found in an Earnings Call, and the fixed formula
 that scores them (ADR 0008)."""
 
+from datetime import date
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -11,6 +12,8 @@ from stock_agent.facts import Ticker
 # The one model whose readings are validated: its knowledge ends in March 2026, before the first
 # validated call (ADR 0008). A reading by any other model rests on another cutoff.
 VALIDATED_MODEL = "gemini-helium"
+# The first announcement date the validation counts, in US Eastern time: after that cutoff.
+VALIDATED_FROM = date(2026, 4, 1)
 
 
 class SignalKind(StrEnum):

@@ -9,7 +9,7 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,7 @@ from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter, StoredCall, previous_quarter
 from earnings_signals.evidence import CallTexts, evidence_problems, without_added_marks
 from earnings_signals.settings import ReadingSettings
-from earnings_signals.signals import CallReading, CallSignal, Guidance
+from earnings_signals.signals import VALIDATED_FROM, CallReading, CallSignal, Guidance
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -48,9 +48,6 @@ from stock_agent.tracing import Tracing
 
 TRACE_NAME = "signals-read"
 EASTERN = ZoneInfo("America/New_York")
-# The first announcement date the validation counts, after the model's cutoff (ADR 0008).
-# Earlier calls only serve as the previous call.
-ANNOUNCED_FROM = date(2026, 4, 1)
 DEFAULT_CONCURRENCY = 3
 # Each correction sends every text again: three requests for a call at most, or twelve when
 # the provider also fails as often as REQUEST_RETRIES allows, since each retry starts over.
@@ -474,7 +471,7 @@ def _parser() -> argparse.ArgumentParser:
         "--quarter",
         metavar="2027Q3",
         help="read only this fiscal quarter, also calls the default leaves out: announced before "
-        f"{ANNOUNCED_FROM}, or without a stored announcement or previous call",
+        f"{VALIDATED_FROM}, or without a stored announcement or previous call",
     )
     parser.add_argument(
         "--redo",
@@ -515,7 +512,7 @@ def can_be_validated(call: StoredCall) -> bool:
     """Whether the validation can count the call, by its announcement's date in New York."""
     return (
         call.announced_at is not None
-        and call.announced_at.astimezone(EASTERN).date() >= ANNOUNCED_FROM
+        and call.announced_at.astimezone(EASTERN).date() >= VALIDATED_FROM
     )
 
 
