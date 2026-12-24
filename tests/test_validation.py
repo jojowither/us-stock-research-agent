@@ -324,6 +324,23 @@ def test_a_pre_market_result_of_another_day_does_not_move_the_reaction(conn):
     assert result(latest_report(conn), Rule.BASELINE).avoided == 0
 
 
+@pytest.mark.parametrize(("days_earlier", "counted"), [(1, 1), (0, 0)])
+def test_a_release_accepted_on_a_later_day_is_counted_in_the_notes(conn, days_earlier, counted):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    conn.execute(
+        "UPDATE earnings.eps_results SET reported_on = reported_on - %s::int", [days_earlier]
+    )
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert (
+        "Accepted by the SEC on a later day than the results were reported, so the reaction may "
+        f"miss the first move: {counted} of 1."
+    ) in latest_report(conn).notes
+
+
 def test_two_calls_in_the_same_days_are_in_each_others_peer_mean(conn):
     market = Market(conn, last=date(2026, 5, 12))
     market.announce("NVDA", MONDAYS[0])

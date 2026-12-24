@@ -91,6 +91,9 @@ class MeasuredCall:
     peer_announced: bool
     # The reaction starts a day earlier than the SEC's time says: the release came pre-market.
     pre_market_start: bool
+    # The SEC accepted the release on a later day than the EPS source says it was reported, so
+    # the reaction may start after the news.
+    accepted_later: bool
     model: str
 
     def return_at(self, horizon: int) -> float | None:
@@ -282,6 +285,7 @@ def _measure_call(
             for other in stored.announcements[peer]
         ),
         pre_market_start=pre_market_start,
+        accepted_later=eps_result is not None and eps_result.reported_on < announced_on,
         model=reading.model,
     )
 
@@ -450,8 +454,9 @@ NOT_CORRECTED_FOR = [
     f"{SECONDARY_HORIZON} days. Only calls of the same week are treated as related, so the "
     "intervals may be too narrow.",
     "Not corrected for: with this few calls an interval leaves out zero by chance more often "
-    "than the 5 times in 100 that 95% promises: 8 to 15 times in 100 in our simulations of "
-    "signals without any effect. Several intervals are shown, which adds to that.",
+    "than the 5 times in 100 that 95% promises: about 9 to 17 times in 100 in our simulations of "
+    "signals without any effect, most often with a single quarter of calls. Several intervals "
+    "are shown, which adds to that.",
     "Not corrected for: the call's own time is unknown. Entry is at the close of the day after "
     "the announcement, so a call held later than that would let later information in.",
     "Not corrected for: Peers are weighted equally, whatever their size or how strongly they move "
@@ -475,6 +480,8 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"Published before the open but accepted by the SEC later, so the reaction starts from "
         f"the previous Trading Day's close: {sum(call.pre_market_start for call in calls)} of "
         f"{len(calls)}.",
+        "Accepted by the SEC on a later day than the results were reported, so the reaction may "
+        f"miss the first move: {sum(call.accepted_later for call in calls)} of {len(calls)}.",
         *NOT_CORRECTED_FOR,
     ]
 
