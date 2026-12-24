@@ -3,7 +3,8 @@
 import argparse
 import json
 import sys
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime
 from decimal import Decimal
 
 import httpx
@@ -21,6 +22,9 @@ PRICES_URL = "https://api.tiingo.com/tiingo/daily/{ticker}/prices"
 # Without a start date Tiingo answers only the latest Trading Day; this one predates every
 # history it holds, so one request returns all of it.
 HISTORY_START = "1900-01-01"
+# This many Companies in one run without a newer Trading Day show that there is none, as on a
+# weekend or holiday. One could have stopped trading, and would then hide every later day.
+NO_NEWER_DAY_SHOWN_BY = 3
 
 
 class TiingoDay(BaseModel):
@@ -41,6 +45,36 @@ class PriceIngestionFailure(Failure):
 
 class HourlyLimitReached(PriceIngestionFailure):
     """Tiingo answers no more requests this hour, whichever Company they are for."""
+
+
+@dataclass(frozen=True)
+class StoredPrices:
+    """What ingesting one Company's prices stored."""
+
+    ticker: str
+    trading_days: int
+    newest: date
+
+    def __str__(self) -> str:
+        return f"{self.ticker}: stored the prices of {self.trading_days} Trading Days"
+
+
+class _LatestDay:
+    """The latest Trading Day known in this run, and whether the source has no later one."""
+
+    def __init__(self, stored: date | None) -> None:
+        self.day = stored
+        self.seen = 0
+
+    def fetched(self, newest: date) -> None:
+        if self.day is None or newest > self.day:
+            self.day, self.seen = newest, 1
+        elif newest == self.day:
+            self.seen += 1
+
+    def is_reached_by(self, newest: date | None) -> bool:
+        """Whether a Company stored up to `newest` needs no request."""
+        return self.seen >= NO_NEWER_DAY_SHOWN_BY and newest is not None and newest == self.day
 
 
 def main(
@@ -87,9 +121,7 @@ def main(
             return 2
         try:
             # The oldest prices first: at the hourly limit, the next run starts with the rest.
-            tickers = args.tickers or [
-                company.ticker for company in db.companies_by_price_age(conn)
-            ]
+            stored = {} if args.tickers else dict(db.newest_trading_days(conn))
         except psycopg.Error as error:
             print(
                 "stock-ingest-prices: the database could not list the stored Companies "
@@ -97,6 +129,7 @@ def main(
                 file=sys.stderr,
             )
             return 2
+        tickers = args.tickers or list(stored)
         if not tickers:
             print(
                 "stock-ingest-prices: no Companies are stored yet; ingest them with "
@@ -104,10 +137,17 @@ def main(
                 file=sys.stderr,
             )
             return 1
+        latest = _LatestDay(max((day for day in stored.values() if day), default=None))
         failed = False
+        up_to_date = 0
         for index, ticker in enumerate(tickers):
+            if not args.tickers and latest.is_reached_by(stored[ticker]):
+                up_to_date += 1
+                continue
             try:
-                print(_ingest_ticker(tiingo, conn, ticker))
+                prices = _ingest_ticker(tiingo, conn, ticker)
+                print(prices)
+                latest.fetched(prices.newest)
             except HourlyLimitReached:
                 left = tickers[index:]
                 command = " ".join(["stock-ingest-prices", *(left if args.tickers else [])])
@@ -120,6 +160,8 @@ def main(
             except PriceIngestionFailure as error:
                 print(f"stock-ingest-prices: {error}", file=sys.stderr)
                 failed = True
+        if up_to_date:
+            print(f"{up_to_date} Companies already had the prices up to {latest.day}")
     return 1 if failed else 0
 
 
@@ -143,12 +185,12 @@ def ingest_company(
         raise PriceIngestionFailure(f"{ticker}: {error}", passing=True, setup=True) from error
     headers = {"Authorization": f"Token {settings.tiingo_api_key.get_secret_value()}"}
     with conn, httpx.Client(headers=headers, transport=transport, timeout=30) as tiingo:
-        return _ingest_ticker(tiingo, conn, ticker)
+        return str(_ingest_ticker(tiingo, conn, ticker))
 
 
-def _ingest_ticker(tiingo: httpx.Client, conn: psycopg.Connection, ticker: str) -> str:
-    """Ingest one Company's prices. Returns the line to print; raises PriceIngestionFailure,
-    whose message starts with the ticker."""
+def _ingest_ticker(tiingo: httpx.Client, conn: psycopg.Connection, ticker: str) -> StoredPrices:
+    """Ingest one Company's prices. Raises PriceIngestionFailure, whose message starts with the
+    ticker."""
     try:
         valid = TICKER.validate_python(ticker)
     except ValidationError:
@@ -156,7 +198,7 @@ def _ingest_ticker(tiingo: httpx.Client, conn: psycopg.Connection, ticker: str) 
     try:
         company = _stored_company(conn, valid)
         if company is not None:
-            return f"{company.ticker}: {_ingest(tiingo, conn, company)}"
+            return _ingest(tiingo, conn, company)
     except PriceIngestionFailure as error:
         raise type(error)(
             f"{valid}: {error}, so its previous prices were kept", passing=error.passing
@@ -179,9 +221,9 @@ def _stored_company(conn: psycopg.Connection, ticker: str) -> Company | None:
         ) from error
 
 
-def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) -> str:
-    """Replace the Company's stored prices with Tiingo's full history. Returns what was
-    stored; raises PriceIngestionFailure."""
+def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) -> StoredPrices:
+    """Replace the Company's stored prices with Tiingo's full history. Raises
+    PriceIngestionFailure."""
     days = _history(tiingo, company.ticker)
     if not days:
         raise PriceIngestionFailure("Tiingo has no prices for it")
@@ -193,7 +235,7 @@ def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) ->
             f"the database refused its prices ({first_line(error)})",
             passing=database_passes(error),
         ) from error
-    return f"stored the prices of {len(prices)} Trading Days"
+    return StoredPrices(company.ticker, len(prices), max(price.trading_day for price in prices))
 
 
 def _history(tiingo: httpx.Client, ticker: str) -> list[TiingoDay]:
