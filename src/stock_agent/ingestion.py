@@ -48,6 +48,7 @@ ANNUAL_DAYS = range(350, 380)
 
 # The SEC allows 10 requests per second; one per 0.2 s stays well under it.
 SEC_REQUEST_GAP = 0.2
+SEC_TIMEOUT_SECONDS = 30
 
 # Ingested when no tickers are given, so a fresh clone has useful data in one command.
 DEFAULT_TICKERS = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "WMT", "JPM", "BRK.B"]
@@ -95,7 +96,7 @@ def main(
 
     with (
         conn,
-        _sec_client(settings, transport, request_gap) as sec,
+        sec_client(settings.sec_user_agent, transport, request_gap) as sec,
         passages.DocumentEmbedder(embedding_model) as embedder,
     ):
         try:
@@ -107,7 +108,7 @@ def main(
             )
             return 2
         try:
-            companies = _companies_by_ticker(sec)
+            companies = companies_by_ticker(sec)
         except IngestionFailure as error:
             print(
                 f"stock-ingest: {error} for its tickers file, so nothing was ingested",
@@ -152,7 +153,7 @@ def ingest_company(
         raise IngestionFailure(f"{ticker}: {error}", passing=True, setup=True) from error
     with (
         conn,
-        _sec_client(settings, transport, request_gap) as sec,
+        sec_client(settings.sec_user_agent, transport, request_gap) as sec,
         passages.DocumentEmbedder(embedding_model) as embedder,
     ):
         try:
@@ -165,7 +166,7 @@ def ingest_company(
                 setup=True,
             ) from error
         try:
-            companies = _companies_by_ticker(sec)
+            companies = companies_by_ticker(sec)
         except IngestionFailure as error:
             raise IngestionFailure(
                 f"{ticker}: {error} for its tickers file, so nothing was stored for it",
@@ -185,11 +186,11 @@ def _ingest_ticker(
     """Ingest one Company's Financial Facts, then its Passages, reporting each stored part.
     Raises IngestionFailure, whose message starts with the ticker; Financial Facts stored
     before a Passages failure stay stored."""
-    company = _find(companies, ticker)
+    company = find_company(companies, ticker)
     if company is None:
         raise IngestionFailure(f"{ticker}: no SEC Company has this ticker")
     try:
-        annual = annual_facts(company, _get_json(sec, COMPANY_FACTS_URL.format(cik=company.cik)))
+        annual = annual_facts(company, get_json(sec, COMPANY_FACTS_URL.format(cik=company.cik)))
     except IngestionFailure as error:
         raise IngestionFailure(
             f"{company.ticker}: {error}, so nothing was stored for it", passing=error.passing
@@ -217,13 +218,14 @@ def _ingest_ticker(
         ) from error
 
 
-def _sec_client(
-    settings: IngestSettings, transport: httpx.BaseTransport | None, request_gap: float
+def sec_client(
+    user_agent: str, transport: httpx.BaseTransport | None, request_gap: float
 ) -> httpx.Client:
+    """An HTTP client for the SEC, which names the requester and spaces its requests."""
     return httpx.Client(
-        headers={"User-Agent": settings.sec_user_agent},
+        headers={"User-Agent": user_agent},
         transport=transport,
-        timeout=30,
+        timeout=SEC_TIMEOUT_SECONDS,
         event_hooks={"request": [_Spacer(request_gap)]},
     )
 
@@ -237,7 +239,7 @@ def _ingest_text(
     """Store the Passages of the Company's latest 10-K, embedding only new texts. Returns
     what was stored; raises IngestionFailure."""
     try:
-        ten_k = latest_ten_k(company.cik, _get_json(sec, SUBMISSIONS_URL.format(cik=company.cik)))
+        ten_k = latest_ten_k(company.cik, get_json(sec, SUBMISSIONS_URL.format(cik=company.cik)))
     except UnreadableSubmissions as error:
         raise IngestionFailure(
             "the SEC's list of its Filings has an entry Ingestion cannot read"
@@ -245,7 +247,7 @@ def _ingest_text(
     if ten_k is None:
         raise IngestionFailure("the SEC lists no 10-K for it")
     try:
-        texts = passages.risk_factor_passages(_get_text(sec, ten_k.url))
+        texts = passages.risk_factor_passages(get_text(sec, ten_k.url))
     except passages.SectionNotFound as error:
         raise IngestionFailure(str(error)) from error
     keys = [text.embedding_key(embedder.model_name) for text in texts]
@@ -497,9 +499,10 @@ class _Spacer:
         self.last = time.monotonic()
 
 
-def _companies_by_ticker(sec: httpx.Client) -> dict[str, Company]:
+def companies_by_ticker(sec: httpx.Client) -> dict[str, Company]:
+    """Every Company in the SEC's tickers file. Raises IngestionFailure."""
     try:
-        entries = SEC_COMPANIES.validate_python(_get_json(sec, COMPANY_TICKERS_URL))
+        entries = SEC_COMPANIES.validate_python(get_json(sec, COMPANY_TICKERS_URL))
     except ValidationError as error:
         raise IngestionFailure("the SEC sent an entry Ingestion cannot read") from error
     companies: dict[str, Company] = {}
@@ -512,14 +515,16 @@ def _companies_by_ticker(sec: httpx.Client) -> dict[str, Company]:
     return companies
 
 
-def _find(companies: dict[str, Company], ticker: str) -> Company | None:
+def find_company(companies: dict[str, Company], ticker: str) -> Company | None:
+    """The Company under `ticker` however it is written (brk-b), or None."""
     try:
         return companies.get(TICKER.validate_python(ticker))
     except ValidationError:
         return None
 
 
-def _get_text(sec: httpx.Client, url: str) -> str:
+def get_text(sec: httpx.Client, url: str) -> str:
+    """The page at `url`. Raises SecUnavailable."""
     return _get(sec, url).text
 
 
@@ -536,7 +541,8 @@ def _get(sec: httpx.Client, url: str) -> httpx.Response:
         raise SecUnavailable(f"could not reach the SEC ({error})", passing=True) from error
 
 
-def _get_json(sec: httpx.Client, url: str) -> Any:
+def get_json(sec: httpx.Client, url: str) -> Any:
+    """The JSON at `url`. Raises SecUnavailable."""
     response = _get(sec, url)
     try:
         return response.json()

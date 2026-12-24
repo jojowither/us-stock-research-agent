@@ -76,13 +76,8 @@ def apply_schema(conn: psycopg.Connection) -> None:
     conn.commit()
 
 
-def save_company(conn: psycopg.Connection, company: Company, facts: list[ReportedFact]) -> None:
-    """Replace one Company's Financial Facts in a single transaction.
-
-    Replacing rather than only upserting drops a Fiscal Year the SEC no longer
-    reports, so the table always matches the latest Ingestion; a failure rolls
-    back to the previous Financial Facts.
-    """
+def add_company(conn: psycopg.Connection, company: Company) -> None:
+    """Store the Company, or its new ticker and name, leaving what it already has in place."""
     with conn.transaction():
         conn.execute(
             """
@@ -91,6 +86,17 @@ def save_company(conn: psycopg.Connection, company: Company, facts: list[Reporte
             """,
             (company.cik, company.ticker, company.name),
         )
+
+
+def save_company(conn: psycopg.Connection, company: Company, facts: list[ReportedFact]) -> None:
+    """Replace one Company's Financial Facts in a single transaction.
+
+    Replacing rather than only upserting drops a Fiscal Year the SEC no longer
+    reports, so the table always matches the latest Ingestion; a failure rolls
+    back to the previous Financial Facts.
+    """
+    with conn.transaction():
+        add_company(conn, company)
         conn.execute("DELETE FROM financial_facts WHERE cik = %s", (company.cik,))
         with conn.cursor() as cursor:
             cursor.executemany(
@@ -341,6 +347,19 @@ def find_company(conn: psycopg.Connection, ticker: str) -> Company | None:
 def stored_companies(conn: psycopg.Connection) -> list[Company]:
     """Every Company Ingestion has stored, by ticker."""
     rows = conn.execute("SELECT cik, ticker, name FROM companies ORDER BY ticker").fetchall()
+    return [Company(cik=cik, ticker=ticker, name=name) for cik, ticker, name in rows]
+
+
+def companies_by_price_age(conn: psycopg.Connection) -> list[Company]:
+    """Every stored Company, those without Share Prices first, then by newest Trading Day, the
+    oldest first."""
+    rows = conn.execute(
+        """
+        SELECT cik, ticker, name FROM companies
+        ORDER BY (SELECT max(trading_day) FROM share_prices WHERE share_prices.cik = companies.cik)
+                 NULLS FIRST, ticker
+        """
+    ).fetchall()
     return [Company(cik=cik, ticker=ticker, name=name) for cik, ticker, name in rows]
 
 

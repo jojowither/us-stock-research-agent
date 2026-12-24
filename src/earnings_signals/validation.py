@@ -13,7 +13,7 @@ import psycopg
 from pydantic import ValidationError
 
 from earnings_signals import macro_events, store
-from earnings_signals.calls import Announcement, EpsResult
+from earnings_signals.calls import Announcement, EpsResult, eastern_date, matching_result
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.readings import instructions_hash
 from earnings_signals.returns import (
@@ -24,7 +24,6 @@ from earnings_signals.returns import (
     Closes,
     Outcome,
     Unmeasurable,
-    announcement_date,
     close_before,
     day_after_announcement,
     day_before_announcement,
@@ -52,6 +51,7 @@ from earnings_signals.validation_report import (
 )
 from stock_agent import db
 from stock_agent.error_text import first_line
+from stock_agent.passing import Failure
 from stock_agent.settings import DatabaseSettings, explain
 
 # Every constant here was set on 2026-12-24, before any result existed. None is an option of
@@ -68,18 +68,15 @@ REPORTED = [(MAIN_HORIZON, weeks) for weeks in Weeks] + [(SECONDARY_HORIZON, Wee
 # An assumption, not a measurement: commission, bid-ask spread and slippage of buying and later
 # selling one large US share.
 ROUND_TRIP_COST_PERCENT = 0.20
-# A source dates a report by its own clock, so it can be a day or two off the SEC's.
-EPS_MATCH_DAYS = 3
 # Two of EPS, guidance and reaction: one alone is common, all three together rare.
 BASELINE_NEGATIVES = 2
 
 
-class ValidationFailure(Exception):
-    """The validation could not run; the message says why in one line."""
+@dataclass(frozen=True)
+class NoReturn:
+    """There is no return at a horizon; the reason, in plain words."""
 
-    def __init__(self, message: str, *, setup: bool = False) -> None:
-        super().__init__(message)
-        self.setup = setup
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -88,8 +85,8 @@ class MeasuredCall:
 
     announced_on: date
     main_return: float
-    # A return, or the reason there is none: the call still counts at the main horizon.
-    secondary_return: float | str
+    # Without one, the call still counts at the main horizon.
+    secondary_return: float | NoReturn
     avoided_by: frozenset[Rule]
     in_macro_week: bool
     eps_missing: bool
@@ -103,7 +100,7 @@ class MeasuredCall:
 
     def return_at(self, horizon: int) -> float | None:
         value = self.main_return if horizon == MAIN_HORIZON else self.secondary_return
-        return None if isinstance(value, str) else value
+        return None if isinstance(value, NoReturn) else value
 
 
 @dataclass(frozen=True)
@@ -143,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     except db.DatabaseUnreachable as error:
         print(f"signals-validate: {error}", file=sys.stderr)
         return 2
-    except ValidationFailure as error:
+    except Failure as error:
         print(f"signals-validate: {error}", file=sys.stderr)
         return 2 if error.setup else 1
     except psycopg.Error as error:
@@ -154,9 +151,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _validate(conn: psycopg.Connection, instructions: str) -> str:
-    """Store a new Validation Report. Returns its summary; raises ValidationFailure."""
+    """Store a new Validation Report. Returns its summary; raises Failure."""
     if not store.is_ready(conn):
-        raise ValidationFailure(
+        raise Failure(
             "the earnings tables do not exist yet; run `uv run signals-ingest-announcements` first",
             setup=True,
         )
@@ -164,16 +161,16 @@ def _validate(conn: psycopg.Connection, instructions: str) -> str:
         stored = _load(conn)
     except ValidationError as error:
         # Its text quotes the row, and a row can hold a call's words.
-        raise ValidationFailure(
+        raise Failure(
             f"a stored {error.title} does not have the expected form; store it again"
         ) from None
     if not any(stored.announcements.values()):
-        raise ValidationFailure(
+        raise Failure(
             f"no Validation Group announcement from {VALIDATED_FROM} on is stored; run "
             "`uv run signals-ingest-announcements` first"
         )
     if not stored.trading_days:
-        raise ValidationFailure(
+        raise Failure(
             "no Validation Group prices are stored; run `uv run stock-ingest-prices` first"
         )
     calls, excluded = measure(stored, instructions=instructions)
@@ -199,7 +196,7 @@ def _load(conn: psycopg.Connection) -> Stored:
             ticker: [
                 announcement
                 for announcement in announcements[ticker]
-                if announcement_date(announcement.announced_at) >= VALIDATED_FROM
+                if eastern_date(announcement.announced_at) >= VALIDATED_FROM
             ]
             for ticker in tickers
         },
@@ -240,7 +237,7 @@ def _measure_call(
 ) -> MeasuredCall:
     """Measure one call; raises Unmeasurable with the reason it is left out."""
     ticker = announcement.ticker
-    announced_on = announcement_date(announcement.announced_at)
+    announced_on = eastern_date(announcement.announced_at)
     reading = _usable_reading(stored.readings[ticker], announcement, instructions)
 
     days = stored.trading_days
@@ -249,7 +246,7 @@ def _measure_call(
     if entry is None or main_exit is None:
         raise Unmeasurable(_not_over(MAIN_HORIZON))
     if main_exit > macro_events.LISTED_UNTIL:
-        raise ValidationFailure(
+        raise Failure(
             f"the FOMC and CPI dates in macro_events.py end on {macro_events.LISTED_UNTIL}; "
             "add the later ones first"
         )
@@ -271,7 +268,7 @@ def _measure_call(
     if before is None:
         raise Unmeasurable("no price on a needed Trading Day")
     reaction = peer_relative_return(stored.closes, ticker, industry, before, entry)
-    eps = None if eps_result is None else eps_numbers(eps_result)
+    eps = None if eps_result is None else eps_result.numbers
     baseline = baseline_avoids(eps, reading.release_guidance, reaction)
 
     return MeasuredCall(
@@ -282,7 +279,7 @@ def _measure_call(
         in_macro_week=macro_events.has_macro_event(announced_on, main_exit),
         eps_missing=eps is None,
         peer_announced=any(
-            announced_on <= announcement_date(other.announced_at) <= main_exit
+            announced_on <= eastern_date(other.announced_at) <= main_exit
             for peer in industry
             if peer != ticker
             for other in stored.announcements[peer]
@@ -317,40 +314,20 @@ def _usable_reading(
 
 def _secondary_return(
     stored: Stored, announcement: Announcement, industry: Sequence[str], entry: date
-) -> float | str:
-    """The return at the secondary horizon, or the reason there is none."""
+) -> float | NoReturn:
     end = day_after_announcement(
         stored.trading_days, announcement.announced_at, later=SECONDARY_HORIZON
     )
     if end is None:
-        return _not_over(SECONDARY_HORIZON)
+        return NoReturn(_not_over(SECONDARY_HORIZON))
     try:
         return peer_relative_return(stored.closes, announcement.ticker, industry, entry, end)
     except Unmeasurable as reason:
-        return str(reason)
+        return NoReturn(str(reason))
 
 
 def _not_over(horizon: int) -> str:
     return f"{horizon} days not over yet"
-
-
-def matching_result(results: list[EpsResult], announced_on: date) -> EpsResult | None:
-    """The EPS result reported nearest the announcement, or None when none is near enough."""
-
-    def distance(result: EpsResult) -> timedelta:
-        return abs(result.reported_on - announced_on)
-
-    nearest = min(results, key=distance, default=None)
-    if nearest is None or distance(nearest) > timedelta(days=EPS_MATCH_DAYS):
-        return None
-    return nearest
-
-
-def eps_numbers(result: EpsResult) -> tuple[Decimal, Decimal] | None:
-    """The reported and the estimated EPS, or None when either is missing."""
-    if result.reported_eps is None or result.estimated_eps is None:
-        return None
-    return result.reported_eps, result.estimated_eps
 
 
 def baseline_avoids(
@@ -475,7 +452,9 @@ NOT_CORRECTED_FOR = [
 
 def _notes(calls: list[MeasuredCall]) -> list[str]:
     not_at_secondary = Counter(
-        call.secondary_return for call in calls if isinstance(call.secondary_return, str)
+        call.secondary_return.reason
+        for call in calls
+        if isinstance(call.secondary_return, NoReturn)
     )
     return [
         f"Measured at {MAIN_HORIZON} days but not at {SECONDARY_HORIZON}: "

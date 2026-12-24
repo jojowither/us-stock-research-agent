@@ -11,7 +11,6 @@ from earnings_signals import macro_events
 from earnings_signals.returns import (
     Outcome,
     Unmeasurable,
-    announcement_date,
     close_before,
     day_after_announcement,
     day_before_announcement,
@@ -78,11 +77,6 @@ def test_the_day_before_the_announcement_ignores_its_time():
 
 def test_no_close_is_stored_before_an_early_announcement():
     assert close_before(DAYS, april(1, 12)) is None
-
-
-def test_the_announcement_date_is_the_one_in_new_york():
-    assert announcement_date(april(1, 3, 59)) == date(2026, 3, 31)
-    assert announcement_date(april(1, 4)) == date(2026, 4, 1)
 
 
 START, END = date(2026, 4, 7), date(2026, 4, 14)

@@ -9,6 +9,15 @@ DAGS = "/opt/airflow/dags"
 
 RETRIES = {"retries": 3, "retry_delay": timedelta(minutes=5), "retry_exponential_backoff": 2.0}
 
+# Tasks that wait longer before a retry: a round of Share Prices per hour (ADR 0007).
+OWN_RETRIES = {
+    "ingest_share_prices.ingest_prices": {
+        "retries": 3,
+        "retry_delay": timedelta(minutes=65),
+        "retry_exponential_backoff": 0,
+    }
+}
+
 # Per DAG: its schedule, then its ingesting task and that task's pool.
 EXPECTED = {
     "ingest_share_prices": ("0 20 * * 1-5", "America/New_York", "ingest_prices", "tiingo"),
@@ -36,8 +45,9 @@ def problems(bag: DagBag) -> list[str]:
             found.append(f"{dag_id}: schedule, timezone, catchup, paused are {actual}")
         for task in dag.tasks:
             settings = {name: getattr(task, name) for name in RETRIES}
-            if settings != RETRIES:
-                found.append(f"{dag_id}.{task.task_id}: retries are {settings}")
+            name = f"{dag_id}.{task.task_id}"
+            if settings != OWN_RETRIES.get(name, RETRIES):
+                found.append(f"{name}: retries are {settings}")
         if dag.task_dict.get(mapped) is None or dag.task_dict[mapped].pool != pool:
             found.append(f"{dag_id}.{mapped}: not in the {pool} pool")
     return found

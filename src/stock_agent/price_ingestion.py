@@ -39,6 +39,10 @@ class PriceIngestionFailure(Failure):
     """One Company's prices could not be ingested; the message says why in one line."""
 
 
+class HourlyLimitReached(PriceIngestionFailure):
+    """Tiingo answers no more requests this hour, whichever Company they are for."""
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -82,7 +86,10 @@ def main(
             )
             return 2
         try:
-            tickers = args.tickers or [company.ticker for company in db.stored_companies(conn)]
+            # The oldest prices first: at the hourly limit, the next run starts with the rest.
+            tickers = args.tickers or [
+                company.ticker for company in db.companies_by_price_age(conn)
+            ]
         except psycopg.Error as error:
             print(
                 "stock-ingest-prices: the database could not list the stored Companies "
@@ -98,9 +105,18 @@ def main(
             )
             return 1
         failed = False
-        for ticker in tickers:
+        for index, ticker in enumerate(tickers):
             try:
                 print(_ingest_ticker(tiingo, conn, ticker))
+            except HourlyLimitReached:
+                left = tickers[index:]
+                command = " ".join(["stock-ingest-prices", *(left if args.tickers else [])])
+                print(
+                    f"stock-ingest-prices: Tiingo's hourly limit is reached with {len(left)} "
+                    f"Companies left; run `uv run {command}` again in an hour",
+                    file=sys.stderr,
+                )
+                return 1
             except PriceIngestionFailure as error:
                 print(f"stock-ingest-prices: {error}", file=sys.stderr)
                 failed = True
@@ -142,7 +158,7 @@ def _ingest_ticker(tiingo: httpx.Client, conn: psycopg.Connection, ticker: str) 
         if company is not None:
             return f"{company.ticker}: {_ingest(tiingo, conn, company)}"
     except PriceIngestionFailure as error:
-        raise PriceIngestionFailure(
+        raise type(error)(
             f"{valid}: {error}, so its previous prices were kept", passing=error.passing
         ) from error
     raise PriceIngestionFailure(
@@ -188,7 +204,9 @@ def _history(tiingo: httpx.Client, ticker: str) -> list[TiingoDay]:
         response = tiingo.get(url, params={"startDate": HISTORY_START}).raise_for_status()
     except httpx.HTTPStatusError as error:
         response = error.response
-        raise PriceIngestionFailure(
+        limited = response.status_code == httpx.codes.TOO_MANY_REQUESTS
+        failure = HourlyLimitReached if limited else PriceIngestionFailure
+        raise failure(
             f"Tiingo answered {response.status_code} {response.reason_phrase}",
             passing=status_passes(response.status_code),
         ) from error

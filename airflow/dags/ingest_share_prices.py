@@ -1,6 +1,6 @@
 """Share Prices for every stored Company, each weekday after the close (ADR 0007)."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from airflow.sdk import dag, task
 from airflow.timetables.trigger import CronTriggerTimetable
@@ -21,7 +21,13 @@ def ingest_share_prices():
     def stored_companies() -> list[str]:
         return run("stored-companies").split()
 
-    @task(pool="tiingo")
+    # Tiingo allows 50 requests an hour, fewer than there are Companies. The ones it refuses
+    # wait until the hour has passed, so each round of attempts gets 50 more done.
+    @task(
+        pool="tiingo",
+        retry_delay=timedelta(minutes=65),
+        retry_exponential_backoff=0,
+    )
     def ingest_prices(ticker: str) -> str:
         return run("prices", ticker)
 
