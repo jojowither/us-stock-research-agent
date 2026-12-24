@@ -2,7 +2,7 @@
 
 `earnings_signals` reads Earnings Calls and measures whether its Call Signals help avoid shares that lag their peers. It sits next to `stock_agent` in this repository, in a Postgres schema of its own (`earnings`), and imports `stock_agent` for Companies, Share Prices and settings. `stock_agent` imports it in one place only: the API serves its results.
 
-A model may already know what a share did after a call it saw in training, so a backtest on old calls measures memory, not reading. The signals are therefore made by one named model, Gemini 3.6 Flash (knowledge cutoff March 2026), and validated only on Earnings Releases announced from 2026-04-01. Earlier calls serve only as the previous call.
+A model may already know what a share did after a call it saw in training, so a backtest on old calls measures memory, not reading. The signals are therefore made by one named model, Gemini Helium (knowledge cutoff March 2026), and validated only on Earnings Releases announced from 2026-04-01. Earlier calls serve only as the previous call.
 
 The model never sees a price or gives a score. A fixed formula turns its signals into a Caution Score; the weights and threshold were set on 2026-12-24, before any result was seen.
 

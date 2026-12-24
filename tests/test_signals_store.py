@@ -61,6 +61,7 @@ def test_the_latest_report_is_the_newest(earnings_database):
             round_trip_cost_percent=0.2,
             models=[],
             results=[],
+            improvements=[],
         )
 
     with psycopg.connect(earnings_database) as conn:
