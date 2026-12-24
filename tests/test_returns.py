@@ -17,6 +17,8 @@ from earnings_signals.returns import (
     peer_relative_return,
     price_change,
     spread,
+    spread_change,
+    spread_change_interval,
     spread_interval,
 )
 
@@ -178,6 +180,74 @@ def test_a_draw_without_an_avoided_call_is_left_out():
     ]
 
     assert spread_interval(outcomes) == pytest.approx((2, 2))
+
+
+def paired(week: int, *calls: tuple[float, bool, bool]) -> list[tuple[Outcome, Outcome]]:
+    """Calls of one week as (return, baseline avoids, baseline plus signals avoids)."""
+    return [
+        (outcome(week, value, avoided=before), outcome(week, value, avoided=after))
+        for value, before, after in calls
+    ]
+
+
+def rules(pairs: list[tuple[Outcome, Outcome]]) -> tuple[list[Outcome], list[Outcome]]:
+    return [before for before, _ in pairs], [after for _, after in pairs]
+
+
+def test_the_spread_change_is_the_combined_spread_minus_the_baselines():
+    # Baseline: kept (2 - 2) / 2 = 0 against -4, spread 4. Combined: 2 against -3, spread 5.
+    baseline, combined = rules(paired(0, (-4, True, True), (-2, False, True), (2, False, False)))
+
+    assert spread_change(baseline, combined) == pytest.approx(1)
+    assert spread_change(baseline[1:], combined[1:]) is None
+
+
+def test_the_change_is_resampled_with_both_rules_on_the_same_weeks():
+    """With one call avoided by both, one by the signals only and one kept, a week's change is
+    (avoided + kept) / 2 - newly avoided. It is 1 in every week here, while the spreads differ
+    from week to week: rules resampled apart would give a wide interval."""
+    pairs = [
+        pair
+        for week, (avoided, kept) in enumerate([(-10, 0), (0, 2), (-3, 9), (4, -4), (-20, 30)])
+        for pair in paired(
+            week,
+            (avoided, True, True),
+            ((avoided + kept) / 2 - 1, False, True),
+            (kept, False, False),
+        )
+    ]
+    baseline, combined = rules(pairs)
+    low, high = spread_interval(baseline) or (0, 0)
+
+    assert high - low > 10
+    assert spread_change_interval(baseline, combined) == pytest.approx((1, 1))
+
+
+def test_no_change_interval_when_either_rule_has_too_few_calls_or_weeks():
+    def interval(weeks: int, avoided: int, newly: int, kept: int):
+        kinds = [(-1, True, True)] * avoided + [(-1, False, True)] * newly
+        kinds += [(1, False, False)] * kept
+        pairs = [pair for i, kind in enumerate(kinds) for pair in paired(i % weeks, kind)]
+        return spread_change_interval(*rules(pairs))
+
+    assert interval(4, 8, 4, 8) is not None
+    assert interval(4, 4, 8, 8) is None  # the baseline avoids too few
+    assert interval(4, 8, 8, 4) is None  # the combined rule keeps too few
+    assert interval(3, 9, 9, 9) is None
+
+
+@pytest.mark.parametrize(("weeks_with_avoided", "known"), [(3, True), (2, False)])
+def test_no_change_interval_when_many_draws_miss_one_side(weeks_with_avoided, known):
+    """Of five weeks, three hold the avoided calls: (2/5)^5 = 1% of draws miss them all. With
+    two it is (3/5)^5 = 8%, over the 5% allowed."""
+    pairs = [
+        pair
+        for week in range(5)
+        for pair in paired(week, (1, False, False), (-1, False, True))
+        + (paired(week, *[(-2, True, True)] * 3) if week < weeks_with_avoided else [])
+    ]
+
+    assert (spread_change_interval(*rules(pairs)) is not None) is known
 
 
 def test_every_month_has_a_cpi_release_and_every_year_eight_fomc_decisions():

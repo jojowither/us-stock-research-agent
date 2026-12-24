@@ -26,11 +26,19 @@ from earnings_signals.returns import (
     mean,
     peer_relative_return,
     spread,
+    spread_change,
+    spread_change_interval,
     spread_interval,
 )
 from earnings_signals.signals import CallReading, Guidance, is_flagged
 from earnings_signals.universe import VALIDATION_GROUP
-from earnings_signals.validation_report import Rule, RuleResult, ValidationReport, Weeks
+from earnings_signals.validation_report import (
+    Improvement,
+    Rule,
+    RuleResult,
+    ValidationReport,
+    Weeks,
+)
 from stock_agent import db
 from stock_agent.error_text import first_line
 from stock_agent.settings import DatabaseSettings, explain
@@ -317,16 +325,49 @@ def build_report(
             for weeks in Weeks
             for rule in Rule
         ],
+        improvements=[
+            _improvement(calls, weeks, horizon)
+            for horizon in (MAIN_HORIZON, SECONDARY_HORIZON)
+            for weeks in Weeks
+        ],
     )
 
 
-def _rule_result(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int) -> RuleResult:
-    outcomes = [
+def _outcomes(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int) -> list[Outcome]:
+    return [
         Outcome(call.announced_on, rule in call.avoided_by, value)
         for call in calls
         if weeks is Weeks.ALL or call.in_macro_week == (weeks is Weeks.MACRO)
         if (value := call.return_at(horizon)) is not None
     ]
+
+
+def _improvement(calls: list[MeasuredCall], weeks: Weeks, horizon: int) -> Improvement:
+    baseline = _outcomes(calls, Rule.BASELINE, weeks, horizon)
+    combined = _outcomes(calls, Rule.BASELINE_PLUS_SIGNALS, weeks, horizon)
+    newly_avoided = sum(
+        after.avoided and not before.avoided
+        for before, after in zip(baseline, combined, strict=True)
+    )
+    if newly_avoided:
+        change = spread_change(baseline, combined)
+        low, high = spread_change_interval(baseline, combined) or (None, None)
+    else:
+        # The two rules are the same, even where neither has a spread; without a call there is
+        # nothing to say.
+        change, low, high = 0.0 if baseline else None, None, None
+    return Improvement(
+        weeks=weeks,
+        trading_days=horizon,
+        spread_change=change,
+        low=low,
+        high=high,
+        newly_avoided=newly_avoided,
+    )
+
+
+def _rule_result(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int) -> RuleResult:
+    outcomes = _outcomes(calls, rule, weeks, horizon)
     avoided = [outcome.peer_relative for outcome in outcomes if outcome.avoided]
     kept = [outcome.peer_relative for outcome in outcomes if not outcome.avoided]
     kept_mean = mean(kept)
@@ -357,7 +398,7 @@ Not corrected for:
 - A Peer that announces in the same days moves the peer mean with its own news.
 - Calls announced in neighbouring weeks share Trading Days, most of all at 20 days; only calls
   of the same week are treated as related, so the intervals may be too narrow.
-- 18 results are shown: by chance alone about one in twenty intervals would leave out zero.
+- Many intervals are shown: by chance alone about one in twenty would leave out zero.
 - Peers are weighted equally, whatever their size or how strongly they move with the market.
 - The Companies were chosen in December 2026, after these calls, so ones that had shrunk or
   been delisted by then may be missing.
@@ -374,15 +415,29 @@ def summarize(report: ValidationReport, calls: list[MeasuredCall], prices_until:
         for result in report.results
         if result.trading_days == MAIN_HORIZON and result.weeks is Weeks.ALL
     }
-    baseline = main_results[Rule.BASELINE]
-    combined = main_results[Rule.BASELINE_PLUS_SIGNALS]
+    improvement = next(
+        improvement
+        for improvement in report.improvements
+        if improvement.trading_days == MAIN_HORIZON and improvement.weeks is Weeks.ALL
+    )
     lines = [
         "Do the Call Signals help avoid lagging shares better than the published numbers alone?",
         f"{MAIN_HORIZON} Trading Days after entry, all weeks, {report.calls} calls. Spread: kept "
         "minus avoided calls, in points against Peers.",
-        *_answer(baseline),
-        *_answer(combined),
-        *_comparison(baseline, combined),
+        f"- Adding the signals changes the spread by {_number(improvement.spread_change)}, 95% "
+        f"interval {_interval(improvement.low, improvement.high)} "
+        f"(avoided by the signals alone: {improvement.newly_avoided})",
+        f"  {_improvement_in_words(improvement)}",
+        *_answer(main_results[Rule.BASELINE]),
+        *_answer(main_results[Rule.BASELINE_PLUS_SIGNALS]),
+        "",
+        "What adding the signals changes, in points:",
+        f"{'days':>4} {'weeks':<6} {'newly avoided':>13} {'change':>7} {'95% interval':>16}",
+        *(
+            f"{i.trading_days:>4} {i.weeks:<6} {i.newly_avoided:>13} "
+            f"{_number(i.spread_change):>7} {_interval(i.low, i.high):>16}"
+            for i in report.improvements
+        ),
         "",
         f"All results (return against Peers in percent; costs assumed "
         f"{report.round_trip_cost_percent:.2f}% per round trip):",
@@ -409,32 +464,43 @@ def summarize(report: ValidationReport, calls: list[MeasuredCall], prices_until:
 def _answer(result: RuleResult) -> list[str]:
     return [
         f"- {RULE_NAMES[result.rule]}: spread {_number(result.spread)}, 95% interval "
-        f"{_interval(result)} ({result.avoided} avoided, {result.kept} kept)",
+        f"{_interval(result.spread_low, result.spread_high)} "
+        f"({result.avoided} avoided, {result.kept} kept)",
         f"  {_in_words(result)}",
     ]
 
 
+TOO_SMALL = (
+    f"The sample is too small to tell: an interval needs {MIN_CALLS_PER_SIDE} calls on each side, "
+    f"spread over enough weeks (at least {MIN_WEEKS})."
+)
+
+
+def _improvement_in_words(improvement: Improvement) -> str:
+    if improvement.spread_change is None:
+        return TOO_SMALL
+    if improvement.newly_avoided == 0:
+        return (
+            "The signals changed nothing: they avoided no call that the published numbers had "
+            "not already avoided."
+        )
+    if improvement.low is None or improvement.high is None:
+        return TOO_SMALL
+    if improvement.low <= 0 <= improvement.high:
+        return "The interval includes zero, so the change may be chance: no improvement is shown."
+    if improvement.low > 0:
+        return "In this sample the signals improved on the numbers; an early indication only."
+    return "In this sample the signals made the result worse than the numbers alone."
+
+
 def _in_words(result: RuleResult) -> str:
     if result.spread_low is None or result.spread_high is None:
-        return (
-            f"The sample is too small to tell: an interval needs {MIN_CALLS_PER_SIDE} calls on "
-            f"each side and {MIN_WEEKS} different weeks."
-        )
+        return TOO_SMALL
     if result.spread_low <= 0 <= result.spread_high:
         return "The interval includes zero, so this may be chance: no effect is shown."
     if result.spread_low > 0:
         return "In this sample the avoided calls lagged the kept ones; an early indication only."
     return "In this sample the avoided calls did better than the kept ones, against the rule's aim."
-
-
-def _comparison(baseline: RuleResult, combined: RuleResult) -> list[str]:
-    if baseline.spread is None or combined.spread is None:
-        return ["The two rules cannot be compared: one of them has no calls on one side."]
-    change = combined.spread - baseline.spread
-    return [
-        f"Adding the signals changes the spread by {change:+.2f} points. That change has no "
-        "interval of its own, so it does not show by itself that the signals help or hurt."
-    ]
 
 
 def _row(result: RuleResult) -> str:
@@ -443,7 +509,7 @@ def _row(result: RuleResult) -> str:
         f"{result.trading_days:>4} {result.weeks:<6} {RULE_NAMES[result.rule]:<18} "
         f"{result.avoided:>7} {result.kept:>5} {_number(result.avoided_mean):>8} "
         f"{_number(result.kept_mean):>7} {_number(result.kept_mean_after_costs):>11} "
-        f"{_number(result.spread):>7} {_interval(result):>16} "
+        f"{_number(result.spread):>7} {_interval(result.spread_low, result.spread_high):>16} "
         f"{'-' if share is None else f'{share:.0%}':>7}"
     )
 
@@ -452,10 +518,8 @@ def _number(value: float | None) -> str:
     return "-" if value is None else f"{value:+.2f}"
 
 
-def _interval(result: RuleResult) -> str:
-    if result.spread_low is None or result.spread_high is None:
-        return "none"
-    return f"{result.spread_low:+.2f} to {result.spread_high:+.2f}"
+def _interval(low: float | None, high: float | None) -> str:
+    return "none" if low is None or high is None else f"{low:+.2f} to {high:+.2f}"
 
 
 def _counts(reasons: dict[str, int]) -> str:

@@ -4,7 +4,7 @@ apart the avoided and the kept calls are. Nothing here reads the store."""
 import random
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -26,6 +26,9 @@ MIN_WEEKS = 4
 BOOTSTRAP_DRAWS = 2_000
 # Any fixed number: the same calls must give the same interval every time.
 BOOTSTRAP_SEED = 20261224
+# With more draws than this in which a rule avoided or kept nothing, the calls of one side sit
+# in too few weeks for the remaining draws to stand for all of them.
+MAX_SKIPPED_SHARE = 0.05
 
 # Adjusted Closes by ticker, then by Trading Day.
 type Closes = Mapping[str, Mapping[date, Decimal]]
@@ -100,25 +103,71 @@ def spread(outcomes: Collection[Outcome]) -> float | None:
     return None if kept is None or avoided is None else kept - avoided
 
 
+def spread_change(baseline: Sequence[Outcome], combined: Sequence[Outcome]) -> float | None:
+    """The combined rule's spread minus the baseline's, on the same calls."""
+    before, after = spread(baseline), spread(combined)
+    return None if before is None or after is None else after - before
+
+
 def spread_interval(outcomes: Collection[Outcome]) -> tuple[float, float] | None:
     """The spread's 95% percentile interval, or None when there are too few calls or weeks.
 
     It resamples whole announcement weeks, since calls in one week share the market's mood and
     each other's Peers: resampling single calls would make the interval too narrow."""
-    avoided = sum(o.avoided for o in outcomes)
-    by_week: defaultdict[tuple[int, int], list[Outcome]] = defaultdict(list)
-    for outcome in outcomes:
-        year, week, _ = outcome.announced_on.isocalendar()
-        by_week[year, week].append(outcome)
-    if min(avoided, len(outcomes) - avoided) < MIN_CALLS_PER_SIDE or len(by_week) < MIN_WEEKS:
+    weeks = _by_week(outcomes, lambda outcome: outcome.announced_on)
+    if not _enough_calls(outcomes) or len(weeks) < MIN_WEEKS:
+        return None
+    # A draw can hold only weeks in which nothing was avoided; it has no spread to count.
+    return _middle_95_percent([value for value in _resample(weeks, spread) if value is not None])
+
+
+def spread_change_interval(
+    baseline: Sequence[Outcome], combined: Sequence[Outcome]
+) -> tuple[float, float] | None:
+    """The spread change's 95% percentile interval, or None when there are too few calls or
+    weeks. `baseline` and `combined` list the same calls in the same order.
+
+    Both rules are computed on the same resampled weeks: they agree on most calls, and what
+    those calls did would otherwise count as doubt about the difference."""
+    pairs = list(zip(baseline, combined, strict=True))
+    weeks = _by_week(pairs, lambda pair: pair[0].announced_on)
+    if not (_enough_calls(baseline) and _enough_calls(combined)) or len(weeks) < MIN_WEEKS:
         return None
 
-    weeks = [by_week[week] for week in sorted(by_week)]
+    def change(drawn: Sequence[tuple[Outcome, Outcome]]) -> float | None:
+        return spread_change([before for before, _ in drawn], [after for _, after in drawn])
+
+    draws = _resample(weeks, change)
+    known = [draw for draw in draws if draw is not None]
+    if len(draws) - len(known) > MAX_SKIPPED_SHARE * len(draws):
+        return None
+    return _middle_95_percent(known)
+
+
+def _enough_calls(outcomes: Collection[Outcome]) -> bool:
+    avoided = sum(outcome.avoided for outcome in outcomes)
+    return min(avoided, len(outcomes) - avoided) >= MIN_CALLS_PER_SIDE
+
+
+def _by_week[T](items: Collection[T], day_of: Callable[[T], date]) -> list[list[T]]:
+    weeks: defaultdict[tuple[int, int], list[T]] = defaultdict(list)
+    for item in items:
+        year, week, _ = day_of(item).isocalendar()
+        weeks[year, week].append(item)
+    return [weeks[week] for week in sorted(weeks)]
+
+
+def _resample[T](
+    weeks: list[list[T]], statistic: Callable[[Sequence[T]], float | None]
+) -> list[float | None]:
+    """The statistic on each draw of as many weeks as there are, with repeats."""
     rng = random.Random(BOOTSTRAP_SEED)
-    draws = [
-        spread([outcome for week in rng.choices(weeks, k=len(weeks)) for outcome in week])
+    return [
+        statistic([item for week in rng.choices(weeks, k=len(weeks)) for item in week])
         for _ in range(BOOTSTRAP_DRAWS)
     ]
-    # A draw can hold only weeks in which nothing was avoided; it has no spread to count.
-    cuts = quantiles([draw for draw in draws if draw is not None], n=40, method="inclusive")
+
+
+def _middle_95_percent(draws: list[float]) -> tuple[float, float]:
+    cuts = quantiles(draws, n=40, method="inclusive")
     return cuts[0], cuts[-1]

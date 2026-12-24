@@ -11,7 +11,13 @@ from earnings_signals.calls import Announcement, EpsResult
 from earnings_signals.signals import CallReading, CallSignal, Evidence, Guidance, SignalKind, Source
 from earnings_signals.universe import VALIDATION_GROUP
 from earnings_signals.validation import baseline_avoids, matching_eps, rules_avoiding
-from earnings_signals.validation_report import Rule, RuleResult, ValidationReport, Weeks
+from earnings_signals.validation_report import (
+    Improvement,
+    Rule,
+    RuleResult,
+    ValidationReport,
+    Weeks,
+)
 from stock_agent import db
 from stock_agent.db import Company, DailyPrice
 
@@ -141,6 +147,11 @@ def result(
     return found
 
 
+def improvement(report: ValidationReport, weeks: Weeks = Weeks.ALL, days: int = 5) -> Improvement:
+    [found] = [i for i in report.improvements if (i.weeks, i.trading_days) == (weeks, days)]
+    return found
+
+
 def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
     # The last exit at 5 days is 2026-05-12; the first two weeks also have 20 days behind them:
     # entry 2026-04-14 and 20 Trading Days later is 2026-05-12.
@@ -177,6 +188,14 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
     assert signals.avoided_lagging_share == 0
 
     # CPI on 04-10 and 05-12 (the last exit day) and FOMC on 04-29 fall in weeks 1, 5 and 4.
+    # The one newly avoided call was announced in week 1.
+    assert len(report.improvements) == 6
+    assert improvement(report).spread_change == pytest.approx(-1)
+    assert improvement(report).newly_avoided == 1
+    assert improvement(report, Weeks.MACRO).newly_avoided == 1
+    assert improvement(report, Weeks.QUIET).newly_avoided == 0
+    assert improvement(report, days=20).newly_avoided == 1
+
     macro, quiet = (result(report, Rule.BASELINE, w) for w in (Weeks.MACRO, Weeks.QUIET))
     assert (macro.avoided, macro.kept, quiet.avoided, quiet.kept) == (3, 3, 2, 2)
 
@@ -185,14 +204,15 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("Do the Call Signals help")
-    assert lines[2:6] == [
+    assert lines[2:8] == [
+        "- Adding the signals changes the spread by -1.00, 95% interval none (avoided by the "
+        "signals alone: 1)",
+        f"  {validation.TOO_SMALL}",
         "- published numbers: spread +6.00, 95% interval +6.00 to +6.00 (5 avoided, 5 kept)",
         "  In this sample the avoided calls lagged the kept ones; an early indication only.",
         "- numbers + signals: spread +5.00, 95% interval none (6 avoided, 4 kept)",
-        "  The sample is too small to tell: an interval needs 5 calls on each side and 4 "
-        "different weeks.",
+        f"  {validation.TOO_SMALL}",
     ]
-    assert "Adding the signals changes the spread by -1.00 points." in lines[6]
     assert "Measured at 5 days but not at 20: 20 days not over yet (6)." in lines
     assert any(line.startswith("Not corrected for") for line in lines)
 
@@ -289,7 +309,74 @@ def test_an_interval_that_includes_zero_is_said_in_plain_words(conn, capsys):
     assert validation.main([]) == 0
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[3] == "  The interval includes zero, so this may be chance: no effect is shown."
+    assert lines[5] == "  The interval includes zero, so this may be chance: no effect is shown."
+
+
+def newly_avoided_weeks(market: Market, factors: list[str]) -> None:
+    """In each week the baseline avoids a chip maker that falls 4% and keeps two software
+    Companies: one rises 2%, the other is flagged and moves by the week's factor."""
+    for week, (monday, factor) in enumerate(zip(MONDAYS, factors, strict=True)):
+        market.announce(CHIPS[week], monday, eps="0.90", guidance=Guidance.LOWERED)
+        market.step(CHIPS[week], monday + timedelta(days=2), "0.96")
+        market.announce(SOFTWARE[week], monday)
+        market.step(SOFTWARE[week], monday + timedelta(days=2), "1.02")
+        market.announce(SOFTWARE[week + 5], monday, flagged=True)
+        market.step(SOFTWARE[week + 5], monday + timedelta(days=2), factor)
+
+
+def test_signals_that_avoid_weaker_shares_improve_the_spread(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 12))
+    newly_avoided_weeks(market, ["0.98"] * 5)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    # Each software Company is among the other's 24 peers: +2 + 2/24 and -2 - 2/24. Baseline:
+    # 0 - -4 = 4. Combined: 2.0833 - (-4 - 2.0833) / 2 = 5.125. The same in every week.
+    found = improvement(latest_report(conn))
+    assert found.newly_avoided == 5
+    assert (found.spread_change, found.low, found.high) == pytest.approx((1.125,) * 3)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2] == (
+        "- Adding the signals changes the spread by +1.12, 95% interval +1.12 to +1.12 "
+        "(avoided by the signals alone: 5)"
+    )
+    assert lines[3] == (
+        "  In this sample the signals improved on the numbers; an early indication only."
+    )
+
+
+@pytest.mark.parametrize(
+    ("factors", "words"),
+    [
+        (["0.98", "1.10"] * 2 + ["0.98"], "The interval includes zero, so the change may be"),
+        (["1.10"] * 5, "In this sample the signals made the result worse"),
+    ],
+)
+def test_no_improvement_is_said_in_plain_words(conn, capsys, factors, words):
+    market = Market(conn, last=date(2026, 5, 12))
+    newly_avoided_weeks(market, factors)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert capsys.readouterr().out.splitlines()[3].strip().startswith(words)
+
+
+def test_signals_that_avoid_nothing_new_changed_nothing(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 12))
+    # Flagged, and avoided by the baseline already.
+    market.announce("NVDA", MONDAYS[0], eps="0.90", guidance=Guidance.LOWERED, flagged=True)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    found = improvement(report)
+    assert (found.newly_avoided, found.spread_change, found.low, found.high) == (0, 0, None, None)
+    # NVDA's exit is 2026-04-14, after the CPI release on 04-10: no quiet week has a call.
+    assert improvement(report, Weeks.QUIET).spread_change is None
+    assert "  The signals changed nothing:" in capsys.readouterr().out
 
 
 GOOD, BAD = (Decimal("1.1"), Decimal(1)), (Decimal("0.9"), Decimal(1))
