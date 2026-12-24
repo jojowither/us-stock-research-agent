@@ -337,7 +337,18 @@ def test_the_oldest_fetched_call_is_left_alone_as_its_previous_one_never_comes(
     assert read(FakeGemini(found())) == 0
 
     assert set(readings(earnings_database)) == set(quarters[2:])
-    assert "wait" not in capfd.readouterr().out
+    left_out = (
+        "1 call left out, as its previous call is older than those ingested; "
+        "--quarter reads without it"
+    )
+    out = capfd.readouterr().out
+    assert out.splitlines()[0] == left_out
+    assert "wait" not in out
+
+    assert read(FakeGemini(found()), "--quarter", "2026Q4") == 0
+    capfd.readouterr()
+    assert read(FakeGemini(found())) == 0
+    assert left_out not in capfd.readouterr().out
 
 
 @pytest.mark.parametrize(

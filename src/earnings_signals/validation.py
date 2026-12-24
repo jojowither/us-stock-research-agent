@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from earnings_signals import macro_events, store
 from earnings_signals.calls import Announcement, EpsResult, eastern_date, matching_result
 from earnings_signals.groups import VALIDATION_GROUP
-from earnings_signals.readings import instructions_hash
+from earnings_signals.readings import instructions_hash, require_tables
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
@@ -152,11 +152,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _validate(conn: psycopg.Connection, instructions: str) -> str:
     """Store a new Validation Report. Returns its summary; raises Failure."""
-    if not store.is_ready(conn):
-        raise Failure(
-            "the earnings tables do not exist yet; run `uv run signals-ingest-announcements` first",
-            setup=True,
-        )
+    require_tables(conn)
     try:
         stored = _load(conn)
     except ValidationError as error:

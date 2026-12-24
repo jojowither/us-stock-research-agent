@@ -15,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter, ValidationE
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.groups import Group, group_of
 from earnings_signals.readings import (
-    CommandFailure,
     can_be_validated,
     find_release,
     find_transcript,
@@ -28,6 +27,7 @@ from earnings_signals.signals import CallReading, CallSignal, Evidence, SignalKi
 from stock_agent import db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
+from stock_agent.passing import Failure
 from stock_agent.settings import DatabaseSettings, explain
 
 # Relative to the working directory, as for stock-judge-calibrate: run from a checkout's root,
@@ -143,16 +143,16 @@ def main(argv: list[str] | None = None, *, labels: Path = DEFAULT_LABELS) -> int
             print(_score(labels))
         else:
             print(_export(labels, args.count, valid_quarter(args.quarter), args.force))
-    except CommandFailure as error:
+    except Failure as error:
         print(f"signals-label: {error}", file=sys.stderr)
-        return error.exit_code
+        return 2 if error.setup else 1
     return 0
 
 
 def _export(labels: Path, count: int, quarter: FiscalQuarter | None, force: bool) -> str:
     """Write the sheet and each call's texts. Returns the line to print."""
     if count < 1:
-        raise CommandFailure("--count must be at least 1", exit_code=2)
+        raise Failure("--count must be at least 1", setup=True)
     if labels.exists() and not force:
         _refuse_to_lose_labels(labels)
     chosen = _from_database(lambda conn: _sample(conn, count, quarter))
@@ -162,7 +162,7 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None, force: bool
             _texts_path(labels, reading).write_text(text, encoding="utf-8")
         labels.write_text(render_sheet([r for r, _ in chosen], labels), encoding="utf-8")
     except OSError as error:
-        raise CommandFailure(f"cannot write {labels} ({error.strerror})", exit_code=2) from error
+        raise Failure(f"cannot write {labels} ({error.strerror})", setup=True) from error
     return f"Wrote {len(chosen)} readings to {labels}; fill it in, then run `signals-label score`"
 
 
@@ -171,9 +171,9 @@ def _refuse_to_lose_labels(labels: Path) -> None:
     try:
         has_labels = any(call.touched for call in load_sheet(labels))
     except ValueError as error:
-        raise CommandFailure(f"{error}; it may hold labels, {kept}", exit_code=2) from error
+        raise Failure(f"{error}; it may hold labels, {kept}", setup=True) from error
     if has_labels:
-        raise CommandFailure(f"{labels} already holds labels, {kept}", exit_code=2)
+        raise Failure(f"{labels} already holds labels, {kept}", setup=True)
 
 
 def _sample(
@@ -191,14 +191,14 @@ def _sample(
         if key not in eligible:
             continue
         if reading is None:
-            raise CommandFailure(
+            raise Failure(
                 "a stored reading has an outdated format; `uv run signals-read --redo` reads "
                 "the outdated ones again"
             )
         readings.append(reading)
     if not readings:
         which = f" for {quarter}" if quarter else ""
-        raise CommandFailure(
+        raise Failure(
             f"no readings of the Validation Group are stored yet{which}; make them with "
             "`uv run signals-read`"
         )
@@ -206,22 +206,20 @@ def _sample(
 
 
 def _from_database[T](query: Callable[[psycopg.Connection], T]) -> T:
-    """What `query` reads; raises CommandFailure when it cannot."""
+    """What `query` reads; raises Failure when it cannot."""
     try:
         settings = DatabaseSettings()
     except ValidationError as error:
         problems = "; ".join(explain(problem) for problem in error.errors())
-        raise CommandFailure(problems, exit_code=2) from None
+        raise Failure(problems, setup=True) from None
     try:
         with db.connect(settings.database_url) as conn:
             require_tables(conn)
             return query(conn)
     except db.DatabaseUnreachable as error:
-        raise CommandFailure(str(error), exit_code=2) from error
+        raise Failure(str(error), setup=True) from error
     except psycopg.Error as error:
-        raise CommandFailure(
-            f"the database could not list the readings ({first_line(error)})"
-        ) from error
+        raise Failure(f"the database could not list the readings ({first_line(error)})") from error
 
 
 def _texts_path(labels: Path, reading: CallReading) -> Path:
@@ -341,7 +339,7 @@ def _score(labels: Path) -> str:
     try:
         calls = load_sheet(labels)
     except ValueError as error:
-        raise CommandFailure(str(error), exit_code=2) from error
+        raise Failure(str(error), setup=True) from error
     readings = _from_database(stored_readings)
     changed = [
         f"{call.ticker} {call.fiscal_quarter}"
@@ -349,10 +347,10 @@ def _score(labels: Path) -> str:
         if not call.is_about(readings.get((call.ticker, call.fiscal_quarter)))
     ]
     if changed:
-        raise CommandFailure(
+        raise Failure(
             f"the stored reading differs from the one on the sheet for {', '.join(changed)}; "
             "remove those entries, or write a new sheet with `signals-label export --force`",
-            exit_code=2,
+            setup=True,
         )
     return score_report(calls)
 

@@ -35,9 +35,9 @@ from earnings_signals.calls import FiscalQuarter, StoredCall, previous_quarter
 from earnings_signals.evidence import CallTexts, evidence_problems, without_added_marks
 from earnings_signals.groups import group_of
 from earnings_signals.readings import (
-    CommandFailure,
     ReadSignals,
     can_be_validated,
+    find_announcements,
     find_release,
     find_transcript,
     instructions_hash,
@@ -52,7 +52,7 @@ from earnings_signals.signals import VALIDATED_FROM, VALIDATED_MODEL, CallReadin
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
-from stock_agent.passing import model_failure_passes
+from stock_agent.passing import Failure, model_failure_passes
 from stock_agent.revision import git_commit
 from stock_agent.settings import LangfuseSettings, Settings, explain
 from stock_agent.tracing import Tracing
@@ -352,7 +352,7 @@ def main(
         for problem in error.errors():
             _complain(explain(problem))
         return 2
-    except (ValueError, CommandFailure) as error:
+    except (ValueError, Failure) as error:
         _complain(str(error))
         return 2
 
@@ -375,10 +375,15 @@ def main(
                 if call.has_transcript and (not tickers or call.ticker in tickers)
             ]
             waiting: set[_Key] = set()
+            left_out: list[StoredCall] = []
             if quarter is None:
                 stored = [call for call in stored if can_be_validated(call)]
                 waiting, never_complete = _incomplete(conn, stored)
+                left_out = [call for call in stored if _key(call) in never_complete]
                 stored = [call for call in stored if _key(call) not in never_complete]
+                if args.output is None:
+                    # One read with --quarter needs no more attention.
+                    left_out = [call for call in left_out if not call.has_reading]
             unread, outdated = _to_read(conn, stored, settings.signals_model)
             if args.output is not None:
                 # Stored readings do not matter, so two models are given the same calls.
@@ -390,9 +395,9 @@ def main(
             )
             chosen = _newest_first([*unread, *outdated] if args.redo else unread)
             calls = [_texts(conn, call) for call in chosen[: args.limit]]
-        except CommandFailure as error:
+        except Failure as error:
             _complain(str(error))
-            return error.exit_code
+            return 2 if error.setup else 1
         except psycopg.Error as error:
             _complain(f"the database could not list the stored calls ({first_line(error)})")
             return 1
@@ -403,6 +408,12 @@ def main(
             print(
                 f"{_count(len(waiting), 'call')} {'waits' if len(waiting) == 1 else 'wait'} for "
                 "the previous quarter's transcript; --quarter reads without it"
+            )
+        if left_out:
+            print(
+                f"{_count(len(left_out), 'call')} left out, as "
+                f"{'its previous call is' if len(left_out) == 1 else 'their previous calls are'} "
+                "older than those ingested; --quarter reads without it"
             )
         if outdated and not args.redo:
             print(
@@ -536,7 +547,7 @@ def _incomplete(
     waiting, never_complete = set(), set()
     for ticker in {call.ticker for call in calls}:
         asked = store.transcript_checks(conn, ticker)
-        announced = [a.fiscal_quarter for a in store.find_announcements(conn, ticker)]
+        announced = [a.fiscal_quarter for a in find_announcements(conn, ticker)]
         group = group_of(ticker)
         fetched = [] if group is None else announced[-QUARTERS[group] :]
         for call in calls:

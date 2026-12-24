@@ -3,11 +3,13 @@
 import subprocess
 import sys
 
+import psycopg
 import pytest
 from pydantic import Field
 
-from earnings_signals import readings
+from earnings_signals import readings, store
 from earnings_signals.signals import Guidance
+from stock_agent.passing import Failure
 
 
 @pytest.mark.parametrize("command", ["validation", "labelling"])
@@ -37,3 +39,20 @@ def test_the_hash_changes_with_the_instructions_and_with_what_the_schema_tells_t
 
     assert len({before, reworded, instructed}) == 3
     assert readings.instructions_hash() == before
+
+
+def test_an_announcement_stored_in_an_older_shape_fails_in_one_line(
+    earnings_database, announcement
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement)
+        conn.execute("UPDATE earnings.announcements SET fiscal_quarter = 'Q3'")
+
+        with pytest.raises(Failure) as failure:
+            readings.find_release(conn, "NVDA", "2027Q3")
+
+    assert not failure.value.setup
+    assert str(failure.value) == (
+        "an announcement of NVDA is stored in an older format; delete the Company's rows in "
+        "earnings.announcements, then run `uv run signals-ingest-announcements NVDA`"
+    )
