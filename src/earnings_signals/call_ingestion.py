@@ -9,6 +9,8 @@ import re
 import sys
 import time
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -234,7 +236,8 @@ def _missing_from(
     ]
     if group is Group.VALIDATION:
         results = store.find_eps_results(conn, company.ticker)
-        if _eps_is_due(results, announcements, now):
+        last_check = store.last_eps_check(conn, company.ticker)
+        if _eps_is_due(results, last_check, announcements, now):
             items.append((_EPS_RANK, _Item(company, None)))
     return items
 
@@ -251,20 +254,25 @@ def _transcript_is_due(
     return (_eastern_date(now) - _eastern_date(asked_at)).days >= TRANSCRIPT_RECHECK_DAYS
 
 
-def _eps_is_due(results: list[EpsResult], announcements: list[Announcement], now: datetime) -> bool:
-    """Whether to ask for the Company's EPS results: a measured announcement has none.
-
-    No table records when the source was last asked, so a Company with some results stored is
-    asked again on fixed days: 1, 8, 15... after the newest announcement still without one."""
+def _eps_is_due(
+    results: list[EpsResult],
+    last_check: datetime | None,
+    announcements: list[Announcement],
+    now: datetime,
+) -> bool:
+    """Whether to ask for the Company's EPS results: a measured announcement has none, and it
+    is newer than the last check or that check is a week old."""
     without = [
-        announced_on
-        for announced_on in (_eastern_date(a.announced_at) for a in announcements)
-        if announced_on >= EPS_NEEDED_FROM
+        announcement.announced_at
+        for announcement in announcements
+        if (announced_on := _eastern_date(announcement.announced_at)) >= EPS_NEEDED_FROM
         and all(abs((r.reported_on - announced_on).days) > EPS_MATCH_DAYS for r in results)
     ]
     if not without:
         return False
-    return not results or (_eastern_date(now) - max(without)).days % EPS_RECHECK_DAYS == 1
+    if last_check is None or max(without) > last_check:
+        return True
+    return (_eastern_date(now) - _eastern_date(last_check)).days >= EPS_RECHECK_DAYS
 
 
 def _eastern_date(moment: datetime) -> date:
@@ -275,6 +283,7 @@ class _Outcome(Enum):
     TRANSCRIPT = auto()
     NO_TRANSCRIPT = auto()
     EPS_RESULTS = auto()
+    NO_EPS_RESULTS = auto()
 
 
 def _work_through(
@@ -290,9 +299,16 @@ def _work_through(
         return "nothing to fetch: every transcript and EPS result due by now was asked for"
     done: Counter[_Outcome] = Counter()
     stopped = ""
+    without_eps: list[str] = []
+    # Items not due again on the next run: stored, or answered without anything to store.
+    settled = 0
     for item in work[:limit]:
         try:
-            done[_fetch(conn, source, item, now)] += 1
+            outcome = _fetch(conn, source, item, now)
+            done[outcome] += 1
+            settled += 1
+            if outcome is _Outcome.NO_EPS_RESULTS:
+                without_eps.append(item.company.ticker)
         except _DailyLimit:
             stopped = "Alpha Vantage's daily limit is reached; "
             break
@@ -301,27 +317,53 @@ def _work_through(
             break
         except Failure as error:
             failures.append(Failure(f"{item}: {error}", passing=error.passing))
-    remaining = len(work) - done.total()
+            # _fetch recorded the check, so the Company waits a week like any other.
+            settled += item.quarter is None and not error.passing
+    remaining = len(work) - settled
     days = math.ceil(remaining / DAILY_REQUESTS)
+    absent_eps = (
+        f"; Alpha Vantage has no EPS results for {', '.join(without_eps)}" if without_eps else ""
+    )
     return (
         f"{stopped}stored {done[_Outcome.TRANSCRIPT]} transcripts and the EPS results of "
         f"{done[_Outcome.EPS_RESULTS]} Companies; {done[_Outcome.NO_TRANSCRIPT]} transcripts "
         f"were not available; {remaining} requests remain, about {days} days at "
-        f"{DAILY_REQUESTS} a day"
+        f"{DAILY_REQUESTS} a day{absent_eps}"
     )
 
 
 def _fetch(conn: psycopg.Connection, source: _AlphaVantage, item: _Item, now: datetime) -> _Outcome:
     """Make the item's request and store its answer. Raises Failure or _DailyLimit."""
     ticker, cik = item.company.ticker, item.company.cik
-    transcript = source.transcript(ticker, item.quarter) if item.quarter else None
-    results = source.eps_results(ticker) if transcript is None else []
-    try:
-        if transcript is None:
-            store.save_eps_results(conn, cik, results)
-            return _Outcome.EPS_RESULTS
-        store.save_transcript(conn, cik, transcript, now)
+    if item.quarter is not None:
+        transcript = source.transcript(ticker, item.quarter)
+        with _storing():
+            store.save_transcript(conn, cik, transcript, now)
         return _Outcome.TRANSCRIPT if transcript.turns else _Outcome.NO_TRANSCRIPT
+    try:
+        results = source.eps_results(ticker)
+        # An answer without any must not erase the stored ones.
+        if results:
+            with _storing():
+                store.save_eps_results(conn, cik, results)
+    except _RunStopped:
+        raise
+    except Failure as error:
+        # An answer that cannot be used would be the same tomorrow, so it counts as a check.
+        if not error.passing:
+            with _storing():
+                store.save_eps_check(conn, cik, now)
+        raise
+    with _storing():
+        store.save_eps_check(conn, cik, now)
+    return _Outcome.EPS_RESULTS if results else _Outcome.NO_EPS_RESULTS
+
+
+@contextmanager
+def _storing() -> Iterator[None]:
+    """Turn a database error into a Failure, or into the run's end when the database is gone."""
+    try:
+        yield
     except psycopg.Error as error:
         if database_passes(error):
             # Going on would spend the day's requests on answers that cannot be kept.
@@ -384,11 +426,11 @@ class _AlphaVantage:
         return Transcript(ticker=ticker, fiscal_quarter=quarter, turns=turns)
 
     def eps_results(self, ticker: str) -> list[EpsResult]:
-        """The Company's EPS results; never empty."""
+        """The Company's EPS results; empty when the source has none."""
         body = self._get(function="EARNINGS", symbol=ticker)
         # An unknown symbol's answer is an empty object.
         if body == {}:
-            raise Failure("Alpha Vantage has none")
+            return []
         try:
             answer = _SourceEarnings.model_validate(body)
             results = [
@@ -408,8 +450,6 @@ class _AlphaVantage:
             raise Failure("Alpha Vantage sent EPS results Ingestion cannot read") from None
         if answer.symbol != ticker:
             raise Failure("Alpha Vantage answered with another Company's EPS results")
-        if not results:
-            raise Failure("Alpha Vantage has none")
         return results
 
     def _get(self, **params: str) -> object:
@@ -446,6 +486,7 @@ class _AlphaVantage:
             raise _RunStopped("Alpha Vantage asks for slower requests; try again", passing=True)
         if "rate limit" in text or "per day" in text:
             raise _DailyLimit
+        # Only a blank or malformed key gets this: the API answers a mistyped one as if valid.
         if re.search(r"api ?key\b.*\b(invalid|missing|demo)|demo\W+api ?key", text):
             raise _RunStopped(
                 "Alpha Vantage rejected the API key; check ALPHA_VANTAGE_KEY", setup=True

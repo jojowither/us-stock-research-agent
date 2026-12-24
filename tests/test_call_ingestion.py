@@ -280,27 +280,80 @@ def test_an_old_transcript_is_asked_for_once(earnings_database, run, source):
     assert source.asked == []
 
 
-def test_eps_the_source_lacks_is_asked_for_weekly(nvidia, run, source):
-    source.answers["NVDA EPS"] = httpx.Response(
-        200,
-        json={
-            "symbol": "NVDA",
-            "quarterlyEarnings": [
-                quarter_ended("2026-07-31", "2026-08-18"),
-                quarter_ended("2026-04-30", "2026-05-19"),
-            ],
-        },
-    )
-    assert run("NVDA", now=NEWEST) == 0
-    assert "NVDA EPS" in source.asked
+OLDER_EPS_ONLY = {
+    "symbol": "NVDA",
+    "quarterlyEarnings": [
+        quarter_ended("2026-07-31", "2026-08-18"),
+        quarter_ended("2026-04-30", "2026-05-19"),
+    ],
+}
 
+
+@pytest.mark.parametrize(
+    ("answer", "exit_code"),
+    [
+        (httpx.Response(200, json=OLDER_EPS_ONLY), 0),
+        (httpx.Response(200, json={}), 0),
+        (httpx.Response(200, json={"symbol": "NVDA"}), 1),
+        (httpx.Response(200, json={"Error Message": "Invalid API call."}), 1),
+    ],
+    ids=["lacks-the-newest", "has-none", "unreadable", "refused"],
+)
+def test_eps_the_source_lacks_is_asked_for_weekly(nvidia, run, source, answer, exit_code):
+    source.answers["NVDA EPS"] = answer
     asked_after = []
     for days in range(16):
-        assert run("NVDA", now=NEWEST + timedelta(days=days, hours=1)) == 0
+        # Each run seconds earlier than the last, as a daily schedule may be.
+        code = run("NVDA", now=NEWEST + timedelta(days=days, hours=1, seconds=-days))
         if "NVDA EPS" in source.asked:
             asked_after.append(days)
+            assert code == exit_code
+        else:
+            assert code == 0
 
-    assert asked_after == [1, 8, 15]
+    assert asked_after == [0, 7, 14]
+
+
+def test_a_new_announcement_is_asked_for_at_once(nvidia, run, source):
+    source.answers["NVDA EPS"] = httpx.Response(200, json=OLDER_EPS_ONLY)
+    assert run("NVDA", now=NEWEST - timedelta(hours=1)) == 0
+    assert run("NVDA", now=NEWEST + timedelta(hours=1)) == 0
+    assert source.asked == ["NVDA EPS"]
+
+    assert run("NVDA", now=NEWEST + timedelta(hours=2)) == 0
+    assert source.asked == []
+
+
+def test_eps_that_got_no_answer_is_asked_for_on_the_next_run(nvidia, run, source, capsys):
+    source.answers["NVDA EPS"] = httpx.Response(503)
+    assert run("NVDA") == 1
+    assert "; 1 requests remain" in capsys.readouterr().out
+    source.answers["NVDA EPS"] = httpx.Response(200, json={"Information": LIMIT_MESSAGE})
+    assert run("NVDA") == 0
+    assert source.asked == ["NVDA EPS"]
+
+    del source.answers["NVDA EPS"]
+    assert run("NVDA") == 0
+    assert source.asked == ["NVDA EPS"]
+
+
+@pytest.mark.parametrize("body", [{}, {"symbol": "NVDA", "quarterlyEarnings": []}])
+def test_no_eps_results_in_the_source_is_a_note_that_keeps_the_stored_ones(
+    nvidia, run, source, capsys, eps_result, body
+):
+    stored = eps_result.model_copy(update={"reported_on": date(2025, 11, 18)})
+    with psycopg.connect(nvidia) as conn:
+        store.save_eps_results(conn, 1, [stored])
+    source.answers["NVDA EPS"] = httpx.Response(200, json=body)
+
+    assert run("NVDA") == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "; 0 requests remain" in captured.out
+    assert captured.out.endswith("; Alpha Vantage has no EPS results for NVDA\n")
+    with psycopg.connect(nvidia) as conn:
+        assert store.find_eps_results(conn, "NVDA") == [stored]
 
 
 @pytest.mark.parametrize(("reported", "asked"), [("2026-11-20", False), ("2026-11-21", True)])
@@ -387,8 +440,6 @@ def test_a_transcript_that_cannot_be_fetched_fails_alone(
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
-        ({}, "Alpha Vantage has none"),
-        ({"symbol": "NVDA", "quarterlyEarnings": []}, "Alpha Vantage has none"),
         ({"symbol": "NVDA"}, "Alpha Vantage sent EPS results Ingestion cannot read"),
         (
             {"symbol": "NVDA", "quarterlyEarnings": [quarter_ended("2026-10-31", "soon")]},
@@ -422,7 +473,9 @@ def test_unusable_eps_results_leave_the_stored_ones(nvidia, run, source, capsys,
 
     assert run("NVDA", now=NEWEST + timedelta(days=1)) == 1
 
-    assert capsys.readouterr().err == f"signals-ingest-calls: NVDA: EPS results: {reason}\n"
+    captured = capsys.readouterr()
+    assert captured.err == f"signals-ingest-calls: NVDA: EPS results: {reason}\n"
+    assert "; 0 requests remain" in captured.out
     with psycopg.connect(nvidia) as conn:
         assert store.find_eps_results(conn, "NVDA") == [stored]
 
@@ -431,7 +484,11 @@ def test_unusable_eps_results_leave_the_stored_ones(nvidia, run, source, capsys,
     ("answer", "exit_code", "reason"),
     [
         (
-            message("Error Message", "the parameter apikey is invalid or missing."),
+            message(
+                "Error Message",
+                "the parameter apikey is invalid or missing. Please claim your free API key on "
+                "(https://www.alphavantage.co/support/#api-key).",
+            ),
             2,
             "Alpha Vantage rejected the API key; check ALPHA_VANTAGE_KEY",
         ),
