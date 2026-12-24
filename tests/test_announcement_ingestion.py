@@ -520,7 +520,7 @@ def test_a_release_filed_late_with_its_10_k_takes_the_10_ks_quarter(
 ):
     sec.add_company(AMD, "AMD")
     sec.add_filing(AMD, "10-Q", "2025-11-14", report="2025-09-30")
-    late = sec.add_release(AMD, "2026-04-14", "The year, late.")
+    late = sec.add_release(AMD, "2026-04-14", "Results for the year ended December 31, 2025.")
 
     # Until the 10-K is there, it looks like the release of the quarter that ended in March.
     ingest("AMD")
@@ -537,6 +537,96 @@ def test_a_release_filed_late_with_its_10_k_takes_the_10_ks_quarter(
     rows = stored(empty_database, "AMD")
     assert rows["2025Q4"].accession_number == late
     assert "2026Q1" not in rows
+
+
+def test_an_outlook_after_the_10_q_does_not_replace_the_row_the_10_q_dated(
+    ingest, empty_database, sec
+):
+    sec.add_company(AMD, "AMD")
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-05-12", report="2026-03-31")
+    ingest("AMD")
+    for filed in ("2026-05-13", "2026-06-22"):
+        sec.add_release(AMD, filed, "We still expect 9.", statements=False)
+
+        assert ingest("AMD") == 0
+
+        assert stored(empty_database, "AMD")["2026Q1"].accession_number == ten_q
+
+
+@pytest.mark.parametrize(("filed", "taken"), [("2026-05-08", True), ("2026-05-07", False)])
+def test_a_release_without_statements_counts_only_just_before_the_10_q(
+    ingest, empty_database, sec, filed, taken
+):
+    sec.add_company(AMD, "AMD")
+    release = sec.add_release(AMD, filed, "We made 9.", statements=False)
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-05-12", report="2026-03-31")
+
+    ingest("AMD")
+
+    chosen = stored(empty_database, "AMD")["2026Q1"].accession_number
+    assert chosen == (release if taken else ten_q)
+
+
+def test_a_release_without_statements_yields_to_one_with_them_which_is_final(
+    ingest, empty_database, sec
+):
+    sec.add_company(AMD, "AMD")
+    early = sec.add_release(AMD, "2026-05-11", "We made about 9.", statements=False)
+    sec.add_filing(AMD, "10-Q", "2026-05-12", report="2026-03-31")
+    ingest("AMD")
+    # No better than the stored one, so it changes nothing.
+    sec.add_release(AMD, "2026-05-12", "We expect 10 next.", statements=False)
+    ingest("AMD")
+    assert stored(empty_database, "AMD")["2026Q1"].accession_number == early
+
+    real = sec.add_release(AMD, "2026-05-13", "We made 9.")
+    ingest("AMD")
+    sec.add_release(AMD, "2026-05-14", "A corrected table.")
+    sec.requests.clear()
+    ingest("AMD")
+
+    assert stored(empty_database, "AMD")["2026Q1"].accession_number == real
+    assert not [url for url in sec.requests if "/Archives/" in url]
+
+
+@pytest.mark.parametrize("third_10_q", ["2026-11-14", None])
+def test_late_10_qs_do_not_move_a_release_from_the_quarter_it_names(
+    ingest, empty_database, sec, third_10_q
+):
+    sec.add_company(AMD, "AMD")
+    words = "Results for the quarter ended September 30, 2026."
+    release = sec.add_release(AMD, "2026-11-12", words)
+    sec.add_filing(AMD, "10-Q", "2026-05-12", report="2026-03-31")
+    ingest("AMD")
+    second = sec.add_filing(AMD, "10-Q", "2026-11-11", report="2026-06-30")
+    if third_10_q:
+        sec.add_filing(AMD, "10-Q", third_10_q, report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    rows = stored(empty_database, "AMD")
+    assert rows["2026Q3"].accession_number == release
+    assert rows["2026Q2"].accession_number == second
+
+
+def test_a_misplaced_release_stays_until_its_own_quarter_is_stored(ingest, empty_database, sec):
+    sec.add_company(AMD, "AMD")
+    sec.add_filing(AMD, "10-Q", "2025-11-14", report="2025-09-30")
+    words = "Results for the year ended December 31, 2025."
+    late = sec.add_release(AMD, "2026-04-14", words)
+    ingest("AMD")
+    sec.add_filing(AMD, "10-K", "2026-04-15", report="2025-12-31")
+    page = f"{sec.folder(AMD, late)}{late}-index.htm"
+    good = sec.pages[page]
+    sec.serve(page, "busy", status=503)
+
+    assert ingest("AMD") == 1
+    assert "2026Q1" in stored(empty_database, "AMD")
+
+    sec.pages[page] = good
+    assert ingest("AMD") == 0
+    assert "2026Q1" not in stored(empty_database, "AMD")
+    assert stored(empty_database, "AMD")["2025Q4"].accession_number == late
 
 
 # --- Failures

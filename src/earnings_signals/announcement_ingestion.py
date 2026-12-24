@@ -5,9 +5,10 @@ import re
 import sys
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from enum import IntEnum
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
 
@@ -44,7 +45,8 @@ QUARTER_DAYS = 91
 # No Company closes its books within a week of the quarter's end, so an 8-K that early
 # speaks of the quarter before, or is an estimate.
 MIN_LAG = timedelta(days=7)
-# An 8-K this close to a 10-Q or 10-K speaks of the same quarter, however late both are.
+# How far apart a Company files its results and the 10-Q or 10-K they belong to, at most, when
+# nothing else ties the two together.
 SAME_REPORT = timedelta(days=4)
 # Between a 14-week quarter (98 days) and two quarters.
 MAX_QUARTER_DAYS = 120
@@ -168,37 +170,43 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
         known = {a.fiscal_quarter: a for a in store.find_announcements(conn, company.ticker)}
     except psycopg.Error as error:
         raise _database_failure("could not look up its releases", error) from error
-    quarters = reported_quarters(_listing(sec, company.cik))
+    texts = {a.accession_number: a.release_text for a in known.values()}
+
+    def read(filing: ListedFiling) -> str:
+        if filing.accession_number in texts:
+            return texts[filing.accession_number]
+        try:
+            return _release(sec, company.cik, filing).text
+        except _NoRelease:
+            return ""
+
+    quarters = reported_quarters(_listing(sec, company.cik), read)
     if not quarters:
         raise IngestionFailure("the SEC lists no 10-Q, 10-K or 8-K with results for it")
     outcome = _Outcome()
-    try:
-        for name in _misplaced(known, quarters):
-            _remove(conn, company.cik, name)
-            del known[name]
-            outcome.removed.append(name)
-    except psycopg.Error as error:
-        raise _database_failure("could not remove a misplaced release", error) from error
+    misplaced = _misplaced(known, quarters)
+    written: set[FiscalQuarter] = set()
+    failed: set[FiscalQuarter] = set()
     for quarter in quarters:
         if outcome.settled == QUARTERS:
             break
-        before = known.get(quarter.name)
+        before = None if quarter.name in misplaced else known.get(quarter.name)
         try:
-            if before is not None and quarter.confirms(before):
-                after = _with_reported_period_end(before, quarter)
-            else:
-                after = _announcement(sec, company, quarter)
+            after = _best(sec, company, quarter, before)
             if after is None:
                 outcome.preliminary.append(quarter.name)
                 continue
             if after != before:
                 store.save_announcement(conn, company.cik, after)
+                written.add(quarter.name)
         except IngestionFailure as error:
             outcome.failures.append(f"{quarter.name}: {error}")
+            failed.add(quarter.name)
             continue
         except psycopg.Error as error:
             failure = _database_failure("refused its release", error)
             outcome.failures.append(f"{quarter.name}: {failure}")
+            failed.add(quarter.name)
             continue
         label = quarter.describe(after)
         if after == before:
@@ -207,16 +215,44 @@ def _ingest(sec: httpx.Client, conn: psycopg.Connection, company: Company) -> _O
             outcome.corrected.append(label)
         else:
             outcome.stored.append(label)
+    for name, owner in misplaced.items():
+        # Only once the release is stored where it belongs, so that a failure loses nothing.
+        if name in written or owner in failed:
+            continue
+        try:
+            _remove(conn, company.cik, name)
+        except psycopg.Error as error:
+            failure = _database_failure("could not remove its misplaced release", error)
+            outcome.failures.append(f"{name}: {failure}")
+        else:
+            outcome.removed.append(name)
     return outcome
+
+
+def _best(
+    sec: httpx.Client, company: Company, quarter: ReportedQuarter, stored: Announcement | None
+) -> Announcement | None:
+    """The stored announcement, unless the SEC now has a strictly better one."""
+    if stored is None:
+        return _announcement(sec, company, quarter)
+    rank = quarter.rank(stored)
+    if rank < Rank.STATEMENTS and (quarter.candidates or rank is Rank.UNSUPPORTED):
+        found = _announcement(sec, company, quarter)
+        if found is not None and quarter.rank(found) > rank:
+            return found
+    if quarter.periodic is None:
+        return stored  # The release's own date is better than another estimate.
+    return stored.model_copy(update={"period_end": quarter.period_end})
 
 
 def _misplaced(
     known: dict[FiscalQuarter, Announcement], quarters: list[ReportedQuarter]
-) -> list[FiscalQuarter]:
-    """The stored quarters whose 8-K turned out to report another one, as when a late release
-    was stored before its 10-K showed which quarter it was for."""
+) -> dict[FiscalQuarter, FiscalQuarter]:
+    """The stored quarters whose 8-K turned out to report another one, and which, as when a
+    late release was stored before its 10-K showed which quarter it was for."""
     owner = {f.accession_number: quarter.name for quarter in quarters for f in quarter.candidates}
-    return [name for name, a in known.items() if owner.get(a.accession_number, name) != name]
+    owners = {name: owner.get(a.accession_number, name) for name, a in known.items()}
+    return {name: owner for name, owner in owners.items() if owner != name}
 
 
 def _remove(conn: psycopg.Connection, cik: int, quarter: FiscalQuarter) -> None:
@@ -225,12 +261,6 @@ def _remove(conn: psycopg.Connection, cik: int, quarter: FiscalQuarter) -> None:
             "DELETE FROM earnings.announcements WHERE cik = %s AND fiscal_quarter = %s",
             (cik, quarter),
         )
-
-
-def _with_reported_period_end(stored: Announcement, quarter: ReportedQuarter) -> Announcement:
-    if quarter.periodic is None:
-        return stored  # The release's own date is better than another estimate.
-    return stored.model_copy(update={"period_end": quarter.period_end})
 
 
 def _database_failure(what: str, error: psycopg.Error) -> IngestionFailure:
@@ -329,6 +359,15 @@ def _rows(columns: FilingColumns) -> list[ListedFiling]:
 # --- Which quarter each 8-K reports
 
 
+class Rank(IntEnum):
+    """How well a Filing tells when and how a quarter's results were announced."""
+
+    UNSUPPORTED = 0  # No longer what the SEC's listing suggests.
+    PERIODIC = 1  # The 10-Q or 10-K, for a quarter without a release.
+    WORDS = 2  # A release without financial statements, next to the 10-Q or 10-K.
+    STATEMENTS = 3
+
+
 @dataclass(frozen=True)
 class ReportedQuarter:
     """One Fiscal Quarter, with the 8-Ks that may hold its Earnings Release, its 10-Q or 10-K,
@@ -340,14 +379,21 @@ class ReportedQuarter:
     periodic: ListedFiling | None
     candidates: list[ListedFiling]  # Oldest first.
 
-    def confirms(self, stored: Announcement) -> bool:
-        """Whether choosing again would give the same Filing, so nothing need be fetched. The
-        first 8-K with statements stays the first when a 10-Q or 10-K follows; a quarter dated
-        by its 10-Q or 10-K is open to an 8-K that turns up later."""
-        if self.candidates:
-            return stored.accession_number in {f.accession_number for f in self.candidates}
+    def rank(self, announcement: Announcement) -> Rank:
+        if has_statements(announcement.release_text):
+            return Rank.STATEMENTS
+        accession = announcement.accession_number
+        if any(f.accession_number == accession and self.vouches_for(f) for f in self.candidates):
+            return Rank.WORDS
+        if self.periodic is not None and self.periodic.accession_number == accession:
+            return Rank.PERIODIC
+        return Rank.UNSUPPORTED
+
+    def vouches_for(self, filing: ListedFiling) -> bool:
+        """Whether an 8-K without statements is this quarter's release: only when the 10-Q or
+        10-K followed at once. Earlier it may be an estimate, later an outlook."""
         return self.periodic is not None and (
-            stored.accession_number == self.periodic.accession_number
+            timedelta(0) <= self.periodic.filed_on - filing.filed_on <= SAME_REPORT
         )
 
     def describe(self, announcement: Announcement) -> str:
@@ -356,8 +402,11 @@ class ReportedQuarter:
         return f"{self.name} (no release, dated by its {self.periodic.form})"
 
 
-def reported_quarters(listing: Listing) -> list[ReportedQuarter]:
-    """The quarters the Company's 8-Ks, 10-Qs and 10-Ks report, newest first. Raises
+def reported_quarters(
+    listing: Listing, read: Callable[[ListedFiling], str]
+) -> list[ReportedQuarter]:
+    """The quarters the Company's 8-Ks, 10-Qs and 10-Ks report, newest first. `read`
+    gives an 8-K's release, for one that may speak of either of two quarters. Raises
     IngestionFailure when no 10-Q or 10-K tells when its quarters end."""
     results = [f for f in listing.filings if f.form == "8-K" and RESULTS_ITEM in f.items]
     periodic: dict[date, ListedFiling] = {}
@@ -376,7 +425,7 @@ def reported_quarters(listing: Listing) -> list[ReportedQuarter]:
     ends = _quarter_ends(sorted(periodic), until=listing.filings[-1].filed_on)
     candidates: dict[date, list[ListedFiling]] = {}
     for filing in results:
-        end = _quarter_of(filing, periodic, ends)
+        end = _quarter_of(filing, periodic, ends, read)
         if end is not None:
             candidates.setdefault(end, []).append(filing)
     return [
@@ -388,19 +437,27 @@ def reported_quarters(listing: Listing) -> list[ReportedQuarter]:
 
 
 def _quarter_of(
-    results: ListedFiling, periodic: dict[date, ListedFiling], ends: list[date]
+    results: ListedFiling,
+    periodic: dict[date, ListedFiling],
+    ends: list[date],
+    read: Callable[[ListedFiling], str],
 ) -> date | None:
-    """The end of the quarter an 8-K speaks of: that of the 10-Q or 10-K filed with it, or
-    else the last one that had ended. None when that is before every known quarter."""
-
-    def apart(end: date) -> timedelta:
-        return abs(periodic[end].filed_on - results.filed_on)
-
-    nearest = min(periodic, key=apart)
-    if apart(nearest) <= SAME_REPORT:
-        return nearest
+    """The end of the quarter an 8-K speaks of: the last one that had ended, unless a late 10-Q
+    or 10-K for an earlier one was filed with it and the release names that one more often.
+    None when it is before every known quarter."""
     position = bisect_right(ends, results.filed_on - MIN_LAG)
-    return ends[position - 1] if position else None
+    if not position:
+        return None
+    latest = ends[position - 1]
+    late = [
+        end
+        for end, report in periodic.items()
+        if end < latest and abs(report.filed_on - results.filed_on) <= SAME_REPORT
+    ]
+    if not late:
+        return latest
+    text = read(results)
+    return max([*late, latest], key=lambda end: (_stated_near(text, end).total(), end))
 
 
 def _year_end_before(period_end: date, month_day: str) -> date:
@@ -471,8 +528,8 @@ def _announcement(
 
     Preliminary results, a repeated outlook and a correction come under Item 2.02 too. The
     release is the first 8-K with financial statements: that is when the results became
-    public, whatever was corrected later. A release that has none is recognised by its
-    10-Q or 10-K, which is filed closest to it."""
+    public, whatever was corrected later. One that has none must have its 10-Q or 10-K
+    right behind it."""
     releases: list[_Release] = []
     missing: _NoRelease | None = None
     for filing in quarter.candidates:
@@ -490,8 +547,9 @@ def _announcement(
             if not releases and missing is not None:
                 raise missing
             return None
-        if releases:
-            release = min(releases, key=lambda r: abs(r.filing.filed_on - periodic.filed_on))
+        vouched = [r for r in releases if quarter.vouches_for(r.filing)]
+        if vouched:
+            release = vouched[-1]
         else:
             release = _Release(periodic, _index(sec, company.cik, periodic).accepted_at, "")
     period_end = quarter.period_end
@@ -581,6 +639,12 @@ _DAY = re.compile(
 
 def stated_period_end(text: str, expected: date) -> date:
     """The day near `expected` the release names most often, or `expected` if it names none."""
+    days = _stated_near(text, expected)
+    return days.most_common(1)[0][0] if days else expected
+
+
+def _stated_near(text: str, expected: date) -> Counter[date]:
+    """The days near `expected` the text names, each with how often."""
     days: Counter[date] = Counter()
     for month, day, year in _DAY.findall(text):
         try:
@@ -589,7 +653,7 @@ def stated_period_end(text: str, expected: date) -> date:
             continue
         if abs((stated - expected).days) <= PERIOD_END_MARGIN:
             days[stated] += 1
-    return days.most_common(1)[0][0] if days else expected
+    return days
 
 
 # --- Reading the SEC's HTML
