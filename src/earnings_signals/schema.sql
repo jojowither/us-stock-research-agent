@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS earnings.eps_results (
     PRIMARY KEY (cik, period_end)
 );
 
+-- When the source was last asked for a Company's EPS results, whatever it answered, so that one
+-- it does not cover is not asked for every day.
+CREATE TABLE IF NOT EXISTS earnings.eps_checks (
+    cik bigint PRIMARY KEY REFERENCES companies (cik),
+    asked_at timestamptz NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS earnings.readings (
     cik bigint NOT NULL REFERENCES companies (cik),
     fiscal_quarter text NOT NULL,
