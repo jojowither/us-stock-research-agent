@@ -1,0 +1,245 @@
+"""Which warnings management gave on the latest earnings calls, with the words behind each."""
+
+import textwrap
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import streamlit as st
+from api_client import ApiFailed, NothingYet, fetch, plain, sentence
+
+GROUPS = {"validation": "Validation group", "watch": "Watch group"}
+SOURCES = {
+    "call": "This call",
+    "previous_call": "Previous call",
+    "release": "Earnings release",
+}
+INDUSTRIES = {"evtol": "eVTOL"}
+# A quote is one or two sentences; anything longer is cut, so no transcript is ever shown.
+MAX_QUOTE_LENGTH = 320
+ALL = "All industries"
+
+
+@dataclass(frozen=True)
+class Signal:
+    kind: str
+    new_in_call: bool
+    explanation: str
+    evidence: list[tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class Call:
+    ticker: str
+    name: str
+    industry: str
+    quarter: str
+    announced: str
+    score: int
+    flagged: bool
+    signals: list[Signal]
+    had_previous_call: bool
+    had_release: bool
+
+    @property
+    def new_signals(self) -> str:
+        return ", ".join(readable(s.kind) for s in self.signals if s.new_in_call) or "None"
+
+
+@dataclass(frozen=True)
+class Industry:
+    name: str
+    companies: int
+    unread: int
+
+
+@dataclass(frozen=True)
+class Listing:
+    calls: list[Call]
+    industries: list[Industry]
+    flag_score: int
+    weights: dict[str, int]
+
+
+def readable(name: str) -> str:
+    return INDUSTRIES.get(name) or name.replace("_", " ").capitalize()
+
+
+def announced_on(announced_at: str | None) -> str:
+    """The announcement's date where the shares trade; a UTC date can be a day later."""
+    if announced_at is None:
+        return "Unknown"
+    return f"{datetime.fromisoformat(announced_at).astimezone(ZoneInfo('America/New_York')):%F}"
+
+
+def parse_call(body: dict[str, Any]) -> Call:
+    return Call(
+        ticker=str(body["ticker"]),
+        name=str(body["name"]),
+        industry=str(body["industry"]),
+        quarter=str(body["quarter"]),
+        announced=announced_on(body["announced_at"]),
+        score=int(body["caution_score"]),
+        flagged=bool(body["flagged"]),
+        signals=[
+            Signal(
+                kind=str(signal["kind"]),
+                new_in_call=bool(signal["new_in_call"]),
+                explanation=str(signal["explanation"]),
+                evidence=[(str(e["source"]), str(e["quote"])) for e in signal["evidence"]],
+            )
+            for signal in body["signals"]
+        ],
+        had_previous_call=bool(body["had_previous_call"]),
+        had_release=bool(body["had_release"]),
+    )
+
+
+def parse_listing(body: dict[str, Any]) -> Listing:
+    return Listing(
+        calls=[parse_call(call) for call in body["calls"]],
+        industries=[
+            Industry(str(i["industry"]), int(i["companies"]), int(i["unread"]))
+            for i in body["industries"]
+        ],
+        flag_score=int(body["flag_score"]),
+        weights={str(kind): int(weight) for kind, weight in body["weights"].items()},
+    )
+
+
+def explain_score(listing: Listing) -> None:
+    st.markdown(
+        "A higher caution score means management gave more warnings in the call that were in "
+        "neither the earnings release nor the previous call. It is not a price forecast and "
+        "not investment advice."
+    )
+    with st.expander("How the score is made"):
+        weights = ", ".join(f"{readable(k).lower()} {w}" for k, w in listing.weights.items())
+        st.markdown(
+            "A model reads each call and quotes the words behind every signal. It never sees a "
+            "price and never gives a score. A fixed formula adds one weight for each kind of "
+            f"signal that is new in the call: {weights}. A company is flagged at "
+            f"{listing.flag_score} or more."
+        )
+
+
+def show_signal(signal: Signal) -> None:
+    status = "New in the call" if signal.new_in_call else "Already known, not counted"
+    with st.container(border=True):
+        st.markdown(f"**{readable(signal.kind)}** · {status}")
+        # st.text, not Markdown: a model's words and a quote are shown exactly as written.
+        st.text(signal.explanation)
+        for source, quote in signal.evidence:
+            short = textwrap.shorten(quote, MAX_QUOTE_LENGTH, placeholder=" … (shortened)")
+            st.caption(f"{SOURCES.get(source, readable(source))}, word for word:")
+            st.text(f"“{short}”")
+
+
+def show_call(call: Call) -> None:
+    missing = [
+        text
+        for text, had in (
+            ("previous call", call.had_previous_call),
+            ("earnings release", call.had_release),
+        )
+        if not had
+    ]
+    if missing:
+        st.caption(
+            f"Read without the {' or the '.join(missing)}, so “new in the call” is less certain."
+        )
+    if not call.signals:
+        st.markdown("No warning was found in this call.")
+    for signal in call.signals:
+        show_signal(signal)
+
+
+def summary(call: Call) -> str:
+    flag = " · Flagged" if call.flagged else ""
+    return f"{call.quarter} · Announced {call.announced} · Caution score {call.score}{flag}"
+
+
+def show_company(ticker: str) -> None:
+    calls = fetch(f"/signals/calls/{ticker}", lambda body: [parse_call(call) for call in body])
+    if not calls:
+        st.info("No call of this company has been read yet.")
+        return
+    latest, *earlier = calls
+    st.subheader(plain(f"{latest.name} ({latest.ticker})"), anchor=False)
+    st.caption(summary(latest))
+    show_call(latest)
+    st.markdown("#### Earlier quarters")
+    if not earlier:
+        st.caption("No earlier call has been read.")
+    for call in earlier:
+        with st.expander(summary(call)):
+            show_call(call)
+
+
+def show_progress(industries: list[Industry]) -> None:
+    companies = sum(industry.companies for industry in industries)
+    if unread := sum(industry.unread for industry in industries):
+        st.caption(
+            f"{companies - unread} of {companies} companies have a read call. For the other "
+            f"{unread}, run `signals-ingest-announcements`, `signals-ingest-calls`, then "
+            "`signals-read`."
+        )
+    else:
+        st.caption(f"All {companies} companies have a read call.")
+
+
+def show_list(calls: list[Call]) -> None:
+    st.dataframe(
+        [
+            {
+                "Company": f"{call.ticker} · {call.name}",
+                "Score": call.score,
+                "Flagged": "Yes" if call.flagged else "No",
+                "New signals": call.new_signals,
+                "Quarter": call.quarter,
+                "Announced": call.announced,
+            }
+            for call in calls
+        ],
+        hide_index=True,
+        width="stretch",
+        column_config={"Company": st.column_config.Column(pinned=True)},
+    )
+
+
+def show_page() -> None:
+    group = st.segmented_control(
+        "Group", list(GROUPS), format_func=GROUPS.__getitem__, default="validation", required=True
+    )
+    if group == "watch":
+        st.warning(
+            "Signals for the watch group are not validated. Nothing here has been measured "
+            "against share prices, and the validation page does not cover these companies."
+        )
+    listing = fetch("/signals/calls", parse_listing, group=group)
+    explain_score(listing)
+
+    names = [industry.name for industry in listing.industries]
+    # Keyed by group: each group has its own industries.
+    chosen = st.selectbox("Industry", [ALL, *names], format_func=readable, key=f"industry-{group}")
+    show_progress([i for i in listing.industries if chosen in (ALL, i.name)])
+    calls = [call for call in listing.calls if chosen in (ALL, call.industry)]
+    if not calls:
+        st.info("No call has been read here yet.")
+        return
+    show_list(calls)
+
+    labels = {call.ticker: f"{call.ticker} · {call.name}" for call in calls}
+    ticker = st.selectbox("Company to look at", list(labels), format_func=labels.__getitem__)
+    show_company(ticker)
+
+
+st.title("Earnings signals")
+st.caption("Warnings from management on the latest earnings calls, with the words behind them.")
+try:
+    show_page()
+except NothingYet as nothing:
+    st.info(sentence(str(nothing)))
+except ApiFailed as failure:
+    st.error(sentence(str(failure)))
