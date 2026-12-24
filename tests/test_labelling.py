@@ -4,10 +4,10 @@ from pathlib import Path
 import psycopg
 import pytest
 import yaml
-from signals_fixtures import DELAY_QUOTE
+from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE
 
 from earnings_signals import store
-from earnings_signals.labelling import choose, load_sheet, main
+from earnings_signals.labelling import DEFAULT_LABELS, choose, load_sheet, main
 from earnings_signals.signals import CallReading, CallSignal, Evidence, Guidance, SignalKind, Source
 from stock_agent.db import Company
 
@@ -42,9 +42,13 @@ def sheet(tmp_path) -> Path:
 
 
 @pytest.fixture
-def stored_readings(earnings_database) -> str:
-    """One reading with two signals and one with none, and one of the Watch Group."""
+def stored_readings(earnings_database, transcript, previous_transcript, announcement) -> str:
+    """One reading with two signals and one with none, and one of the Watch Group. Only the
+    first call has a stored release."""
     with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_transcript(conn, 1, previous_transcript, NOW)
+        store.save_announcement(conn, 1, announcement)
         two = made_reading("2027Q3", SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE)
         store.save_reading(conn, 1, two, NOW)
         store.save_reading(conn, 1, made_reading("2027Q2"), NOW)
@@ -74,6 +78,7 @@ def test_export_writes_the_readings_with_empty_fields_to_fill_in(stored_readings
     assert entries["2027Q2"] == {
         "ticker": "NVDA",
         "fiscal_quarter": "2027Q2",
+        "texts": str(sheet.parent / "calls" / "NVDA-2027Q2.txt"),
         "signals": [],
         "missed": [],
         "checked": None,
@@ -87,6 +92,32 @@ def test_export_writes_the_readings_with_empty_fields_to_fill_in(stored_readings
         "new_in_call_correct": None,
     }
     assert f"Wrote 2 readings to {sheet}" in capfd.readouterr().out
+
+
+def test_export_writes_the_texts_of_each_call_beside_the_sheet(stored_readings, sheet, tmp_path):
+    main(["export"], labels=sheet)
+
+    with_release, without = (
+        Path(call.texts).read_text()
+        for call in sorted(load_sheet(sheet), key=lambda c: c.fiscal_quarter, reverse=True)
+    )
+    assert f"Pat Example (CEO): {DELAY_QUOTE}" in with_release
+    assert OUTLOOK_QUOTE in with_release
+    assert "Pat Example (CEO): Orders are on schedule." in without
+    assert "No earnings release is stored." in without
+    written = {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()}
+    assert written == {
+        Path("local/labels.yaml"),
+        Path("local/calls/NVDA-2027Q2.txt"),
+        Path("local/calls/NVDA-2027Q3.txt"),
+    }
+
+
+def test_the_default_sheet_and_texts_are_ignored_by_git():
+    repository = Path(__file__).parent.parent
+
+    assert DEFAULT_LABELS.parts[0] == "local"
+    assert "/local/" in (repository / ".gitignore").read_text().splitlines()
 
 
 def test_the_choice_mixes_sought_kinds_empty_readings_and_others():
@@ -225,7 +256,8 @@ def test_a_count_below_one_is_one_line(sheet, capfd):
 
 
 def entry(quarter: str, *signals: str, missed: str = "[]", checked: str = "yes") -> str:
-    head = f"- ticker: NVDA\n  fiscal_quarter: {quarter}\n  signals:{'' if signals else ' []'}"
+    head = f"- ticker: NVDA\n  fiscal_quarter: {quarter}\n  texts: x\n  signals:"
+    head += "" if signals else " []"
     return "\n".join([head, *signals, f"  missed: {missed}", f"  checked: {checked}"])
 
 

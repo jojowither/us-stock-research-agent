@@ -24,6 +24,8 @@ from stock_agent.settings import DatabaseSettings, explain
 # Relative to the working directory, as for stock-judge-calibrate: run from a checkout's root,
 # where git ignores local/ (the sheet quotes transcripts).
 DEFAULT_LABELS = Path("local/labels.yaml")
+# Next to the sheet, so inside local/ as well.
+CALLS_FOLDER = "calls"
 DEFAULT_COUNT = 20
 # Fixed, so the same readings give the same sheet.
 SEED = 20261224
@@ -32,14 +34,14 @@ SOUGHT_KINDS = {SignalKind.GUIDANCE_CUT, SignalKind.CUSTOMER_DELAY}
 
 HOW_TO_FILL = f"""\
 # Hand check of the call readings. Do not look at share prices until it is done.
-# For each call, read the transcript, then fill in the empty fields:
+# For each call, read the file named in texts, then fill in the empty fields:
 #   correct              yes or no: did management say this, and is it this kind of signal?
 #   new_in_call_correct  yes or no: is new_in_call right? Leave it empty if correct is no.
 #   missed               kinds the call has but the model did not list, e.g. [cautious_tone].
 #                        Kinds: {", ".join(SignalKind)}.
 #   checked              yes once you have read the call, also when nothing was missed.
 # Then run: uv run signals-label score
-# This file quotes transcripts: keep it out of git, issues and pull requests.
+# This file and calls/ hold transcripts: keep them out of git, issues and pull requests.
 """
 
 
@@ -68,6 +70,8 @@ class LabelledCall(BaseModel):
 
     ticker: Ticker
     fiscal_quarter: FiscalQuarter
+    # The file with the call's transcript and release, to judge what was missed.
+    texts: str
     signals: list[LabelledSignal]
     missed: list[SignalKind] = []
     # Without it, an untouched call with no signals would count as one with nothing missed.
@@ -142,6 +146,8 @@ def _export(labels: Path, count: int, force: bool) -> int:
                 if store.is_ready(conn)
                 else []
             )
+            chosen = choose(readings, count)
+            texts = {_texts_path(labels, r): _call_texts(conn, r) for r in chosen}
     except db.DatabaseUnreachable as error:
         _complain(str(error))
         return 2
@@ -160,15 +166,38 @@ def _export(labels: Path, count: int, force: bool) -> int:
             "`uv run signals-read`"
         )
         return 1
-    chosen = choose(readings, count)
     try:
-        labels.parent.mkdir(parents=True, exist_ok=True)
-        labels.write_text(render_sheet(chosen), encoding="utf-8")
+        (labels.parent / CALLS_FOLDER).mkdir(parents=True, exist_ok=True)
+        for path, text in texts.items():
+            path.write_text(text, encoding="utf-8")
+        labels.write_text(render_sheet(chosen, labels), encoding="utf-8")
     except OSError as error:
         _complain(f"cannot write {labels} ({error.strerror})")
         return 2
     print(f"Wrote {len(chosen)} readings to {labels}; fill it in, then run `signals-label score`")
     return 0
+
+
+def _texts_path(labels: Path, reading: CallReading) -> Path:
+    return labels.parent / CALLS_FOLDER / f"{reading.ticker}-{reading.fiscal_quarter}.txt"
+
+
+def _call_texts(conn: psycopg.Connection, reading: CallReading) -> str:
+    """The call's transcript, then the release, as they are stored now."""
+    transcript = store.find_transcript(conn, reading.ticker, reading.fiscal_quarter)
+    releases = [
+        announcement.release_text
+        for announcement in store.find_announcements(conn, reading.ticker)
+        if announcement.fiscal_quarter == reading.fiscal_quarter
+    ]
+    return "\n\n".join(
+        [
+            f"EARNINGS CALL: {reading.ticker} {reading.fiscal_quarter}",
+            "No transcript is stored." if transcript is None else transcript.text,
+            "EARNINGS RELEASE",
+            "".join(releases).strip() or "No earnings release is stored.",
+        ]
+    )
 
 
 def choose(readings: Sequence[CallReading], count: int) -> list[CallReading]:
@@ -188,11 +217,12 @@ def choose(readings: Sequence[CallReading], count: int) -> list[CallReading]:
     return chosen
 
 
-def render_sheet(readings: Sequence[CallReading]) -> str:
+def render_sheet(readings: Sequence[CallReading], labels: Path) -> str:
     calls = [
         LabelledCall(
             ticker=reading.ticker,
             fiscal_quarter=reading.fiscal_quarter,
+            texts=str(_texts_path(labels, reading)),
             signals=[LabelledSignal(**signal.model_dump()) for signal in reading.signals],
         )
         for reading in readings

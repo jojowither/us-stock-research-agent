@@ -8,10 +8,11 @@ import sys
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import psycopg
 import yaml
@@ -38,6 +39,10 @@ from stock_agent.settings import LangfuseSettings, Settings, explain
 from stock_agent.tracing import Tracing
 
 TRACE_NAME = "signals-read"
+EASTERN = ZoneInfo("America/New_York")
+# The first announcement date the validation counts, after the model's cutoff (ADR 0008).
+# Earlier calls only serve as the previous call.
+ANNOUNCED_FROM = date(2026, 4, 1)
 DEFAULT_CONCURRENCY = 3
 # Each retry sends every text again, so a call costs at most three times one request.
 OUTPUT_RETRIES = 2
@@ -384,12 +389,21 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
             ]
             missing = [t for t in tickers if t not in {call.ticker for call in stored}]
             stored = [call for call in stored if not tickers or call.ticker in tickers]
+            waiting: set[tuple[str, str]] = set()
+            if quarter is None:
+                stored = [call for call in stored if _counts(call)]
+                waiting = _waiting(conn, stored)
             unread, outdated = _to_read(
                 conn, stored, settings.signals_model, instructions_hash(instructions)
             )
             if args.output is not None:
                 # Stored readings do not matter, so two models are given the same calls.
                 unread, outdated = stored, []
+            waiting &= {(call.ticker, call.fiscal_quarter) for call in unread}
+            unread, outdated = (
+                [call for call in calls if (call.ticker, call.fiscal_quarter) not in waiting]
+                for calls in (unread, outdated)
+            )
             chosen = _newest_first([*unread, *outdated] if args.redo else unread)
             calls = [_texts(conn, call) for call in chosen[: args.limit]]
         except psycopg.Error as error:
@@ -399,6 +413,11 @@ def main(argv: list[str] | None = None, *, span_exporter: SpanExporter | None = 
         for ticker in missing:
             which = f" for {quarter}" if quarter else ""
             _complain(f"{ticker}: no transcript is stored{which}")
+        if waiting:
+            print(
+                f"{_count(len(waiting), 'call')} {'waits' if len(waiting) == 1 else 'wait'} for "
+                "the previous quarter's transcript; --quarter reads without it"
+            )
         if outdated and not args.redo:
             print(
                 f"{_count(len(outdated), 'outdated reading')} left as is (another model, other "
@@ -452,7 +471,12 @@ def _parser() -> argparse.ArgumentParser:
         "tickers", nargs="*", metavar="TICKER", help="Companies to read (default: all of them)"
     )
     parser.add_argument("--limit", type=int, metavar="N", help="read at most N calls")
-    parser.add_argument("--quarter", metavar="2027Q3", help="read only this fiscal quarter")
+    parser.add_argument(
+        "--quarter",
+        metavar="2027Q3",
+        help="read only this fiscal quarter, also calls the default leaves out: announced before "
+        f"{ANNOUNCED_FROM}, or without a stored announcement or previous call",
+    )
     parser.add_argument(
         "--redo",
         action="store_true",
@@ -486,6 +510,25 @@ def _valid(adapter: TypeAdapter[str], value: str, what: str) -> str:
         return adapter.validate_python(value)
     except ValidationError:
         raise ValueError(f"{value!r} is not {what}") from None
+
+
+def _counts(call: StoredCall) -> bool:
+    """Whether the validation can count the call, by its announcement's date in New York."""
+    return (
+        call.announced_at is not None
+        and call.announced_at.astimezone(EASTERN).date() >= ANNOUNCED_FROM
+    )
+
+
+def _waiting(conn: psycopg.Connection, calls: Sequence[StoredCall]) -> set[tuple[str, str]]:
+    """The calls whose previous call was never asked for: what is new in them is judged once,
+    with everything there."""
+    asked = {ticker: store.transcript_checks(conn, ticker) for ticker in {c.ticker for c in calls}}
+    return {
+        (call.ticker, call.fiscal_quarter)
+        for call in calls
+        if previous_quarter(call.fiscal_quarter) not in asked[call.ticker]
+    }
 
 
 def _to_read(
