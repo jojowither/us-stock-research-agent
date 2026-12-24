@@ -1,0 +1,198 @@
+"""Every expected number is worked out by hand from made-up prices."""
+
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from itertools import product
+from statistics import fmean, quantiles
+
+import pytest
+
+from earnings_signals import macro_events
+from earnings_signals.returns import (
+    Outcome,
+    Unmeasurable,
+    announcement_date,
+    close_before,
+    day_after_announcement,
+    peer_relative_return,
+    price_change,
+    spread,
+    spread_interval,
+)
+
+# Around Good Friday, 2026-04-03: Wed, Thu, (holiday, weekend,) Mon, Tue, Wed, Thu, Fri, Mon.
+DAYS = [date(2026, 4, day) for day in (1, 2, 6, 7, 8, 9, 10, 13)]
+
+
+def april(day: int, hour: int, minute: int = 0) -> datetime:
+    """A moment in UTC; New York is four hours behind in April."""
+    return datetime(2026, 4, day, hour, minute, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("announced_at", "before", "entry"),
+    [
+        pytest.param(april(8, 11), 7, 9, id="before the open"),
+        pytest.param(april(8, 17), 7, 9, id="during trading"),
+        pytest.param(april(8, 20), 7, 9, id="at the close, so not after it"),
+        pytest.param(april(8, 20, 5), 8, 9, id="after the close"),
+        pytest.param(april(10, 11), 9, 13, id="Friday before the open"),
+        pytest.param(april(10, 20, 5), 10, 13, id="Friday after the close"),
+        pytest.param(april(3, 12), 2, 6, id="on a holiday"),
+        pytest.param(april(2, 20, 5), 2, 6, id="the evening before a holiday"),
+        pytest.param(april(5, 12), 2, 6, id="on a Sunday"),
+        pytest.param(april(9, 3, 30), 8, 9, id="late evening in New York, next day in UTC"),
+        pytest.param(april(9, 4, 5), 8, 10, id="just after midnight in New York"),
+    ],
+)
+def test_the_reaction_starts_before_the_announcement_and_entry_is_a_day_after(
+    announced_at, before, entry
+):
+    assert close_before(DAYS, announced_at) == date(2026, 4, before)
+    assert day_after_announcement(DAYS, announced_at) == date(2026, 4, entry)
+
+
+def test_the_close_is_at_four_in_new_york_in_winter_too():
+    days = [date(2026, 12, 1), date(2026, 12, 2)]
+
+    assert close_before(days, datetime(2026, 12, 2, 20, 30, tzinfo=UTC)) == days[0]
+    assert close_before(days, datetime(2026, 12, 2, 21, 30, tzinfo=UTC)) == days[1]
+
+
+def test_the_exit_counts_trading_days_and_is_unknown_past_the_stored_ones():
+    # Entry on the 6th; five Trading Days later is the 13th, the last one stored.
+    assert day_after_announcement(DAYS, april(2, 20, 5), later=5) == date(2026, 4, 13)
+    assert day_after_announcement(DAYS, april(2, 20, 5), later=6) is None
+    assert day_after_announcement(DAYS, april(13, 20, 5)) is None
+
+
+def test_no_close_is_stored_before_an_early_announcement():
+    assert close_before(DAYS, april(1, 12)) is None
+
+
+def test_the_announcement_date_is_the_one_in_new_york():
+    assert announcement_date(april(1, 3, 59)) == date(2026, 3, 31)
+    assert announcement_date(april(1, 4)) == date(2026, 4, 1)
+
+
+START, END = date(2026, 4, 7), date(2026, 4, 14)
+
+
+def closes(**ends: float | None) -> dict[str, dict[date, Decimal]]:
+    """Each ticker at 50 on START and at the given price on END, or with no price then."""
+    return {
+        ticker: {START: Decimal(50)} | ({} if end is None else {END: Decimal(str(end))})
+        for ticker, end in ends.items()
+    }
+
+
+def test_the_price_change_is_in_percent():
+    assert price_change(closes(OWN=53), "OWN", START, END) == pytest.approx(6)
+
+
+def test_the_return_is_against_the_mean_of_the_other_companies_with_both_prices():
+    # Own +10%. Peers +2, +4, +6, -2 and 0%, mean +2%; GAP has no price on END.
+    prices = closes(OWN=55, A=51, B=52, C=53, D=49, E=50, GAP=None)
+
+    value = peer_relative_return(prices, "OWN", list(prices), START, END)
+
+    assert value == pytest.approx(8)
+
+
+def test_four_peers_are_too_few():
+    prices = closes(OWN=55, A=51, B=52, C=53, D=49, GAP=None)
+
+    with pytest.raises(Unmeasurable, match="^fewer than 5 peers with prices$"):
+        peer_relative_return(prices, "OWN", list(prices), START, END)
+
+
+@pytest.mark.parametrize("end", [None, 0])
+def test_a_missing_price_is_never_filled_in(end):
+    prices = closes(OWN=end, A=51, B=52, C=53, D=49, E=50)
+
+    with pytest.raises(Unmeasurable, match="^no price on a needed Trading Day$"):
+        peer_relative_return(prices, "OWN", list(prices), START, END)
+
+
+def outcome(week: int, value: float, *, avoided: bool) -> Outcome:
+    return Outcome(date(2026, 4, 6) + timedelta(weeks=week), avoided, value)
+
+
+def test_the_spread_is_the_kept_mean_minus_the_avoided_mean():
+    outcomes = [
+        outcome(0, -3, avoided=True),
+        outcome(0, -1, avoided=True),
+        outcome(0, 4, avoided=False),
+        outcome(1, 0, avoided=False),
+        outcome(1, -1, avoided=False),
+    ]
+
+    # Kept (4 + 0 - 1) / 3 = 1, avoided -2.
+    assert spread(outcomes) == pytest.approx(3)
+    assert spread(outcomes[:2]) is None
+    assert spread(outcomes[2:]) is None
+
+
+def test_whole_weeks_are_resampled_not_single_calls():
+    """Within each week the kept call beats the avoided one by exactly 1, while the weeks lie
+    10 apart: any set of whole weeks gives a spread of 1, single calls would not."""
+    outcomes = [
+        outcome(week, 10 * week + gain, avoided=gain == 0) for week in range(5) for gain in (0, 1)
+    ]
+
+    assert spread_interval(outcomes) == pytest.approx((1, 1))
+
+
+def test_the_interval_is_the_middle_95_percent_of_the_resampled_spreads():
+    losses = (0, 10, 20, 30, 40)
+    outcomes = [
+        o
+        for week, loss in enumerate(losses)
+        for o in (outcome(week, -loss, avoided=True), outcome(week, 0, avoided=False))
+    ]
+    # All 3,125 ways to draw five weeks from five; the spread is the mean loss drawn.
+    cuts = quantiles([fmean(draw) for draw in product(losses, repeat=5)], n=40)
+
+    interval = spread_interval(outcomes)
+
+    assert interval == pytest.approx((cuts[0], cuts[-1]), abs=1)
+    assert spread_interval(outcomes) == interval
+
+
+def test_no_interval_from_fewer_than_five_calls_on_a_side_or_four_weeks():
+    def calls(weeks: int, avoided: int, kept: int) -> list[Outcome]:
+        return [outcome(i % weeks, -1, avoided=True) for i in range(avoided)] + [
+            outcome(i % weeks, 1, avoided=False) for i in range(kept)
+        ]
+
+    assert spread_interval(calls(4, 5, 5)) is not None
+    assert spread_interval(calls(4, 4, 20)) is None
+    assert spread_interval(calls(4, 20, 4)) is None
+    assert spread_interval(calls(3, 20, 20)) is None
+    assert spread_interval([]) is None
+
+
+def test_a_draw_without_an_avoided_call_is_left_out():
+    outcomes = [outcome(0, -1, avoided=True)] * 5 + [
+        outcome(week, 1, avoided=False) for week in range(5)
+    ]
+
+    assert spread_interval(outcomes) == pytest.approx((2, 2))
+
+
+def test_every_month_has_a_cpi_release_and_every_year_eight_fomc_decisions():
+    months = [(year, month) for year in (2026, 2027) for month in range(1, 13)]
+
+    assert [(d.year, d.month) for d in macro_events.CPI_RELEASES] == months
+    assert [d.year for d in macro_events.FOMC_DECISIONS] == [2026] * 8 + [2027] * 8
+    listed = macro_events.FOMC_DECISIONS + macro_events.CPI_RELEASES
+    assert all(d.weekday() < 5 and d <= macro_events.LISTED_UNTIL for d in listed)
+
+
+def test_a_window_has_a_macro_event_on_its_first_and_last_day_too():
+    day = date(2026, 4, 10)  # a CPI release, and the only event that week
+
+    assert macro_events.has_macro_event(day, day + timedelta(days=3))
+    assert macro_events.has_macro_event(day - timedelta(days=3), day)
+    assert not macro_events.has_macro_event(day - timedelta(days=3), day - timedelta(days=1))
+    assert not macro_events.has_macro_event(day + timedelta(days=1), day + timedelta(days=3))
