@@ -72,6 +72,10 @@ class LatestCalls(BaseModel):
     flag_score: int = Field(description="The Caution Score from which a Company is flagged.")
     weights: dict[SignalKind, int]
     unreadable: int = Field(description="Readings left out: made in an older format.")
+    newest_unreadable: list[Ticker] = Field(
+        description="Companies whose newest reading was left out: an older quarter, or none, "
+        "is listed for them."
+    )
     calls: list[ReadCall] = Field(
         description="Each Company's latest read call, highest Caution Score first, then newest."
     )
@@ -100,6 +104,8 @@ class StoredReadings:
     calls: list[ReadCall]
     # The Company of each reading whose stored shape is not this version's.
     unreadable: list[Ticker]
+    # Those whose newest reading is one of them, so that no older quarter passes for the latest.
+    newest_unreadable: list[Ticker]
 
 
 def _find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadings:
@@ -116,14 +122,18 @@ def _find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadin
         """,
         (tickers,),
     ).fetchall()
-    found = StoredReadings([], [])
+    found = StoredReadings([], [], [])
+    seen: set[Ticker] = set()
     for ticker, name, announced_at, stored in rows:
         try:
             reading = CallReading.model_validate(stored)
         except ValidationError:
             found.unreadable.append(ticker)
+            if ticker not in seen:
+                found.newest_unreadable.append(ticker)
         else:
             found.calls.append(_read_call(ticker, name, announced_at, reading))
+        seen.add(ticker)
     return found
 
 
@@ -183,6 +193,7 @@ def signals_router(database_url: str) -> APIRouter:
             flag_score=FLAG_SCORE,
             weights=WEIGHTS,
             unreadable=len(found.unreadable),
+            newest_unreadable=found.newest_unreadable,
             calls=sorted(latest.values(), key=_rank),
         )
 

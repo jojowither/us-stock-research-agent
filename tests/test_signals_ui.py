@@ -39,7 +39,7 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
     }
 
 
-def listing(*calls: dict, unreadable: int = 0) -> dict:
+def listing(*calls: dict, unreadable: int = 0, newest_unreadable: tuple[str, ...] = ()) -> dict:
     return {
         "group": "validation",
         "industries": [
@@ -49,6 +49,7 @@ def listing(*calls: dict, unreadable: int = 0) -> dict:
         "flag_score": 2,
         "weights": {"guidance_cut": 3, "customer_delay": 2},
         "unreadable": unreadable,
+        "newest_unreadable": list(newest_unreadable),
         "calls": list(calls),
     }
 
@@ -92,6 +93,7 @@ def report(*results: dict, **changes) -> dict:
         "models": ["made-up-model"],
         "results": list(results),
         "improvements": [improvement(0.6, -0.4, 1.5)],
+        "notes": [],
         **changes,
     }
 
@@ -190,12 +192,26 @@ def test_an_industry_filters_the_list_and_an_empty_one_says_so(api):
 
 
 def test_readings_in_an_older_format_are_counted_with_the_command_to_run(api):
-    api.serve("/signals/calls", listing(call(), unreadable=3))
+    api.serve("/signals/calls", listing(call(), unreadable=3, newest_unreadable=("AMD", "NVDA")))
     api.serve("/signals/calls/NVDA", [call()])
 
     shown = words(open_page(SIGNALS))
 
     assert "3 readings were made in an older format; run `signals-read --redo`" in shown
+    assert (
+        "newest reading is one of them, so the latest quarter is missing here: AMD, NVDA" in shown
+    )
+
+
+def test_older_readings_behind_a_newer_one_name_no_company(api):
+    api.serve("/signals/calls", listing(call(), unreadable=1))
+    api.serve("/signals/calls/NVDA", [call()])
+
+    page = open_page(SIGNALS)
+
+    assert page.warning[0].value == (
+        "1 reading was made in an older format; run `signals-read --redo`."
+    )
 
 
 def test_the_watch_group_is_marked_as_not_validated(api):
@@ -252,7 +268,7 @@ def test_the_validation_leads_with_the_main_comparison(api):
     assert [metric.value for metric in page.metric] == ["+0.60 pts", "+0.90 pts", "+1.50 pts"]
     assert "Calls avoided: 12, kept: 34" in shown
     assert "46 calls measured, 7 left out" in shown
-    all_rules, later, macro, costs, excluded = (table.value for table in page.dataframe)
+    _, all_rules, later, macro, costs, excluded = (table.value for table in page.dataframe)
     assert list(all_rules["95% interval"]) == ["-0.80 to +2.70", "+0.10 to +3.00"]
     assert list(later["Spread"]) == ["+2.10"]
     assert list(macro["95% interval"]) == ["Too few calls"]
@@ -263,11 +279,43 @@ def test_the_validation_leads_with_the_main_comparison(api):
     }
 
 
+def test_the_caveats_are_shown_as_written_right_under_the_main_result(api):
+    notes = ["Costs of $5 to $6 are *made up*.", "Made up: 3 calls share a day."]
+    api.serve("/signals/validation", report(result("baseline", 0.9, 0.2, 2.7), notes=notes))
+
+    page = open_page(VALIDATION)
+
+    assert not page.exception
+    assert [text.value for text in page.text] == notes
+    assert not [text for expander in page.expander for text in expander.text]
+
+
+def test_the_other_improvements_are_in_the_secondary_section(api):
+    improvements = [
+        improvement(0.6, -0.4, 1.5),
+        improvement(1.1, -2.0, 4.0, newly_avoided=13, days=20),
+        improvement(None, None, None, newly_avoided=2, weeks="macro"),
+        improvement(0.5, -0.6, 1.4, newly_avoided=0, weeks="quiet"),
+    ]
+    api.serve("/signals/validation", report(improvements=improvements))
+
+    table = open_page(VALIDATION).dataframe[0].value
+
+    assert list(table["Calls"]) == [
+        "All weeks, 20 trading days",
+        "Fed or inflation weeks, 5 trading days",
+        "Quiet weeks, 5 trading days",
+    ]
+    assert list(table["Change in spread"]) == ["+1.10", "–", "+0.50"]
+    assert list(table["95% interval"]) == ["-2.00 to +4.00", "Too few calls", "-0.60 to +1.40"]
+    assert list(table["Newly avoided"]) == [13, 2, 0]
+
+
 @pytest.mark.parametrize(
     ("improvements", "expected"),
     [
         ([improvement(0.0, 0.0, 0.0, newly_avoided=0)], "The signals changed nothing"),
-        ([improvement(None, None, None, newly_avoided=0)], "The signals changed nothing"),
+        ([improvement(None, None, None, newly_avoided=0)], "Too few calls to tell"),
         ([improvement(0.6, None, None)], "Too few calls to tell"),
         ([improvement(None, None, None)], "Too few calls to tell"),
         ([], "Too few calls to tell"),

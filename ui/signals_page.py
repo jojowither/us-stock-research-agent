@@ -61,6 +61,7 @@ class Listing:
     flag_score: int
     weights: dict[str, int]
     unreadable: int
+    newest_unreadable: list[str]
 
 
 def readable(name: str) -> str:
@@ -107,6 +108,7 @@ def parse_listing(body: dict[str, Any]) -> Listing:
         flag_score=int(body["flag_score"]),
         weights={str(kind): int(weight) for kind, weight in body["weights"].items()},
         unreadable=int(body["unreadable"]),
+        newest_unreadable=[str(ticker) for ticker in body["newest_unreadable"]],
     )
 
 
@@ -199,9 +201,9 @@ def show_list(calls: list[Call]) -> None:
                 "Company": f"{call.ticker} · {call.name}",
                 "Score": call.score,
                 "Flagged": "Yes" if call.flagged else "No",
-                "New signals": call.new_signals,
                 "Quarter": call.quarter,
                 "Announced": call.announced,
+                "New signals": call.new_signals,
             }
             for call in calls
         ],
@@ -230,7 +232,13 @@ def show_page() -> None:
     if listing.unreadable:
         count = listing.unreadable
         readings = "1 reading was" if count == 1 else f"{count} readings were"
-        st.warning(f"{readings} made in an older format; run `signals-read --redo`.")
+        message = f"{readings} made in an older format; run `signals-read --redo`."
+        if listing.newest_unreadable:
+            message += (
+                " For these companies the newest reading is one of them, so the latest quarter "
+                f"is missing here: {', '.join(listing.newest_unreadable)}."
+            )
+        st.warning(message)
     calls = [call for call in listing.calls if chosen in (ALL, call.industry)]
     if not calls:
         st.info("No call has been read here yet.")

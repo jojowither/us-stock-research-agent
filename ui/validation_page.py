@@ -54,6 +54,7 @@ class Report:
     models: list[str]
     results: list[Result]
     improvements: list[Improvement]
+    notes: list[str]
 
     def improvement(self, weeks: str, days: int) -> Improvement | None:
         return next((i for i in self.improvements if (i.weeks, i.days) == (weeks, days)), None)
@@ -106,6 +107,7 @@ def parse_report(body: dict[str, Any]) -> Report:
         models=[str(model) for model in body["models"]],
         results=[parse_result(result) for result in body["results"]],
         improvements=[parse_improvement(improvement) for improvement in body["improvements"]],
+        notes=[str(note) for note in body["notes"]],
     )
 
 
@@ -136,12 +138,13 @@ def reading_of(result: Result) -> str:
 
 def answer(improvement: Improvement | None) -> str:
     """What the interval allows to be said about adding the signals."""
-    if improvement is None:
+    # Checked first: with no call measured, none is newly avoided either.
+    if improvement is None or improvement.change is None:
         return "Too few calls to tell."
     if improvement.newly_avoided == 0:
         return "The signals changed nothing: they avoided no call that the baseline kept."
     change, low, high = improvement.change, improvement.low, improvement.high
-    if change is None or low is None or high is None:
+    if low is None or high is None:
         return "Too few calls to tell."
     if low <= 0 <= high:
         return NO_DIFFERENCE.capitalize()
@@ -226,11 +229,15 @@ def show_main(report: Report) -> None:
     if improvement is not None:
         with st.container(border=True):
             st.metric(
-                f"Change in spread from adding the signals, after {MAIN_DAYS} trading days",
+                f"Change in spread after {MAIN_DAYS} trading days",
                 points(improvement.change, " pts"),
             )
             st.markdown(f"95% interval: {interval(improvement.low, improvement.high)}")
             st.markdown(f"Calls only the signals avoided: {improvement.newly_avoided}")
+    if report.notes:
+        st.markdown("**Keep in mind**")
+        for note in report.notes:
+            st.text(note)
     st.caption(
         "Spread: the average return of the kept calls minus that of the avoided calls, each "
         "relative to its peers. Above zero, the rule avoided the weaker shares."
@@ -256,6 +263,30 @@ def show_main(report: Report) -> None:
 
 def show_more(report: Report) -> None:
     st.subheader("More detail", anchor=False)
+    others = [
+        (title, improvement)
+        for title, weeks, days in (
+            ("All weeks, 20 trading days", "all", LATER_DAYS),
+            ("Fed or inflation weeks, 5 trading days", "macro", MAIN_DAYS),
+            ("Quiet weeks, 5 trading days", "quiet", MAIN_DAYS),
+        )
+        if (improvement := report.improvement(weeks, days)) is not None
+    ]
+    if others:
+        st.markdown("**What adding the signals changed elsewhere**")
+        st.dataframe(
+            [
+                {
+                    "Calls": title,
+                    "Change in spread": points(improvement.change),
+                    "95% interval": interval(improvement.low, improvement.high),
+                    "Newly avoided": improvement.newly_avoided,
+                }
+                for title, improvement in others
+            ],
+            hide_index=True,
+            width="stretch",
+        )
     for title, weeks, days in (
         ("After 5 trading days, all rules", "all", MAIN_DAYS),
         ("After 20 trading days", "all", LATER_DAYS),

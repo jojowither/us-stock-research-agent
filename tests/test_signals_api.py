@@ -204,6 +204,7 @@ def report(day: int) -> ValidationReport:
         round_trip_cost_percent=0.2,
         models=["test-model"],
         results=[result],
+        notes=["Made up: one caveat."],
         improvements=[
             Improvement(
                 weeks=Weeks.ALL,
@@ -293,16 +294,20 @@ def save_old_format(cik: int, quarter: str) -> None:
 
 def test_a_reading_in_an_older_format_is_skipped_and_counted(save):
     save("AMD", 2, "2026Q3", date(2026, 11, 3))
+    save("INTC", 3, "2026Q2", date(2026, 8, 4))
     save_old_format(2, "2026Q2")
+    save_old_format(3, "2026Q3")
     save_old_format(1, "2027Q3")
 
     body = get("/signals/calls?group=validation").json()
 
-    assert [c["ticker"] for c in body["calls"]] == ["AMD"]
-    assert body["unreadable"] == 2
+    assert [c["ticker"] for c in body["calls"]] == ["AMD", "INTC"]
+    assert body["unreadable"] == 3
+    # INTC's listed quarter is not its latest; AMD's is.
+    assert body["newest_unreadable"] == ["INTC", "NVDA"]
     # NVDA was read, so its call needs another reading, not another Ingestion.
     chips = body["industries"][0]
-    assert chips["companies"] - chips["unread"] == 2
+    assert chips["companies"] - chips["unread"] == 3
     assert [c["quarter"] for c in get("/signals/calls/AMD").json()] == ["2026Q3"]
 
 
@@ -315,11 +320,11 @@ def test_a_company_with_only_older_readings_is_a_503_naming_the_command(earnings
     assert "signals-read --redo" in response.json()["detail"]
 
 
-def test_a_report_in_an_older_format_is_a_503_naming_the_command(earnings_database):
+@pytest.mark.parametrize("missing", ["improvements", "notes"])
+def test_a_report_in_an_older_format_is_a_503_naming_the_command(earnings_database, missing):
+    old = report(day=20).model_dump(mode="json", exclude={missing})
     with psycopg.connect(earnings_database) as conn:
-        conn.execute(
-            "INSERT INTO earnings.validation_reports VALUES (now(), %s)", (Jsonb({"old": 1}),)
-        )
+        conn.execute("INSERT INTO earnings.validation_reports VALUES (now(), %s)", (Jsonb(old),))
 
     response = get("/signals/validation")
 
