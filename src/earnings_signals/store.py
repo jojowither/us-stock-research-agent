@@ -1,11 +1,12 @@
 """Reading and writing the earnings tables. Every write runs in a transaction of its own (a
 savepoint inside an open one), so one Company's failure leaves the others' work in place."""
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from importlib.resources import files
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
 from earnings_signals.calls import (
@@ -20,6 +21,19 @@ from earnings_signals.signals import CallReading
 from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
 from stock_agent.db import Company, DailyPrice
+
+# The item under which requests for a Company's EPS results are logged.
+EPS_ITEM = "eps"
+
+
+@dataclass(frozen=True)
+class RequestHistory:
+    """What asking the source for one item has led to so far."""
+
+    item: str
+    last_asked: datetime
+    last_answered: datetime | None
+    failures_since: int
 
 
 def apply_schema(conn: psycopg.Connection) -> None:
@@ -163,28 +177,45 @@ def save_eps_results(conn: psycopg.Connection, cik: int, results: list[EpsResult
             )
 
 
-def save_eps_check(conn: psycopg.Connection, cik: int, asked_at: datetime) -> None:
-    """Record that the source was asked for the Company's EPS results."""
+def log_request(
+    conn: psycopg.Connection, cik: int, item: str, asked_at: datetime, *, answered: bool
+) -> None:
+    """Record one request to the source; `item` is a fiscal quarter or EPS_ITEM."""
     with conn.transaction():
         conn.execute(
-            """
-            INSERT INTO earnings.eps_checks (cik, asked_at) VALUES (%s, %s)
-            ON CONFLICT (cik) DO UPDATE SET asked_at = EXCLUDED.asked_at
-            """,
-            (cik, asked_at),
+            "INSERT INTO earnings.source_requests (cik, item, asked_at, answered)"
+            " VALUES (%s, %s, %s, %s)",
+            (cik, item, asked_at, answered),
         )
 
 
-def last_eps_check(conn: psycopg.Connection, ticker: str) -> datetime | None:
-    """When the source was last asked for the Company's EPS results, or None if never."""
+def requests_since(conn: psycopg.Connection, moment: datetime) -> int:
+    """How many requests were made to the source at or after `moment`."""
     row = conn.execute(
-        """
-        SELECT e.asked_at FROM earnings.eps_checks e JOIN companies c USING (cik)
-        WHERE c.ticker = %s
-        """,
-        (ticker,),
+        "SELECT count(*) FROM earnings.source_requests WHERE asked_at >= %s", (moment,)
     ).fetchone()
-    return None if row is None else row[0]
+    return 0 if row is None else row[0]
+
+
+def request_history(conn: psycopg.Connection, ticker: str) -> dict[str, RequestHistory]:
+    """What asking for each of the Company's items has led to, by item."""
+    with conn.cursor(row_factory=class_row(RequestHistory)) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT s.item, max(s.asked_at) AS last_asked,
+                   max(s.asked_at) FILTER (WHERE s.answered) AS last_answered,
+                   -- Failures after the last answer; all of them when there was none.
+                   count(*) FILTER (WHERE NOT s.answered AND s.asked_at > coalesce(
+                       (SELECT max(a.asked_at) FROM earnings.source_requests a
+                        WHERE a.cik = s.cik AND a.item = s.item AND a.answered),
+                       '-infinity')) AS failures_since
+            FROM earnings.source_requests s JOIN companies c USING (cik)
+            WHERE c.ticker = %s
+            GROUP BY s.cik, s.item
+            """,
+            (ticker,),
+        ).fetchall()
+    return {row.item: row for row in rows}
 
 
 def find_eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
