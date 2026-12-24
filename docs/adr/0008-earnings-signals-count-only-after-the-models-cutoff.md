@@ -10,6 +10,10 @@ Entry is at the close of the first Trading Day after the announcement's date in 
 
 The model was changed twice on 2026-12-24, before any validation was computed: from Gemini 3.6 Flash to Gemini Helium, then to Gemini 3.8 Flash, because the project's account may not use Helium and Google Cloud retires 3.6 Flash on 2027-01-28. All three have the same published cutoff. By then only the readings of five calls had been seen, without any prices; 3.6 and 3.8 Flash had found the same signals in them.
 
+The reading instructions changed on 2026-12-24 (#76), after a first validation of 8 calls had been seen, and because of it: a guidance cut now names what was lowered and quotes the Earlier Outlook. Both are for the reader and never decide whether a signal counts. The definitions of the signals and of New in the Call did not change, and the nine calls read before are read again to check that their signals stay the same.
+
+A Call Reading made after the entry day's close could not have been acted on. The Validation Report therefore says which calls were In Time, and reports them apart; reading a call again later makes it a backtest. The Trading Cost formula was fixed on 2026-12-24 too, before it was computed on any call.
+
 ## Considered Options
 
 - **A repository of its own.** A clearer story for each product, but Share Price Ingestion, the database, Airflow, tracing and CI would be rebuilt or copied.

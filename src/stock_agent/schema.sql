@@ -55,3 +55,17 @@ CREATE TABLE IF NOT EXISTS share_prices (
     adjusted_close numeric NOT NULL,
     PRIMARY KEY (cik, trading_day)
 );
+-- Added later: null in rows stored before, until the Company's prices are ingested again.
+-- The volume is in shares as traded, so it goes with share_price, not with adjusted_open.
+-- Checked first, since ALTER TABLE locks out every reader even when it has nothing to add, and
+-- would wait for a price Ingestion that is still running.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_attribute
+        WHERE attrelid = 'share_prices'::regclass AND attname = 'volume' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE share_prices ADD COLUMN adjusted_open numeric, ADD COLUMN volume bigint;
+    END IF;
+END
+$$;

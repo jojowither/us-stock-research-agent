@@ -1,6 +1,6 @@
 """signals-validate on made-up calls and prices, with results worked out by hand."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 import psycopg
@@ -24,6 +24,7 @@ from earnings_signals.validation import (
     rules_avoiding,
 )
 from earnings_signals.validation_report import (
+    CallResult,
     Improvement,
     Rule,
     RuleResult,
@@ -51,9 +52,12 @@ class Market:
 
     def __init__(self, conn: psycopg.Connection, last: date) -> None:
         self.conn = conn
-        self.days = weekdays(date(2026, 3, 23), last)
+        self.days = weekdays(date(2026, 2, 16), last)
         self.steps: dict[str, list[tuple[date, str]]] = {}
         self.missing: set[tuple[str, date]] = set()
+        # Adjusted opens; a day not listed has none.
+        self.opens: dict[tuple[str, date], str] = {}
+        self.without_volume: set[str] = set()
         for ticker, cik in CIKS.items():
             store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
 
@@ -70,9 +74,12 @@ class Market:
         guidance: Guidance | None = Guidance.MAINTAINED,
         flagged: bool = False,
         pre_market: bool = False,
+        at: time = time(20, 30),
+        read_at: datetime | None = None,
         **reading_fields: object,
     ) -> None:
-        """An announcement at 16:30 in New York with its EPS (against 1.00) and reading."""
+        """An announcement with its EPS (against 1.00) and reading; `at` is in UTC, by default
+        16:30 in New York in summer."""
         cik, quarter = CIKS[ticker], f"2026Q{(day.month + 2) // 3}"
         store.save_announcement(
             self.conn,
@@ -81,7 +88,7 @@ class Market:
                 ticker=ticker,
                 fiscal_quarter=quarter,
                 period_end=date(2026, 3, 31),
-                announced_at=datetime(day.year, day.month, day.day, 20, 30, tzinfo=UTC),
+                announced_at=datetime.combine(day, at, UTC),
                 accession_number="0000000001-26-000001",
                 release_text="Made up.",
             ),
@@ -114,7 +121,7 @@ class Market:
                 had_release=True,
                 release_accession="0000000001-26-000001",
             ).model_copy(update=reading_fields)
-            store.save_reading(self.conn, cik, reading, datetime.now(UTC))
+            store.save_reading(self.conn, cik, reading, read_at or datetime.now(UTC))
 
     def save_prices(self) -> None:
         for ticker, cik in CIKS.items():
@@ -125,7 +132,19 @@ class Market:
                         close *= Decimal(factor)
                 if (ticker, day) not in self.missing:
                     # The Share Price is far off, so reading it instead would show.
-                    prices.append(DailyPrice(day, close * 7 + day.day, close))
+                    share_price = close * 7 + day.day
+                    opened = self.opens.get((ticker, day))
+                    # USD 100 million a day, whatever the price.
+                    volume = None if ticker in self.without_volume else int(10**8 / share_price)
+                    prices.append(
+                        DailyPrice(
+                            day,
+                            share_price,
+                            close,
+                            None if opened is None else Decimal(opened),
+                            volume,
+                        )
+                    )
             db.save_share_prices(self.conn, cik, prices)
 
 
@@ -188,7 +207,9 @@ def test_the_report_measures_every_rule_from_stored_rows(conn, capsys):
     assert baseline.spread == pytest.approx(6)
     assert (baseline.spread_low, baseline.spread_high) == pytest.approx((6, 6))
     assert baseline.avoided_lagging_share == 1
-    assert baseline.kept_mean_after_costs == pytest.approx(1.8)
+    # No share moved in the 20 days before its announcement, so only the fixed 0.05 is left.
+    assert baseline.kept_mean_after_costs == pytest.approx(1.95)
+    assert baseline.kept_mean_after_hedged_costs == pytest.approx(1.9)
 
     # The flagged software Company joins the avoided: (5 * -4 + 2) / 6 = -3.
     combined = result(report, Rule.BASELINE_PLUS_SIGNALS)
@@ -337,7 +358,7 @@ def test_a_release_accepted_on_a_later_day_is_counted_in_the_notes(conn, days_ea
 
     assert (
         "Accepted by the SEC on a later day than the results were reported, so the reaction may "
-        f"miss the first move: {counted} of 1."
+        f"miss the first move and no Opening Gap is given: {counted} of 1."
     ) in latest_report(conn).notes
 
 
@@ -477,6 +498,261 @@ def test_signals_that_avoid_nothing_new_changed_nothing(conn, capsys):
     assert "  The signals changed nothing:" in capsys.readouterr().out
 
 
+def only_call(conn: psycopg.Connection) -> CallResult:
+    [call] = latest_report(conn).measured
+    return call
+
+
+def test_each_measured_call_is_listed_newest_first(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    read_at = datetime(2026, 4, 7, 12, tzinfo=UTC)
+    market.announce(
+        "NVDA",
+        MONDAYS[0],
+        eps="0.90",
+        guidance=Guidance.LOWERED,
+        flagged=True,
+        read_at=read_at,
+    )
+    market.step("NVDA", date(2026, 4, 8), "1.24")
+    market.step("NVDA", date(2026, 5, 4), "1.50")  # after 5 days, within 20: 1.24 * 1.5 = 1.86
+    market.announce("AMD", date(2026, 4, 14))  # NVDA's exit day
+    market.announce("QCOM", date(2026, 4, 15))  # the day after it
+    market.announce("CDNS", date(2026, 4, 14))  # another industry
+    market.missing.add(("TXN", date(2026, 4, 14)))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    measured = latest_report(conn).measured
+    assert [call.ticker for call in measured][0] == "QCOM"
+    assert {call.ticker for call in measured[1:3]} == {"AMD", "CDNS"}
+    nvda = measured[3]
+    assert (nvda.ticker, nvda.fiscal_quarter) == ("NVDA", "2026Q2")
+    assert nvda.announced_at == datetime(2026, 4, 6, 20, 30, tzinfo=UTC)
+    assert (nvda.entry_day, nvda.main.exit_day) == (date(2026, 4, 7), date(2026, 4, 14))
+    assert (nvda.main.trading_days, nvda.main.own) == (5, pytest.approx(24))
+    assert (nvda.main.peers_mean, nvda.main.relative) == pytest.approx((0, 24))
+    assert nvda.secondary is not None
+    assert (nvda.secondary.trading_days, nvda.secondary.exit_day) == (20, date(2026, 5, 5))
+    assert nvda.secondary.own == pytest.approx(86)
+    assert {peer.ticker for peer in nvda.peers} == set(CHIPS) - {"NVDA", "TXN"}
+    assert [peer.ticker for peer in nvda.peers if peer.announced] == ["AMD"]
+    assert (nvda.caution_score, nvda.avoided_by) == (2, list(Rule))
+    assert (nvda.read_at, nvda.in_time) == (read_at, True)
+
+    amd = next(call for call in measured if call.ticker == "AMD")
+    assert (amd.secondary, amd.caution_score, amd.avoided_by) == (None, 0, [])
+    assert next(p.percent for p in amd.peers if p.ticker == "NVDA") == pytest.approx(0)
+
+
+@pytest.mark.parametrize(
+    ("announced", "close"),
+    [
+        # New York is four hours behind UTC in summer and five in winter.
+        pytest.param(date(2026, 4, 6), datetime(2026, 4, 7, 20, tzinfo=UTC), id="summer"),
+        pytest.param(date(2026, 12, 7), datetime(2026, 12, 8, 21, tzinfo=UTC), id="winter"),
+    ],
+)
+@pytest.mark.parametrize(("minutes", "in_time"), [(-1, True), (0, False), (1, False)])
+def test_in_time_means_read_before_the_entry_days_close(conn, announced, close, minutes, in_time):
+    market = Market(conn, last=announced + timedelta(days=14))
+    market.announce("NVDA", announced, read_at=close + timedelta(minutes=minutes))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).in_time is in_time
+    assert any(
+        note.startswith("Not In Time") and note.endswith(f": {int(not in_time)} of 1.")
+        for note in latest_report(conn).notes
+    )
+
+
+@pytest.mark.parametrize(("seconds", "in_time"), [(-1, False), (0, True)])
+def test_a_reading_from_before_the_announcement_is_not_in_time(conn, seconds, in_time):
+    announced_at = datetime(2026, 4, 6, 20, 30, tzinfo=UTC)
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0], read_at=announced_at + timedelta(seconds=seconds))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).in_time is in_time
+
+
+def test_the_calls_in_time_are_also_reported_apart(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    five_weeks(market)
+    late = datetime(2026, 12, 1, tzinfo=UTC)
+    conn.execute(
+        "UPDATE earnings.readings r SET read_at = a.announced_at + interval '1 hour'"
+        " FROM earnings.announcements a WHERE (a.cik, a.fiscal_quarter) = (r.cik, r.fiscal_quarter)"
+    )
+    market.save_prices()
+
+    assert validation.main([]) == 0
+    report = latest_report(conn)
+    assert report.in_time_results == [result(report, rule) for rule in Rule]
+    assert report.in_time_improvement == improvement(report)
+
+    # One chip maker less: four avoided calls are under the minimum for an interval.
+    conn.execute("UPDATE earnings.readings SET read_at = %s WHERE cik = %s", (late, CIKS[CHIPS[0]]))
+    assert validation.main([]) == 0
+    fewer = latest_report(conn)
+    assert (fewer.results, fewer.improvements) == (report.results, report.improvements)
+    baseline = fewer.in_time_results[0]
+    assert (baseline.rule, baseline.weeks, baseline.trading_days) == (Rule.BASELINE, Weeks.ALL, 5)
+    assert (baseline.avoided, baseline.kept, baseline.spread_low) == (4, 5, None)
+
+    conn.execute("UPDATE earnings.readings SET read_at = %s", (late,))
+    assert validation.main([]) == 0
+    none = latest_report(conn)
+    assert [(r.avoided, r.kept, r.spread) for r in none.in_time_results] == [(0, 0, None)] * 3
+    assert none.in_time_improvement.spread_change is None
+
+
+@pytest.mark.parametrize(
+    ("at", "pre_market", "gap"),
+    [
+        # Closes: 100 on 04-06, 110 on 04-07. Opens: 104 on 04-07, 121 on 04-08.
+        pytest.param(time(12), False, 4, id="before the open"),
+        pytest.param(time(13, 29), False, 4, id="a minute before the open"),
+        pytest.param(time(13, 30), False, 21, id="at the open, so not before it"),
+        pytest.param(time(16), False, 21, id="midday"),
+        pytest.param(time(20, 30), False, 10, id="after the close"),
+        pytest.param(time(14), True, 4, id="pre-market, accepted after the open"),
+        pytest.param(time(20, 30), True, 4, id="pre-market, accepted after the close"),
+    ],
+)
+def test_the_opening_gap_ends_at_the_first_open_after_the_release(conn, at, pre_market, gap):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", date(2026, 4, 7), at=at, pre_market=pre_market)
+    market.step("NVDA", date(2026, 4, 7), "1.10")
+    market.opens = {("NVDA", date(2026, 4, 7)): "104", ("NVDA", date(2026, 4, 8)): "121"}
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).opening_gap == pytest.approx(gap)
+
+
+def test_without_the_next_open_there_is_no_gap(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", date(2026, 4, 7))
+    market.opens = {("NVDA", date(2026, 4, 9)): "121"}
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).opening_gap is None
+
+
+@pytest.mark.parametrize(
+    ("moved_on", "pre_market", "cost"),
+    [
+        # One return of 10 among 19 of zero: a mean of 0.5 and a sample variance of
+        # (9.5^2 + 19 * 0.5^2) / 19 = 5. USD 1 of 100 million: 0.05 + 2 * sqrt(5) * 0.1.
+        pytest.param(date(2026, 4, 6), False, 0.4972, id="the day before"),
+        pytest.param(date(2026, 4, 7), False, 0.4972, id="the day itself, released after it"),
+        pytest.param(date(2026, 4, 7), True, 0.05, id="the day itself, released before it"),
+        pytest.param(date(2026, 4, 8), False, 0.05, id="the entry day"),
+    ],
+)
+def test_nothing_after_the_news_reaches_the_cost(conn, moved_on, pre_market, cost):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", date(2026, 4, 7), pre_market=pre_market)
+    market.step("NVDA", moved_on, "1.10")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).cost_percent == pytest.approx(cost, abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("moved_on", "cost"),
+    [
+        pytest.param(date(2026, 4, 6), 0.4972, id="the day before it was reported"),
+        pytest.param(date(2026, 4, 7), 0.05, id="the day it was reported"),
+        pytest.param(date(2026, 4, 8), 0.05, id="the day the SEC accepted it"),
+    ],
+)
+def test_a_release_accepted_on_a_later_day_has_no_gap_and_a_cost_from_before_it(
+    conn, moved_on, cost
+):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", date(2026, 4, 8))
+    conn.execute("UPDATE earnings.eps_results SET reported_on = reported_on - 1")
+    market.step("NVDA", moved_on, "1.10")
+    market.opens = {("NVDA", date(2026, 4, day)): "121" for day in (7, 8, 9)}
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    call = only_call(conn)
+    assert call.opening_gap is None
+    assert call.cost_percent == pytest.approx(cost, abs=1e-4)
+
+
+def test_the_first_announcement_has_twenty_days_of_prices_before_it(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", date(2026, 4, 1), pre_market=True)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).cost_percent == pytest.approx(0.05)
+
+
+def test_the_kept_mean_after_costs_takes_off_each_calls_own_cost(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    market.step("NVDA", date(2026, 3, 30), "1.10")  # a cost of 0.4972, as above
+    market.announce("CDNS", MONDAYS[0])
+    market.step("CDNS", date(2026, 4, 8), "1.02")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    # Before costs (0 + 2) / 2 = 1; the costs' mean is (0.4972 + 0.05) / 2 = 0.2736.
+    kept = result(latest_report(conn), Rule.BASELINE)
+    assert kept.kept_mean == pytest.approx(1)
+    assert kept.kept_mean_after_costs == pytest.approx(0.7264, abs=1e-4)
+    assert kept.kept_mean_after_hedged_costs == pytest.approx(0.4528, abs=1e-4)
+    assert latest_report(conn).position_usd == 1_000_000
+    printed = capsys.readouterr().out
+    assert "for a position of USD 1,000,000" in printed
+    assert "+0.73   +0.45" in printed
+
+
+def test_a_kept_call_without_a_cost_leaves_the_mean_after_costs_unknown(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0], flagged=True)
+    market.without_volume.add("NVDA")
+    market.announce("CDNS", MONDAYS[0], guidance=Guidance.NONE)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    kept_both = result(report, Rule.BASELINE)
+    assert (kept_both.kept, kept_both.kept_mean) == (2, pytest.approx(0))
+    assert (kept_both.kept_mean_after_costs, kept_both.kept_mean_after_hedged_costs) == (None, None)
+    # The avoided call's unknown cost does not matter.
+    kept_one = result(report, Rule.SIGNALS_ONLY)
+    assert kept_one.kept_mean_after_costs == pytest.approx(-0.05)
+    assert kept_one.kept_mean_after_hedged_costs == pytest.approx(-0.1)
+
+    notes = "\n".join(report.notes)
+    assert "is not given: 1 of 2." in notes
+    assert "so the baseline is weaker there: 1 of 2." in notes
+    assert "rule of thumb for a position of USD 1,000,000" in notes
+    assert "does not include the fee for borrowing the shares" in notes
+    assert "The avoided mean, the spread and the improvement are before costs" in notes
+    assert "Hedging is assumed to cost twice the share's own Trading Cost" in notes
+
+
 GOOD, BAD = (Decimal("1.1"), Decimal(1)), (Decimal("0.9"), Decimal(1))
 
 
@@ -582,3 +858,19 @@ def test_a_window_past_the_listed_macro_dates_fails_the_run(conn, monkeypatch, c
 
     assert validation.main([]) == 1
     assert "the FOMC and CPI dates in macro_events.py end on 2026-04-13" in error_line(capsys)
+
+
+def test_prices_stored_before_the_volume_was_kept_name_the_command_to_run(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 12))
+    five_weeks(market)
+    market.save_prices()
+    conn.execute("ALTER TABLE share_prices DROP COLUMN adjusted_open, DROP COLUMN volume")
+    conn.commit()
+    try:
+        assert validation.main([]) == 2
+    finally:
+        store.apply_schema(conn)
+
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("signals-validate: ")
+    assert line.endswith("run `uv run stock-ingest-prices` first")

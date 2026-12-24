@@ -12,13 +12,15 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
 from earnings_signals import store
-from earnings_signals.calls import FiscalQuarter
+from earnings_signals.calls import FiscalQuarter, previous_quarter
 from earnings_signals.groups import Group, companies, group_of, industry_of
+from earnings_signals.published import PublishedNumbers, published_numbers
 from earnings_signals.signals import (
     FLAG_SCORE,
     WEIGHTS,
     CallReading,
     CallSignal,
+    Guidance,
     SignalKind,
     caution_score,
     is_flagged,
@@ -27,6 +29,7 @@ from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
+from stock_agent.passing import Failure
 
 NO_TABLES = (
     "no earnings data is stored yet; run `uv run signals-ingest-announcements`, "
@@ -58,6 +61,20 @@ class ReadCall(BaseModel):
     signals: list[CallSignal]
     had_previous_call: bool
     had_release: bool
+    release_guidance: Guidance = Field(
+        description="What the Earnings Release does to the Company's own outlook. `none`: it gives "
+        "no outlook, or only a first one for a new period, or the call was read without it."
+    )
+    earlier_outlook_asked: bool = Field(
+        description="Whether the reading looked for the outlook before a guidance cut. False for "
+        "one made before that was asked, whose signals then lack it without it being missing."
+    )
+
+
+class CompanyCall(ReadCall):
+    """A read call with the published numbers around it."""
+
+    published: PublishedNumbers
 
 
 class AnnouncedQuarter(BaseModel):
@@ -71,6 +88,10 @@ class LatestCall(ReadCall):
     newer_unread: AnnouncedQuarter | None = Field(
         description="The Company's newest announced quarter when it has no Call Reading yet, so "
         "this call is of an older one; null otherwise."
+    )
+    previous_score: int | None = Field(
+        description="The previous fiscal quarter's Caution Score; null when that quarter has no "
+        "readable Call Reading."
     )
 
 
@@ -91,7 +112,8 @@ class LatestCalls(BaseModel):
         "is listed for them."
     )
     calls: list[LatestCall] = Field(
-        description="Each Company's latest read call, highest Caution Score first, then newest."
+        description="Each Company's latest read call, newest announcement first; one without an "
+        "announcement comes last."
     )
 
 
@@ -104,7 +126,7 @@ def _earnings_tables(database_url: str) -> Iterator[psycopg.Connection]:
             if not store.is_ready(conn):
                 raise HTTPException(503, NO_TABLES)
             yield conn
-    except db.DatabaseUnreachable as error:
+    except (db.DatabaseUnreachable, Failure) as error:
         raise HTTPException(503, str(error)) from error
     except psycopg.Error as error:
         detail = f"the database is reachable but could not be read ({first_line(error)})"
@@ -170,13 +192,17 @@ def _read_call(
         signals=reading.signals,
         had_previous_call=reading.had_previous_call,
         had_release=reading.had_release,
+        release_guidance=reading.release_guidance,
+        earlier_outlook_asked=all(
+            "earlier_outlook" in signal.model_fields_set for signal in reading.signals
+        ),
     )
 
 
-def _rank(call: ReadCall) -> tuple[int, float, str]:
-    """Highest score first, then newest; a call with no announcement time comes last."""
+def _rank(call: ReadCall) -> tuple[float, int, str]:
+    """Newest announcement first, then highest score; a call with no announcement comes last."""
     announced = float("-inf") if call.announced_at is None else call.announced_at.timestamp()
-    return -call.caution_score, -announced, call.ticker
+    return -announced, -call.caution_score, call.ticker
 
 
 def _progress(tickers: list[str], read: set[str]) -> list[IndustryProgress]:
@@ -198,11 +224,15 @@ def signals_router(database_url: str) -> APIRouter:
         tickers = companies(group)
         with _earnings_tables(database_url) as conn:
             found = _find_readings(conn, tickers)
+        scores = {(call.ticker, call.fiscal_quarter): call.caution_score for call in found.calls}
         latest: dict[str, LatestCall] = {}
         for call in found.calls:
             if call.ticker not in latest:
-                newer = found.newer_unread.get(call.ticker)
-                latest[call.ticker] = LatestCall(**call.model_dump(), newer_unread=newer)
+                latest[call.ticker] = LatestCall(
+                    **call.model_dump(),
+                    newer_unread=found.newer_unread.get(call.ticker),
+                    previous_score=scores.get((call.ticker, previous_quarter(call.fiscal_quarter))),
+                )
         return LatestCalls(
             group=group,
             industries=_progress(tickers, {*latest, *found.unreadable}),
@@ -216,16 +246,24 @@ def signals_router(database_url: str) -> APIRouter:
     @router.get(
         "/calls/{ticker}", responses={404: {"description": "The Company's calls are not read."}}
     )
-    def company_calls(ticker: str) -> list[ReadCall]:
-        """One Company's read calls, newest first; empty when none has been read yet."""
+    def company_calls(ticker: str) -> list[CompanyCall]:
+        """One Company's read calls with the published numbers around each, newest first; empty
+        when none has been read yet."""
         ticker = ticker.upper()
         if group_of(ticker) is None:
             raise HTTPException(404, "this Company is in neither group, so its calls are not read")
         with _earnings_tables(database_url) as conn:
             found = _find_readings(conn, [ticker])
+            numbers = published_numbers(conn, ticker)
         if found.unreadable and not found.calls:
             raise HTTPException(503, OLD_READINGS)
-        return found.calls
+        return [
+            CompanyCall(
+                **call.model_dump(),
+                published=numbers.get(call.fiscal_quarter, PublishedNumbers()),
+            )
+            for call in found.calls
+        ]
 
     @router.get("/validation", responses={404: {"description": "No validation computed yet."}})
     def validation() -> ValidationReport:

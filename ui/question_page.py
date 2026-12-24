@@ -27,6 +27,9 @@ st.set_page_config(page_title="US Stock Research Agent", page_icon=":material/qu
 st.title("US Stock Research Agent")
 st.caption("Answers from SEC filings and prices, with the sources behind every number.")
 
+st.caption("Earnings calls are not covered here. Their warnings have a page of their own:")
+st.page_link("signals_page.py", label="Earnings signals", icon=":material/campaign:")
+
 example = st.pills("Examples", EXAMPLES)
 with st.form("ask", border=False):
     question = st.text_input("Question", value=example or "", max_chars=1000)

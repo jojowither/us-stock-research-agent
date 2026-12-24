@@ -116,6 +116,22 @@ _Avoid_: Competitor, comparable
 A Company's Price Change minus the average Price Change of its Peers over the same Trading Days.
 _Avoid_: Alpha, excess return, outperformance
 
+**In Time**:
+Said of an Earnings Call whose Call Reading was stored before the close at which the validation enters. A call that is not In Time is a backtest: nobody could have acted on its signals then.
+_Avoid_: Live, out of sample, real-time
+
+**Earlier Outlook**:
+The outlook the Company gave before a guidance cut, quoted from the previous Earnings Call or the Earnings Release for the reader to compare. It never decides whether the signal counts.
+_Avoid_: Old guidance, consensus, estimate
+
+**Opening Gap**:
+The move from the last close before an Earnings Release to the next open, which nobody trading after the news could get.
+_Avoid_: Overnight return, jump, slippage
+
+**Trading Cost**:
+The estimated cost, in percent, of buying and later selling one share position, from the share's volatility and trading volume. An assumption, not a measurement.
+_Avoid_: Commission, fee, slippage (each is only a part)
+
 **Validation Report**:
 The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.
 _Avoid_: Backtest, performance report

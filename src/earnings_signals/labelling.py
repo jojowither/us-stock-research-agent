@@ -10,7 +10,7 @@ from typing import Any
 
 import psycopg
 import yaml
-from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter, ValidationError
 
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.groups import Group, group_of
@@ -23,7 +23,7 @@ from earnings_signals.readings import (
     stored_readings,
     valid_quarter,
 )
-from earnings_signals.signals import CallReading, CallSignal, Evidence, SignalKind
+from earnings_signals.signals import CallReading, CallSignal, Evidence, OutlookItem, SignalKind
 from stock_agent import db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -49,6 +49,7 @@ HOW_TO_FILL = f"""\
 #   missed               kinds the call has but the model did not list, e.g. [cautious_tone].
 #                        Kinds: {", ".join(SignalKind)}.
 #   checked              yes once you have read the call, also when nothing was missed.
+#   lowered, earlier_outlook  not to be judged: they only help you compare a guidance cut.
 # Then run: uv run signals-label score
 # This file and calls/ hold transcripts: keep them out of git, issues and pull requests.
 """
@@ -63,6 +64,9 @@ class LabelledSignal(BaseModel):
     new_in_call: bool
     explanation: str
     evidence: list[Evidence]
+    # Left out of the sheet when there is none: an empty field asks the person for an answer.
+    lowered: OutlookItem | None = Field(default=None, exclude_if=lambda value: value is None)
+    earlier_outlook: Evidence | None = Field(default=None, exclude_if=lambda value: value is None)
     # None until the person has answered. Strict, so only YAML's own yes and no are taken.
     correct: StrictBool | None = None
     new_in_call_correct: StrictBool | None = None

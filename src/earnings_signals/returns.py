@@ -10,11 +10,12 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from statistics import fmean, quantiles
 
-from earnings_signals.calls import EASTERN, eastern_date
+from earnings_signals.calls import EASTERN, EpsResult, eastern_date
 
 # Early closes (13:00, a few days a year) are not modelled: a release between 13:00 and 16:00
 # on one has its reaction measured from the day before.
 MARKET_CLOSE = time(16)
+MARKET_OPEN = time(9, 30)
 
 # With fewer, one Peer's own news would move the mean by more than a fifth.
 MIN_PEERS = 5
@@ -51,8 +52,54 @@ def close_before(trading_days: Sequence[date], announced_at: datetime) -> date |
 
 def day_before_announcement(trading_days: Sequence[date], announced_at: datetime) -> date | None:
     """The last Trading Day before the announcement's date."""
-    index = bisect_left(trading_days, eastern_date(announced_at))
+    return last_day_before(trading_days, eastern_date(announced_at))
+
+
+def last_day_before(trading_days: Sequence[date], day: date) -> date | None:
+    index = bisect_left(trading_days, day)
     return trading_days[index - 1] if index else None
+
+
+def reaction_start(
+    trading_days: Sequence[date], announced_at: datetime, eps_result: EpsResult | None
+) -> tuple[date | None, bool]:
+    """The day whose close the reaction to an announcement starts from, and whether that is a
+    day earlier than the SEC's time says."""
+    before = close_before(trading_days, announced_at)
+    if not _known_pre_market(announced_at, eps_result):
+        return before, False
+    earlier = day_before_announcement(trading_days, announced_at)
+    return earlier, earlier != before
+
+
+def _known_pre_market(announced_at: datetime, eps_result: EpsResult | None) -> bool:
+    """Whether the EPS result says the release came before the open of the announcement's date.
+    The SEC can accept a release hours after it was published, and then the day's own open and
+    close already hold the news."""
+    return (
+        eps_result is not None
+        and eps_result.report_time == "pre-market"
+        and eps_result.reported_on == eastern_date(announced_at)
+    )
+
+
+def first_open_after(
+    trading_days: Sequence[date], announced_at: datetime, eps_result: EpsResult | None
+) -> date | None:
+    """The first Trading Day whose open came strictly after the release."""
+    if _known_pre_market(announced_at, eps_result):
+        index = bisect_left(trading_days, eastern_date(announced_at))
+        return trading_days[index] if index < len(trading_days) else None
+    return next(
+        (day for day in trading_days if datetime.combine(day, MARKET_OPEN, EASTERN) > announced_at),
+        None,
+    )
+
+
+def is_in_time(read_at: datetime, announced_at: datetime, entry: date) -> bool:
+    """Whether a reading was stored strictly before the entry day's close. One from before the
+    announcement can only be a data error."""
+    return announced_at <= read_at < datetime.combine(entry, MARKET_CLOSE, EASTERN)
 
 
 def day_after_announcement(
@@ -74,18 +121,46 @@ def price_change(closes: Closes, ticker: str, start: date, end: date) -> float |
     return float((days[end] / days[start] - 1) * 100)
 
 
+@dataclass(frozen=True)
+class PeerComparison:
+    """A Company's Price Change next to its Peers', in percent."""
+
+    own: float
+    # Only those with a price on both days.
+    peers: dict[str, float]
+
+    @property
+    def peers_mean(self) -> float:
+        return fmean(self.peers.values())
+
+    @property
+    def relative(self) -> float:
+        return self.own - self.peers_mean
+
+
+def compare_with_peers(
+    closes: Closes, ticker: str, peers: Collection[str], start: date, end: date
+) -> PeerComparison:
+    """The Price Changes from `start` to `end`; raises Unmeasurable."""
+    own = price_change(closes, ticker, start, end)
+    if own is None:
+        raise Unmeasurable("no price on a needed Trading Day")
+    known = {
+        peer: change
+        for peer in peers
+        if peer != ticker
+        if (change := price_change(closes, peer, start, end)) is not None
+    }
+    if len(known) < MIN_PEERS:
+        raise Unmeasurable(f"fewer than {MIN_PEERS} peers with prices")
+    return PeerComparison(own, known)
+
+
 def peer_relative_return(
     closes: Closes, ticker: str, peers: Collection[str], start: date, end: date
 ) -> float:
     """The Company's Price Change minus its Peers' mean one; raises Unmeasurable."""
-    own = price_change(closes, ticker, start, end)
-    if own is None:
-        raise Unmeasurable("no price on a needed Trading Day")
-    changes = [price_change(closes, peer, start, end) for peer in peers if peer != ticker]
-    known = [change for change in changes if change is not None]
-    if len(known) < MIN_PEERS:
-        raise Unmeasurable(f"fewer than {MIN_PEERS} peers with prices")
-    return own - fmean(known)
+    return compare_with_peers(closes, ticker, peers, start, end).relative
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,14 @@ import psycopg
 from pydantic import ValidationError
 
 from earnings_signals import macro_events, store
-from earnings_signals.calls import Announcement, EpsResult, eastern_date, matching_result
+from earnings_signals.calls import (
+    Announcement,
+    EpsResult,
+    FiscalQuarter,
+    eastern_date,
+    matching_result,
+    reported_earlier,
+)
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.readings import instructions_hash, require_tables
 from earnings_signals.returns import (
@@ -23,13 +30,17 @@ from earnings_signals.returns import (
     MIN_WEEKS,
     Closes,
     Outcome,
+    PeerComparison,
     Unmeasurable,
-    close_before,
+    compare_with_peers,
     day_after_announcement,
-    day_before_announcement,
+    first_open_after,
+    is_in_time,
+    last_day_before,
     mean,
     newly_avoided,
     peer_relative_return,
+    reaction_start,
     spread,
     spread_change,
     spread_change_interval,
@@ -40,34 +51,42 @@ from earnings_signals.signals import (
     VALIDATED_MODEL,
     CallReading,
     Guidance,
+    caution_score,
     is_flagged,
 )
+from earnings_signals.trading_cost import POSITION_USD, trading_cost
 from earnings_signals.validation_report import (
+    CallResult,
+    HorizonReturn,
     Improvement,
+    PeerReturn,
     Rule,
     RuleResult,
     ValidationReport,
     Weeks,
 )
 from stock_agent import db
+from stock_agent.db import DailyPrice
 from stock_agent.error_text import first_line
 from stock_agent.passing import Failure
 from stock_agent.settings import DatabaseSettings, explain
 
-# Every constant here was set on 2026-12-24, before any result existed. None is an option of
-# the command: trying values until one looks good would fit the test to the past (ADR 0008).
+# None of these is an option of the command: trying values until one looks good would fit the
+# test to the past (ADR 0008). All were set on 2026-12-24, before any result existed, except
+# PRICES_FROM and HEDGED_COST_FACTOR: they came with the Trading Cost, after a first result on
+# 8 calls had been seen and before any cost was computed.
 
-# Long enough before the first announcement to hold the close its reaction starts from.
-PRICES_FROM = VALIDATED_FROM - timedelta(days=14)
+# Long enough before the first announcement to hold the 21 closes its Trading Cost needs, the
+# last of which its reaction starts from.
+PRICES_FROM = VALIDATED_FROM - timedelta(days=45)
 # A week is the main measure: soon enough after the call to be about it. A month is secondary.
 MAIN_HORIZON = 5
 SECONDARY_HORIZON = 20
 # A macro week is one with an event in the main horizon's window, a label that says nothing about
 # the rest of the secondary one; and nearly every window of 20 days contains an event.
 REPORTED = [(MAIN_HORIZON, weeks) for weeks in Weeks] + [(SECONDARY_HORIZON, Weeks.ALL)]
-# An assumption, not a measurement: commission, bid-ask spread and slippage of buying and later
-# selling one large US share.
-ROUND_TRIP_COST_PERCENT = 0.20
+# Hedging with the Peers trades a second position of the same size.
+HEDGED_COST_FACTOR = 2
 # Two of EPS, guidance and reaction: one alone is common, all three together rare.
 BASELINE_NEGATIVES = 2
 
@@ -81,15 +100,15 @@ class NoReturn:
 
 @dataclass(frozen=True)
 class MeasuredCall:
-    """One call with everything the results need: its returns and what each rule did."""
+    """One call as the report shows it, with what the results and the notes need besides."""
 
+    result: CallResult
     announced_on: date
-    main_return: float
-    # Without one, the call still counts at the main horizon.
-    secondary_return: float | NoReturn
-    avoided_by: frozenset[Rule]
+    # Why the result has no secondary return; the call still counts at the main horizon.
+    no_secondary: NoReturn | None
     in_macro_week: bool
     eps_missing: bool
+    guidance_missing: bool
     peer_announced: bool
     # The reaction starts a day earlier than the SEC's time says: the release came pre-market.
     pre_market_start: bool
@@ -99,8 +118,8 @@ class MeasuredCall:
     model: str
 
     def return_at(self, horizon: int) -> float | None:
-        value = self.main_return if horizon == MAIN_HORIZON else self.secondary_return
-        return None if isinstance(value, NoReturn) else value
+        found = self.result.main if horizon == MAIN_HORIZON else self.result.secondary
+        return None if found is None else found.relative
 
 
 @dataclass(frozen=True)
@@ -110,7 +129,10 @@ class Stored:
     # Only those from VALIDATED_FROM on.
     announcements: dict[str, list[Announcement]]
     readings: dict[str, list[CallReading]]
+    reading_times: dict[str, dict[FiscalQuarter, datetime]]
     eps_results: dict[str, list[EpsResult]]
+    prices: dict[str, dict[date, DailyPrice]]
+    # The Adjusted Closes among them.
     closes: Closes
     # Days on which any of the Companies has a price; oldest first.
     trading_days: list[date]
@@ -177,10 +199,9 @@ def _validate(conn: psycopg.Connection, instructions: str) -> str:
 
 def _load(conn: psycopg.Connection) -> Stored:
     tickers = [ticker for industry in VALIDATION_GROUP.values() for ticker in industry]
-    closes = {
+    prices = {
         ticker: {
-            price.trading_day: price.adjusted_close
-            for price in store.daily_prices(conn, ticker, PRICES_FROM)
+            price.trading_day: price for price in store.daily_prices(conn, ticker, PRICES_FROM)
         }
         for ticker in tickers
     }
@@ -197,9 +218,15 @@ def _load(conn: psycopg.Connection) -> Stored:
             for ticker in tickers
         },
         readings=readings,
+        # Loaded after the readings: a call read again in between then looks late, never early.
+        reading_times={ticker: store.reading_times(conn, ticker) for ticker in tickers},
         eps_results={ticker: store.find_eps_results(conn, ticker) for ticker in tickers},
-        closes=closes,
-        trading_days=sorted({day for days in closes.values() for day in days}),
+        prices=prices,
+        closes={
+            ticker: {day: price.adjusted_close for day, price in days.items()}
+            for ticker, days in prices.items()
+        },
+        trading_days=sorted({day for days in prices.values() for day in days}),
         undated_readings=sum(
             (reading.ticker, reading.fiscal_quarter) not in dated
             for found in readings.values()
@@ -246,43 +273,86 @@ def _measure_call(
             f"the FOMC and CPI dates in macro_events.py end on {macro_events.LISTED_UNTIL}; "
             "add the later ones first"
         )
-    main_return = peer_relative_return(stored.closes, ticker, industry, entry, main_exit)
+    main = compare_with_peers(stored.closes, ticker, industry, entry, main_exit)
 
-    # The SEC can accept a release hours after it was published. When the EPS result says it came
-    # before the open that day, the day's own close already holds the news.
     eps_result = matching_result(stored.eps_results[ticker], announced_on)
-    before = close_before(days, announcement.announced_at)
-    pre_market_start = False
-    if (
-        eps_result is not None
-        and eps_result.report_time == "pre-market"
-        and eps_result.reported_on == announced_on
-    ):
-        earlier = day_before_announcement(days, announcement.announced_at)
-        pre_market_start = earlier != before
-        before = earlier
+    before, pre_market_start = reaction_start(days, announcement.announced_at, eps_result)
     if before is None:
         raise Unmeasurable("no price on a needed Trading Day")
     reaction = peer_relative_return(stored.closes, ticker, industry, before, entry)
     eps = None if eps_result is None else eps_result.numbers
     baseline = baseline_avoids(eps, reading.release_guidance, reaction)
 
+    announced_peers = {
+        peer
+        for peer in industry
+        if peer != ticker
+        for other in stored.announcements[peer]
+        if announced_on <= eastern_date(other.announced_at) <= main_exit
+    }
+    secondary = _secondary_return(stored, announcement, industry, entry)
+    avoided_by = rules_avoiding(baseline=baseline, flagged=is_flagged(reading))
+    read_at = stored.reading_times[ticker][reading.fiscal_quarter]
+    opening = first_open_after(days, announcement.announced_at, eps_result)
+    opening_gap = _opening_gap(stored.prices[ticker], before, opening)
+    cost_until: date | None = before
+    accepted_later = reported_earlier(eps_result, announced_on)
+    if eps_result is not None and accepted_later:
+        # The close the reaction starts from may already hold the news.
+        opening_gap = None
+        cost_until = last_day_before(days, eps_result.reported_on)
+    result = CallResult(
+        ticker=ticker,
+        fiscal_quarter=announcement.fiscal_quarter,
+        announced_at=announcement.announced_at,
+        entry_day=entry,
+        main=_horizon_return(main, MAIN_HORIZON, main_exit),
+        secondary=None if isinstance(secondary, NoReturn) else secondary,
+        peers=[
+            PeerReturn(ticker=peer, percent=percent, announced=peer in announced_peers)
+            for peer, percent in main.peers.items()
+        ],
+        caution_score=caution_score(reading),
+        avoided_by=[rule for rule in Rule if rule in avoided_by],
+        read_at=read_at,
+        in_time=is_in_time(read_at, announcement.announced_at, entry),
+        opening_gap=opening_gap,
+        cost_percent=None
+        if cost_until is None
+        else trading_cost(days, stored.prices[ticker], cost_until),
+    )
     return MeasuredCall(
+        result=result,
         announced_on=announced_on,
-        main_return=main_return,
-        secondary_return=_secondary_return(stored, announcement, industry, entry),
-        avoided_by=rules_avoiding(baseline=baseline, flagged=is_flagged(reading)),
+        no_secondary=secondary if isinstance(secondary, NoReturn) else None,
         in_macro_week=macro_events.has_macro_event(announced_on, main_exit),
         eps_missing=eps is None,
-        peer_announced=any(
-            announced_on <= eastern_date(other.announced_at) <= main_exit
-            for peer in industry
-            if peer != ticker
-            for other in stored.announcements[peer]
-        ),
+        guidance_missing=reading.release_guidance is Guidance.NONE,
+        peer_announced=bool(announced_peers),
         pre_market_start=pre_market_start,
-        accepted_later=eps_result is not None and eps_result.reported_on < announced_on,
+        accepted_later=accepted_later,
         model=reading.model,
+    )
+
+
+def _opening_gap(
+    prices: dict[date, DailyPrice], before: date, opening: date | None
+) -> float | None:
+    """Percent from the close of `before` to the open of `opening`, or None without either."""
+    start = prices.get(before)
+    end = None if opening is None else prices.get(opening)
+    if start is None or not start.adjusted_close or end is None or not end.adjusted_open:
+        return None
+    return float((end.adjusted_open / start.adjusted_close - 1) * 100)
+
+
+def _horizon_return(comparison: PeerComparison, horizon: int, exit_day: date) -> HorizonReturn:
+    return HorizonReturn(
+        trading_days=horizon,
+        exit_day=exit_day,
+        own=comparison.own,
+        peers_mean=comparison.peers_mean,
+        relative=comparison.relative,
     )
 
 
@@ -310,16 +380,17 @@ def _usable_reading(
 
 def _secondary_return(
     stored: Stored, announcement: Announcement, industry: Sequence[str], entry: date
-) -> float | NoReturn:
+) -> HorizonReturn | NoReturn:
     end = day_after_announcement(
         stored.trading_days, announcement.announced_at, later=SECONDARY_HORIZON
     )
     if end is None:
         return NoReturn(_not_over(SECONDARY_HORIZON))
     try:
-        return peer_relative_return(stored.closes, announcement.ticker, industry, entry, end)
+        comparison = compare_with_peers(stored.closes, announcement.ticker, industry, entry, end)
     except Unmeasurable as reason:
         return NoReturn(str(reason))
+    return _horizon_return(comparison, SECONDARY_HORIZON, end)
 
 
 def _not_over(horizon: int) -> str:
@@ -350,13 +421,14 @@ def rules_avoiding(*, baseline: bool, flagged: bool) -> frozenset[Rule]:
 def build_report(
     calls: list[MeasuredCall], excluded: dict[str, int], created_at: datetime
 ) -> ValidationReport:
+    in_time = [call for call in calls if call.result.in_time]
     return ValidationReport(
         created_at=created_at,
         announced_from=VALIDATED_FROM,
         announced_to=max((call.announced_on for call in calls), default=None),
         calls=len(calls),
         excluded=excluded,
-        round_trip_cost_percent=ROUND_TRIP_COST_PERCENT,
+        position_usd=POSITION_USD,
         models=sorted({call.model for call in calls}),
         results=[
             _rule_result(calls, rule, weeks, horizon)
@@ -364,17 +436,36 @@ def build_report(
             for rule in Rule
         ],
         improvements=[_improvement(calls, weeks, horizon) for horizon, weeks in REPORTED],
+        in_time_results=[_rule_result(in_time, rule, Weeks.ALL, MAIN_HORIZON) for rule in Rule],
+        in_time_improvement=_improvement(in_time, Weeks.ALL, MAIN_HORIZON),
+        measured=sorted(
+            (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
+        ),
         notes=_notes(calls),
     )
 
 
-def _outcomes(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int) -> list[Outcome]:
+def _judged(
+    calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int
+) -> list[tuple[MeasuredCall, Outcome]]:
+    """The calls with a return at the horizon, each with what the rule did."""
     return [
-        Outcome(call.announced_on, rule in call.avoided_by, value)
+        (call, Outcome(call.announced_on, rule in call.result.avoided_by, value))
         for call in calls
         if weeks is Weeks.ALL or call.in_macro_week == (weeks is Weeks.MACRO)
         if (value := call.return_at(horizon)) is not None
     ]
+
+
+def _outcomes(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int) -> list[Outcome]:
+    return [outcome for _, outcome in _judged(calls, rule, weeks, horizon)]
+
+
+def _mean_after_costs(kept: list[tuple[float, float | None]], factor: int) -> float | None:
+    """The mean of each return minus `factor` times its cost, or None when a cost is unknown:
+    without that call it would be the mean of other calls than the one before costs."""
+    after = [value - factor * cost for value, cost in kept if cost is not None]
+    return mean(after) if len(after) == len(kept) else None
 
 
 def _improvement(calls: list[MeasuredCall], weeks: Weeks, horizon: int) -> Improvement:
@@ -399,10 +490,15 @@ def _improvement(calls: list[MeasuredCall], weeks: Weeks, horizon: int) -> Impro
 
 
 def _rule_result(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int) -> RuleResult:
-    outcomes = _outcomes(calls, rule, weeks, horizon)
+    judged = _judged(calls, rule, weeks, horizon)
+    outcomes = [outcome for _, outcome in judged]
     avoided = [outcome.peer_relative for outcome in outcomes if outcome.avoided]
     kept = [outcome.peer_relative for outcome in outcomes if not outcome.avoided]
-    kept_mean = mean(kept)
+    kept_with_costs = [
+        (outcome.peer_relative, call.result.cost_percent)
+        for call, outcome in judged
+        if not outcome.avoided
+    ]
     low, high = spread_interval(outcomes) or (None, None)
     return RuleResult(
         rule=rule,
@@ -411,12 +507,13 @@ def _rule_result(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: i
         avoided=len(avoided),
         kept=len(kept),
         avoided_mean=mean(avoided),
-        kept_mean=kept_mean,
+        kept_mean=mean(kept),
         spread=spread(outcomes),
         spread_low=low,
         spread_high=high,
         avoided_lagging_share=mean([float(value < 0) for value in avoided]),
-        kept_mean_after_costs=None if kept_mean is None else kept_mean - ROUND_TRIP_COST_PERCENT,
+        kept_mean_after_costs=_mean_after_costs(kept_with_costs, 1),
+        kept_mean_after_hedged_costs=_mean_after_costs(kept_with_costs, HEDGED_COST_FACTOR),
     )
 
 
@@ -448,9 +545,7 @@ NOT_CORRECTED_FOR = [
 
 def _notes(calls: list[MeasuredCall]) -> list[str]:
     not_at_secondary = Counter(
-        call.secondary_return.reason
-        for call in calls
-        if isinstance(call.secondary_return, NoReturn)
+        call.no_secondary.reason for call in calls if call.no_secondary is not None
     )
     return [
         f"Measured at {MAIN_HORIZON} days but not at {SECONDARY_HORIZON}: "
@@ -463,7 +558,20 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"the previous Trading Day's close: {sum(call.pre_market_start for call in calls)} of "
         f"{len(calls)}.",
         "Accepted by the SEC on a later day than the results were reported, so the reaction may "
-        f"miss the first move: {sum(call.accepted_later for call in calls)} of {len(calls)}.",
+        "miss the first move and no Opening Gap is given: "
+        f"{sum(call.accepted_later for call in calls)} of {len(calls)}.",
+        f"With no guidance in the release (`none`), so the baseline is weaker there: "
+        f"{sum(call.guidance_missing for call in calls)} of {len(calls)}.",
+        "Not In Time, so a backtest (the reading was not stored between the announcement and the "
+        "close the validation enters at, so nobody could have acted on it): "
+        f"{sum(not call.result.in_time for call in calls)} of {len(calls)}.",
+        "Without a known Trading Cost, so a mean after costs that would include one is not given: "
+        f"{sum(call.result.cost_percent is None for call in calls)} of {len(calls)}.",
+        f"The Trading Cost is a rule of thumb for a position of USD {POSITION_USD:,}, from the "
+        "share's volatility and volume before the announcement. It is not measured.",
+        "The Trading Cost does not include the fee for borrowing the shares that a hedge sells.",
+        "The avoided mean, the spread and the improvement are before costs. Hedging is assumed to "
+        "cost twice the share's own Trading Cost, whatever the Peers' would be.",
         *NOT_CORRECTED_FOR,
     ]
 
@@ -499,10 +607,12 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
             for i in report.improvements
         ),
         "",
-        f"All results (return against Peers in percent; costs assumed "
-        f"{report.round_trip_cost_percent:.2f}% per round trip):",
+        f"All results (return against Peers in percent; costs estimated for each "
+        f"call, for a position of USD {report.position_usd:,}; hedged: with its Peers, at twice "
+        "the cost):",
         f"{'days':>4} {'weeks':<6} {'rule':<18} {'avoided':>7} {'kept':>5} {'avoided%':>8} "
-        f"{'kept%':>7} {'after costs':>11} {'spread':>7} {'95% interval':>16} {'lagging':>7}",
+        f"{'kept%':>7} {'after costs':>11} {'hedged':>7} {'spread':>7} "
+        f"{'95% interval':>16} {'lagging':>7}",
         *(_row(result) for result in report.results),
         "",
         f"Announcements: from {report.announced_from}, measured up to "
@@ -572,6 +682,7 @@ def _row(result: RuleResult) -> str:
         f"{result.trading_days:>4} {result.weeks:<6} {RULE_NAMES[result.rule]:<18} "
         f"{result.avoided:>7} {result.kept:>5} {_number(result.avoided_mean):>8} "
         f"{_number(result.kept_mean):>7} {_number(result.kept_mean_after_costs):>11} "
+        f"{_number(result.kept_mean_after_hedged_costs):>7} "
         f"{_number(result.spread):>7} {_interval(result.spread_low, result.spread_high):>16} "
         f"{'-' if share is None else f'{share:.0%}':>7}"
     )

@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from earnings_signals.calls import FiscalQuarter, Transcript, Turn
-from earnings_signals.signals import CallSignal, Evidence, Source
+from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
 
 # Shorter quotes ("we expect") are found in almost any call and show nothing.
 MIN_QUOTE_WORDS = 4
@@ -105,6 +105,28 @@ def _unmarked(quote: str) -> str:
     if len(text) > 2 and QUOTATION_MARKS.get(text[0]) == text[-1]:
         return text[1:-1].strip() or quote
     return quote
+
+
+def with_checked_reader_fields(
+    signals: Sequence[CallSignal], texts: CallTexts
+) -> tuple[list[CallSignal], int]:
+    """The same signals, without a `lowered` or `earlier_outlook` that does not apply or whose
+    quote is refused, and how many quotes were refused. Never a problem for the model to correct:
+    asked again, it could drop the signal, and these fields must not decide whether one counts
+    (ADR 0008)."""
+    checked = []
+    refused = 0
+    for signal in signals:
+        is_cut = signal.kind is SignalKind.GUIDANCE_CUT
+        earlier = signal.earlier_outlook if is_cut and signal.new_in_call else None
+        if earlier is not None:
+            earlier = Evidence(source=earlier.source, quote=_unmarked(earlier.quote))
+            if earlier.source is Source.CALL or _quote_problem(earlier, texts) is not None:
+                earlier = None
+                refused += 1
+        lowered = signal.lowered if is_cut else None
+        checked.append(signal.model_copy(update={"lowered": lowered, "earlier_outlook": earlier}))
+    return checked, refused
 
 
 def evidence_problems(signals: Sequence[CallSignal], texts: CallTexts) -> list[str]:

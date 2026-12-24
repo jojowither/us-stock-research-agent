@@ -4,16 +4,37 @@ what they were made with. Loads neither the model nor tracing, unlike `reading`.
 import hashlib
 import json
 from importlib.resources import files
+from typing import Any, Self
 
 import psycopg
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 
 from earnings_signals import store
 from earnings_signals.calls import Announcement, FiscalQuarter, StoredCall, Transcript, eastern_date
-from earnings_signals.signals import VALIDATED_FROM, CallReading, CallSignal, Guidance
+from earnings_signals.signals import (
+    VALIDATED_FROM,
+    CallReading,
+    CallSignal,
+    Evidence,
+    Guidance,
+    OutlookItem,
+)
 from stock_agent.passing import Failure
 
 QUARTER = TypeAdapter(FiscalQuarter)
+# The fields of a Call Signal that only help a reader check it.
+READER_FIELDS: dict[str, TypeAdapter[Any]] = {
+    "lowered": TypeAdapter(OutlookItem | None),
+    "earlier_outlook": TypeAdapter(Evidence | None),
+}
 
 
 class ReadSignals(BaseModel):
@@ -26,6 +47,42 @@ class ReadSignals(BaseModel):
     signals: list[CallSignal] = Field(
         description="One entry for each kind found, each kind at most once; empty when none."
     )
+    # Private, so the model is not told of it.
+    _malformed: int = PrivateAttr(default=0)
+
+    @property
+    def malformed(self) -> int:
+        """How many reader fields the model filled in with something of the wrong shape."""
+        return self._malformed
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _without_malformed_reader_fields(
+        cls, data: Any, validate: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        # An error in one would send the whole answer back to the model, which could then drop
+        # the signal, or fail the call.
+        malformed = 0
+        if isinstance(data, dict) and isinstance(data.get("signals"), list):
+            signals = []
+            for signal in data["signals"]:
+                if isinstance(signal, dict):
+                    bad = {name for name in READER_FIELDS if _is_malformed(name, signal)}
+                    malformed += len(bad)
+                    signal = {name: value for name, value in signal.items() if name not in bad}
+                signals.append(signal)
+            data = {**data, "signals": signals}
+        read = validate(data)
+        read._malformed = malformed
+        return read
+
+
+def _is_malformed(name: str, signal: dict[str, Any]) -> bool:
+    try:
+        READER_FIELDS[name].validate_python(signal.get(name))
+    except ValidationError:
+        return True
+    return False
 
 
 def reading_instructions() -> str:
