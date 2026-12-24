@@ -1,0 +1,462 @@
+"""signals-validate: measure whether avoiding the calls a rule warns about would have avoided
+shares that then lagged their Peers (ADR 0008). It reads Postgres only."""
+
+import argparse
+import sys
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import psycopg
+from pydantic import ValidationError
+
+from earnings_signals import macro_events, store
+from earnings_signals.calls import Announcement, EpsResult
+from earnings_signals.returns import (
+    MIN_CALLS_PER_SIDE,
+    MIN_WEEKS,
+    Closes,
+    Outcome,
+    Unmeasurable,
+    announcement_date,
+    close_before,
+    day_after_announcement,
+    mean,
+    peer_relative_return,
+    spread,
+    spread_interval,
+)
+from earnings_signals.signals import CallReading, Guidance, is_flagged
+from earnings_signals.universe import VALIDATION_GROUP
+from earnings_signals.validation_report import Rule, RuleResult, ValidationReport, Weeks
+from stock_agent import db
+from stock_agent.error_text import first_line
+from stock_agent.settings import DatabaseSettings, explain
+
+# Every constant here was set on 2026-12-24, before any result existed. None is an option of
+# the command: trying values until one looks good would fit the test to the past (ADR 0008).
+
+# The first day after the model's knowledge cutoff (March 2026), as a US Eastern date.
+ANNOUNCED_FROM = date(2026, 4, 1)
+# Long enough before it to hold the close that the first announcement's reaction starts from.
+PRICES_FROM = ANNOUNCED_FROM - timedelta(days=14)
+# A week is the main measure: soon enough after the call to be about it. A month is secondary.
+MAIN_HORIZON = 5
+SECONDARY_HORIZON = 20
+# An assumption, not a measurement: commission, bid-ask spread and slippage of buying and later
+# selling one large US share.
+ROUND_TRIP_COST_PERCENT = 0.20
+# A source dates a report by its own clock, so it can be a day or two off the SEC's.
+EPS_MATCH_DAYS = 3
+# Two of EPS, guidance and reaction: one alone is common, all three together rare.
+BASELINE_NEGATIVES = 2
+
+
+class ValidationFailure(Exception):
+    """The validation could not run; the message says why in one line."""
+
+    def __init__(self, message: str, *, setup: bool = False) -> None:
+        super().__init__(message)
+        self.setup = setup
+
+
+@dataclass(frozen=True)
+class MeasuredCall:
+    """One call with everything the results need: its returns and what each rule did."""
+
+    announced_on: date
+    main_return: float
+    # A return, or the reason there is none: the call still counts at the main horizon.
+    secondary_return: float | str
+    avoided_by: frozenset[Rule]
+    in_macro_week: bool
+    eps_missing: bool
+    peer_announced: bool
+    model: str
+
+    def return_at(self, horizon: int) -> float | None:
+        value = self.main_return if horizon == MAIN_HORIZON else self.secondary_return
+        return None if isinstance(value, str) else value
+
+
+@dataclass(frozen=True)
+class Stored:
+    """The Validation Group's rows, by ticker."""
+
+    announcements: dict[str, list[Announcement]]
+    readings: dict[str, list[CallReading]]
+    eps_results: dict[str, list[EpsResult]]
+    closes: Closes
+    # Days on which any of the Companies has a price; oldest first.
+    trading_days: list[date]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="signals-validate",
+        description="Measure the Call Signals against the published numbers, from the stored "
+        "calls and prices, and store the Validation Report.",
+    )
+    parser.parse_args(argv)
+
+    try:
+        settings = DatabaseSettings()
+    except ValidationError as error:
+        for problem in error.errors():
+            print(f"signals-validate: {explain(problem)}", file=sys.stderr)
+        return 2
+    try:
+        with db.connect(settings.database_url) as conn:
+            summary = _validate(conn)
+    except db.DatabaseUnreachable as error:
+        print(f"signals-validate: {error}", file=sys.stderr)
+        return 2
+    except ValidationFailure as error:
+        print(f"signals-validate: {error}", file=sys.stderr)
+        return 2 if error.setup else 1
+    except psycopg.Error as error:
+        print(f"signals-validate: the database failed ({first_line(error)})", file=sys.stderr)
+        return 1
+    print(summary)
+    return 0
+
+
+def _validate(conn: psycopg.Connection) -> str:
+    """Store a new Validation Report. Returns its summary; raises ValidationFailure."""
+    if not store.is_ready(conn):
+        raise ValidationFailure(
+            "the earnings tables do not exist yet; run `uv run signals-ingest-announcements` first",
+            setup=True,
+        )
+    try:
+        stored = _load(conn)
+    except ValidationError as error:
+        # Its text quotes the row, and a row can hold a call's words.
+        raise ValidationFailure(
+            f"a stored {error.title} does not have the expected form; store it again"
+        ) from None
+    if not any(stored.announcements.values()):
+        raise ValidationFailure(
+            f"no Validation Group announcement from {ANNOUNCED_FROM} on is stored; run "
+            "`uv run signals-ingest-announcements` first"
+        )
+    if not stored.trading_days:
+        raise ValidationFailure(
+            "no Validation Group prices are stored; run `uv run stock-ingest-prices` first"
+        )
+    calls, excluded = measure(stored)
+    report = build_report(calls, excluded, datetime.now(UTC))
+    store.save_report(conn, report)
+    return summarize(report, calls, stored.trading_days[-1])
+
+
+def _load(conn: psycopg.Connection) -> Stored:
+    tickers = [ticker for industry in VALIDATION_GROUP.values() for ticker in industry]
+    closes = {
+        ticker: {
+            price.trading_day: price.adjusted_close
+            for price in store.daily_prices(conn, ticker, PRICES_FROM)
+        }
+        for ticker in tickers
+    }
+    return Stored(
+        announcements={
+            ticker: [
+                announcement
+                for announcement in store.find_announcements(conn, ticker)
+                if announcement_date(announcement.announced_at) >= ANNOUNCED_FROM
+            ]
+            for ticker in tickers
+        },
+        readings={ticker: store.find_readings(conn, ticker) for ticker in tickers},
+        eps_results={ticker: store.find_eps_results(conn, ticker) for ticker in tickers},
+        closes=closes,
+        trading_days=sorted({day for days in closes.values() for day in days}),
+    )
+
+
+def measure(stored: Stored) -> tuple[list[MeasuredCall], dict[str, int]]:
+    """Every call that can be measured at the main horizon, and the others counted by the
+    first reason that rules each one out."""
+    calls: list[MeasuredCall] = []
+    excluded: Counter[str] = Counter()
+    for industry in VALIDATION_GROUP.values():
+        for ticker in industry:
+            for announcement in stored.announcements[ticker]:
+                try:
+                    calls.append(_measure_call(stored, announcement, industry))
+                except Unmeasurable as reason:
+                    excluded[str(reason)] += 1
+    return calls, dict(excluded)
+
+
+def _measure_call(
+    stored: Stored, announcement: Announcement, industry: Sequence[str]
+) -> MeasuredCall:
+    """Measure one call; raises Unmeasurable with the reason it is left out."""
+    ticker = announcement.ticker
+    announced_on = announcement_date(announcement.announced_at)
+    reading = next(
+        (
+            reading
+            for reading in stored.readings[ticker]
+            if reading.fiscal_quarter == announcement.fiscal_quarter
+        ),
+        None,
+    )
+    if reading is None:
+        raise Unmeasurable("no reading")
+
+    days = stored.trading_days
+    entry = day_after_announcement(days, announcement.announced_at)
+    main_exit = day_after_announcement(days, announcement.announced_at, later=MAIN_HORIZON)
+    if entry is None or main_exit is None:
+        raise Unmeasurable(_not_over(MAIN_HORIZON))
+    if main_exit > macro_events.LISTED_UNTIL:
+        raise ValidationFailure(
+            f"the FOMC and CPI dates in macro_events.py end on {macro_events.LISTED_UNTIL}; "
+            "add the later ones first"
+        )
+    main_return = peer_relative_return(stored.closes, ticker, industry, entry, main_exit)
+
+    before = close_before(days, announcement.announced_at)
+    if before is None:
+        raise Unmeasurable("no price on a needed Trading Day")
+    reaction = peer_relative_return(stored.closes, ticker, industry, before, entry)
+    eps = matching_eps(stored.eps_results[ticker], announced_on)
+    baseline = baseline_avoids(eps, reading.release_guidance, reaction)
+
+    return MeasuredCall(
+        announced_on=announced_on,
+        main_return=main_return,
+        secondary_return=_secondary_return(stored, announcement, industry, entry),
+        avoided_by=rules_avoiding(baseline=baseline, flagged=is_flagged(reading)),
+        in_macro_week=macro_events.has_macro_event(announced_on, main_exit),
+        eps_missing=eps is None,
+        peer_announced=any(
+            announced_on <= announcement_date(other.announced_at) <= main_exit
+            for peer in industry
+            if peer != ticker
+            for other in stored.announcements[peer]
+        ),
+        model=reading.model,
+    )
+
+
+def _secondary_return(
+    stored: Stored, announcement: Announcement, industry: Sequence[str], entry: date
+) -> float | str:
+    """The return at the secondary horizon, or the reason there is none."""
+    end = day_after_announcement(
+        stored.trading_days, announcement.announced_at, later=SECONDARY_HORIZON
+    )
+    if end is None:
+        return _not_over(SECONDARY_HORIZON)
+    try:
+        return peer_relative_return(stored.closes, announcement.ticker, industry, entry, end)
+    except Unmeasurable as reason:
+        return str(reason)
+
+
+def _not_over(horizon: int) -> str:
+    return f"{horizon} days not over yet"
+
+
+def matching_eps(results: list[EpsResult], announced_on: date) -> tuple[Decimal, Decimal] | None:
+    """The reported and the estimated EPS of the result reported nearest the announcement, or
+    None when none is near enough or either number is missing."""
+
+    def distance(result: EpsResult) -> timedelta:
+        return abs(result.reported_on - announced_on)
+
+    nearest = min(results, key=distance, default=None)
+    if nearest is None or distance(nearest) > timedelta(days=EPS_MATCH_DAYS):
+        return None
+    if nearest.reported_eps is None or nearest.estimated_eps is None:
+        return None
+    return nearest.reported_eps, nearest.estimated_eps
+
+
+def baseline_avoids(
+    eps: tuple[Decimal, Decimal] | None, guidance: Guidance, reaction: float
+) -> bool:
+    """Whether the published numbers alone warn. A missing EPS counts as not negative."""
+    negatives = [
+        eps is not None and eps[0] < eps[1],
+        guidance is Guidance.LOWERED,
+        reaction < 0,
+    ]
+    return sum(negatives) >= BASELINE_NEGATIVES
+
+
+def rules_avoiding(*, baseline: bool, flagged: bool) -> frozenset[Rule]:
+    avoids = {
+        Rule.BASELINE: baseline,
+        Rule.BASELINE_PLUS_SIGNALS: baseline or flagged,
+        Rule.SIGNALS_ONLY: flagged,
+    }
+    return frozenset(rule for rule, avoided in avoids.items() if avoided)
+
+
+def build_report(
+    calls: list[MeasuredCall], excluded: dict[str, int], created_at: datetime
+) -> ValidationReport:
+    return ValidationReport(
+        created_at=created_at,
+        announced_from=ANNOUNCED_FROM,
+        announced_to=max((call.announced_on for call in calls), default=None),
+        calls=len(calls),
+        excluded=excluded,
+        round_trip_cost_percent=ROUND_TRIP_COST_PERCENT,
+        models=sorted({call.model for call in calls}),
+        results=[
+            _rule_result(calls, rule, weeks, horizon)
+            for horizon in (MAIN_HORIZON, SECONDARY_HORIZON)
+            for weeks in Weeks
+            for rule in Rule
+        ],
+    )
+
+
+def _rule_result(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int) -> RuleResult:
+    outcomes = [
+        Outcome(call.announced_on, rule in call.avoided_by, value)
+        for call in calls
+        if weeks is Weeks.ALL or call.in_macro_week == (weeks is Weeks.MACRO)
+        if (value := call.return_at(horizon)) is not None
+    ]
+    avoided = [outcome.peer_relative for outcome in outcomes if outcome.avoided]
+    kept = [outcome.peer_relative for outcome in outcomes if not outcome.avoided]
+    kept_mean = mean(kept)
+    low, high = spread_interval(outcomes) or (None, None)
+    return RuleResult(
+        rule=rule,
+        weeks=weeks,
+        trading_days=horizon,
+        avoided=len(avoided),
+        kept=len(kept),
+        avoided_mean=mean(avoided),
+        kept_mean=kept_mean,
+        spread=spread(outcomes),
+        spread_low=low,
+        spread_high=high,
+        avoided_lagging_share=mean([float(value < 0) for value in avoided]),
+        kept_mean_after_costs=None if kept_mean is None else kept_mean - ROUND_TRIP_COST_PERCENT,
+    )
+
+
+RULE_NAMES = {
+    Rule.BASELINE: "published numbers",
+    Rule.BASELINE_PLUS_SIGNALS: "numbers + signals",
+    Rule.SIGNALS_ONLY: "signals only",
+}
+LIMITS = """\
+Not corrected for:
+- A Peer that announces in the same days moves the peer mean with its own news.
+- Calls announced in neighbouring weeks share Trading Days, most of all at 20 days; only calls
+  of the same week are treated as related, so the intervals may be too narrow.
+- 18 results are shown: by chance alone about one in twenty intervals would leave out zero.
+- Peers are weighted equally, whatever their size or how strongly they move with the market.
+- The Companies were chosen in December 2026, after these calls, so ones that had shrunk or
+  been delisted by then may be missing.
+This describes past calls. It is not investment advice."""
+
+
+def summarize(report: ValidationReport, calls: list[MeasuredCall], prices_until: date) -> str:
+    """The report as text, the main question first."""
+    not_at_secondary = Counter(
+        call.secondary_return for call in calls if isinstance(call.secondary_return, str)
+    )
+    main_results = {
+        result.rule: result
+        for result in report.results
+        if result.trading_days == MAIN_HORIZON and result.weeks is Weeks.ALL
+    }
+    baseline = main_results[Rule.BASELINE]
+    combined = main_results[Rule.BASELINE_PLUS_SIGNALS]
+    lines = [
+        "Do the Call Signals help avoid lagging shares better than the published numbers alone?",
+        f"{MAIN_HORIZON} Trading Days after entry, all weeks, {report.calls} calls. Spread: kept "
+        "minus avoided calls, in points against Peers.",
+        *_answer(baseline),
+        *_answer(combined),
+        *_comparison(baseline, combined),
+        "",
+        f"All results (return against Peers in percent; costs assumed "
+        f"{report.round_trip_cost_percent:.2f}% per round trip):",
+        f"{'days':>4} {'weeks':<6} {'rule':<18} {'avoided':>7} {'kept':>5} {'avoided%':>8} "
+        f"{'kept%':>7} {'after costs':>11} {'spread':>7} {'95% interval':>16} {'lagging':>7}",
+        *(_row(result) for result in report.results),
+        "",
+        f"Announcements: from {report.announced_from}, measured up to "
+        f"{report.announced_to or 'none'}; prices stored up to {prices_until}.",
+        f"Models: {', '.join(report.models) or 'none'}.",
+        f"Left out: {_counts(report.excluded)}.",
+        f"Measured at {MAIN_HORIZON} days but not at {SECONDARY_HORIZON}: "
+        f"{_counts(not_at_secondary)}.",
+        f"Without a matching EPS result, counted as not negative: "
+        f"{sum(call.eps_missing for call in calls)} of {report.calls}.",
+        f"With a Peer announcing between the announcement and the {MAIN_HORIZON}-day exit: "
+        f"{sum(call.peer_announced for call in calls)} of {report.calls}.",
+        "",
+        LIMITS,
+    ]
+    return "\n".join(lines)
+
+
+def _answer(result: RuleResult) -> list[str]:
+    return [
+        f"- {RULE_NAMES[result.rule]}: spread {_number(result.spread)}, 95% interval "
+        f"{_interval(result)} ({result.avoided} avoided, {result.kept} kept)",
+        f"  {_in_words(result)}",
+    ]
+
+
+def _in_words(result: RuleResult) -> str:
+    if result.spread_low is None or result.spread_high is None:
+        return (
+            f"The sample is too small to tell: an interval needs {MIN_CALLS_PER_SIDE} calls on "
+            f"each side and {MIN_WEEKS} different weeks."
+        )
+    if result.spread_low <= 0 <= result.spread_high:
+        return "The interval includes zero, so this may be chance: no effect is shown."
+    if result.spread_low > 0:
+        return "In this sample the avoided calls lagged the kept ones; an early indication only."
+    return "In this sample the avoided calls did better than the kept ones, against the rule's aim."
+
+
+def _comparison(baseline: RuleResult, combined: RuleResult) -> list[str]:
+    if baseline.spread is None or combined.spread is None:
+        return ["The two rules cannot be compared: one of them has no calls on one side."]
+    change = combined.spread - baseline.spread
+    return [
+        f"Adding the signals changes the spread by {change:+.2f} points. That change has no "
+        "interval of its own, so it does not show by itself that the signals help or hurt."
+    ]
+
+
+def _row(result: RuleResult) -> str:
+    share = result.avoided_lagging_share
+    return (
+        f"{result.trading_days:>4} {result.weeks:<6} {RULE_NAMES[result.rule]:<18} "
+        f"{result.avoided:>7} {result.kept:>5} {_number(result.avoided_mean):>8} "
+        f"{_number(result.kept_mean):>7} {_number(result.kept_mean_after_costs):>11} "
+        f"{_number(result.spread):>7} {_interval(result):>16} "
+        f"{'-' if share is None else f'{share:.0%}':>7}"
+    )
+
+
+def _number(value: float | None) -> str:
+    return "-" if value is None else f"{value:+.2f}"
+
+
+def _interval(result: RuleResult) -> str:
+    if result.spread_low is None or result.spread_high is None:
+        return "none"
+    return f"{result.spread_low:+.2f} to {result.spread_high:+.2f}"
+
+
+def _counts(reasons: dict[str, int]) -> str:
+    return ", ".join(f"{reason} ({count})" for reason, count in sorted(reasons.items())) or "none"
