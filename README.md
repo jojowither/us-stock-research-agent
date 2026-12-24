@@ -16,6 +16,8 @@ The same agent behind a local web page:
 
 ![The web page answering a question about Apple's revenue, with the 10-K behind the number](docs/images/web-page.png)
 
+It also reads earnings calls for warnings from management and measures whether they would have helped: see [Earnings signals](#earnings-signals).
+
 It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](docs/ROADMAP.md). It gives no investment advice.
 
 ## How it works
@@ -97,7 +99,7 @@ Each Company prints how many Trading Days of prices it stored: one Tiingo reques
 
 ## Schedule Ingestion with Airflow (optional)
 
-[Airflow](https://airflow.apache.org/) runs both Ingestions on a schedule, on your machine only. It starts only when asked, so a plain `docker compose up` still starts Postgres alone:
+[Airflow](https://airflow.apache.org/) runs Ingestion on a schedule, on your machine only. It starts only when asked, so a plain `docker compose up` still starts Postgres alone:
 
 ```bash
 docker compose --profile airflow up -d --build   # Airflow UI at http://localhost:8080
@@ -109,6 +111,7 @@ docker compose stop airflow-apiserver airflow-scheduler airflow-dag-processor ai
 |---|---|---|
 | `ingest_share_prices` | weekdays at 8 PM, after the close | every stored Company, four at a time |
 | `ingest_sec_data` | Saturdays at 6 AM | the default Companies, one at a time |
+| `ingest_earnings_calls` | every day at 9 PM | the [earnings signals](#earnings-signals) Companies, one task for all: at most 25 requests a day |
 
 ![A scheduled run of ingest_share_prices in the Airflow UI: one successful task per Company](docs/images/airflow-run.png)
 
@@ -135,6 +138,32 @@ uv run stock-agent "NVDA 去年營收多少？"
 ```
 
 The answer comes back in the question's language. If the data isn't available, the agent says what is missing. A question about what a 10-K says, e.g. `uv run stock-agent "What are Apple's main risks?"`, is answered from Passages, and its Sources list names, for each cited Passage, the Company, the 10-K, its Filing Section and the Passage. A price question, e.g. `uv run stock-agent "How much did NVDA change over the past year?"`, is answered from the stored prices; a "current" price is the latest stored close, never a live quote. If Postgres is stopped or holds no Companies, `stock-agent` says so before asking the model. With Langfuse configured, the run's trace appears in the project's Tracing page within about 30 seconds; if Langfuse is unreachable, the answer is printed anyway with a one-line warning.
+
+## Earnings signals
+
+A second tool, in a package of its own (`src/earnings_signals`). It reads an earnings call, the previous call and the earnings release, and records five Call Signals: guidance cut, cautious tone, customer delay, milestone delay and funding pressure. Code checks that every quote behind a signal is management's own words in that call. A fixed formula, not the model, turns the signals into a Caution Score. The **Validation** page shows whether avoiding the flagged calls would have improved on the published numbers alone, for 50 semiconductor and software Companies; 40 more, in industries from nuclear to quantum, are only watched. It measures the signals and gives no investment advice.
+
+Only calls announced after the model's knowledge cutoff count, since a model may remember what a share did after an older one. That leaves few calls, so "no difference shown" is a likely and honest result. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
+
+It needs `ALPHA_VANTAGE_KEY`, a free [Alpha Vantage](https://www.alphavantage.co/support/#api-key) key for personal use, besides the settings above. In order:
+
+```bash
+uv run signals-ingest-announcements   # earnings releases and their times, from the SEC
+```
+
+```bash
+uv run signals-ingest-calls           # transcripts and EPS results: at most 25 requests a day
+```
+
+```bash
+uv run signals-read                   # reads each complete call with Gemini; costs money
+```
+
+```bash
+uv run signals-validate               # after stock-ingest-prices has stored the shares' prices
+```
+
+The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. Run `signals-ingest-announcements` again in each earnings season to find the new quarters. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's. Transcripts and prices never enter git.
 
 ## Evaluate
 

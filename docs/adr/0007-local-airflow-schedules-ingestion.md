@@ -4,6 +4,8 @@ Both Ingestions run on a schedule in Airflow: Share Prices every weekday at 20:0
 
 Each Company is its own task, mapped at run time over the Companies, running the same per-Company Ingestion the `stock-ingest` and `stock-ingest-prices` commands run. The package lives in a virtual environment of its own inside the Airflow image, since its locked dependencies differ from the versions Airflow pins; a task runs the package's `stock-ingest-task` command there, which exits 75 (`EX_TEMPFAIL`) for a failure that may pass. A failure that passes (HTTP 429, 5xx, no connection) is retried by Airflow with exponential backoff. A failure that cannot pass by waiting (401, 404, a Company that was never ingested) fails its task at once, without retries. The Ingestion code itself never retries.
 
+One exception (2026-12-24): earnings call transcripts and EPS results are one task a day for all Companies, at 21:00 America/New_York. Alpha Vantage's free plan allows 25 requests a day in all, so a task per Company would only compete for them; the step itself picks the most useful missing items, stores each at once, and counts the day's requests across runs and retries, so a retry goes on where the last attempt stopped.
+
 Airflow pools cap how many Companies call each source at once: one at a time for the SEC, whose 10 requests per second limit the Ingestion code paces within a single process only, and four for Tiingo.
 
 ## Considered Options
