@@ -339,9 +339,12 @@ def test_the_table_of_hand_checks_before_the_blind_sheet_is_brought_up_to_date(e
 
         # Refused rather than deleted.
         old = "INSERT INTO earnings.hand_checks VALUES ('test-model', 'not blind', 3, 1, now())"
-        with pytest.raises(psycopg.errors.NotNullViolation), conn.transaction():
-            conn.execute(old)
+        conn.execute(old)
+        conn.commit()
+        with pytest.raises(psycopg.errors.NotNullViolation):
             store.apply_schema(conn)
+        conn.rollback()
+        assert conn.execute("DELETE FROM earnings.hand_checks").rowcount == 1
 
         store.apply_schema(conn)
         store.save_hand_check(conn, "test-model", "test", found_by_hand(20))
