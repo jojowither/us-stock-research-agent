@@ -11,6 +11,7 @@ from pydantic_ai.exceptions import ModelAPIError, ModelConnectionError, ModelHTT
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, call
+from test_release_reader import figures, money, outlook
 
 from earnings_signals import reading as reading_module
 from earnings_signals import store
@@ -18,11 +19,16 @@ from earnings_signals.call_ingestion import QUARTERS
 from earnings_signals.calls import Announcement, Transcript
 from earnings_signals.groups import Group
 from earnings_signals.reading import (
+    TracedReadingSettings,
     instructions_hash,
     main,
+    read_stored_calls,
     reader,
     reading_instructions,
 )
+from earnings_signals.release_instructions import release_instructions_hash
+from earnings_signals.release_reader import release_reader
+from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.settings import ReadingSettings
 from earnings_signals.signals import (
     CallReading,
@@ -994,14 +1000,14 @@ def test_the_signals_model_is_asked_through_the_agents_provider(
     monkeypatch.setenv("SIGNALS_MODEL", "gemini-signals")
     built = []
 
-    make_run = reading_module.Run
+    make_run = reading_module.CallRun
 
-    def recorded(*args):
-        run = make_run(*args)
+    def recorded(*args, **options):
+        run = make_run(*args, **options)
         built.append(run.model)
         return run
 
-    monkeypatch.setattr(reading_module, "Run", recorded)
+    monkeypatch.setattr(reading_module, "CallRun", recorded)
 
     assert read(FakeGemini(found())) == 0
 
@@ -1169,3 +1175,322 @@ def test_an_unreachable_langfuse_costs_one_line(stored_call, langfuse_keys, monk
         "signals-read: some traces were not sent to Langfuse; the readings are unaffected"
     ]
     assert "2027Q3" in readings(stored_call)
+
+
+# Release Readings, which only `signals-update` asks for
+
+
+def read_with_releases(
+    gemini: FakeGemini,
+    releases: FakeGemini,
+    *,
+    exporter: InMemorySpanExporter | None = None,
+    today: date | None = None,
+    limit: int | None = None,
+    dry_run: bool = False,
+    estimate_first: bool = False,
+) -> int:
+    async def sleep(seconds: float) -> None: ...
+
+    with (
+        reader.override(model=FunctionModel(gemini.respond)),
+        release_reader.override(model=FunctionModel(releases.respond)),
+    ):
+        return read_stored_calls(
+            TracedReadingSettings(),
+            with_releases=True,
+            limit=limit,
+            dry_run=dry_run,
+            estimate_first=estimate_first,
+            span_exporter=exporter,
+            sleep=sleep,
+            clock=lambda: NOW,
+            today=today,
+        )
+
+
+NEXT_QUARTER = outlook(
+    revenue=money(OUTLOOK_QUOTE, "100 million dollars"), eps_gaap=None, eps_non_gaap=None
+)
+
+
+def release_readings(database: str) -> dict[str, ReleaseReading | None]:
+    with psycopg.connect(database) as conn:
+        return dict(store.find_release_readings(conn, "NVDA"))
+
+
+def made_release_reading(quarter: str, **changes) -> ReleaseReading:
+    return ReleaseReading.model_validate(
+        {
+            "ticker": "NVDA",
+            "fiscal_quarter": quarter,
+            "gives_outlook": False,
+            "model": DEFAULT_MODEL,
+            "instructions_hash": release_instructions_hash(),
+            "release_accession": "0000000001-26-000001",
+            "read_at": NOW - timedelta(days=1),
+        }
+        | changes
+    )
+
+
+def quarters_asked(gemini: FakeGemini) -> list[str]:
+    """The quarter each release in the prompts reports."""
+    return [prompt.split("the release reports: ")[1][:6] for prompt in gemini.requests]
+
+
+@pytest.fixture
+def read_before(three_calls) -> str:
+    """Three calls with a Call Reading each, stored before there were Release Readings."""
+    with psycopg.connect(three_calls) as conn:
+        for quarter in ("2027Q1", "2027Q2", "2027Q3"):
+            store.save_reading(conn, 1, made_reading(quarter), NOW)
+    return three_calls
+
+
+def test_a_release_is_read_with_its_call(stored_call, capfd):
+    gemini, releases = FakeGemini(found()), FakeGemini(figures(next_quarter=NEXT_QUARTER))
+
+    assert read_with_releases(gemini, releases) == 0
+
+    assert len(gemini.requests) == 1
+    [prompt] = releases.requests
+    assert OUTLOOK_QUOTE in prompt
+    assert DELAY_QUOTE not in prompt
+    reading = release_readings(stored_call)["2027Q3"]
+    assert reading is not None
+    # "Next quarter" names no period that code could check.
+    assert reading.model == DEFAULT_MODEL
+    assert reading.instructions_hash == release_instructions_hash()
+    assert (reading.release_accession, reading.read_at) == ("0000000001-26-000001", NOW)
+    out = capfd.readouterr().out
+    assert "Read 1 of 1 call, 0 failed, 0 not started." in out
+    assert "Read 1 of 1 release, 0 failed, 0 not started." in out
+
+
+def test_the_line_of_a_release_names_what_was_found_and_refused_but_no_word_of_it(
+    three_calls, capfd
+):
+    sentence = "Revenue for the third quarter of fiscal 2027 was $480 million."
+    release = announced("2027Q3", datetime(2026, 10, 1, 21)).model_copy(
+        update={"release_text": sentence}
+    )
+    with psycopg.connect(three_calls) as conn:
+        store.save_announcement(conn, 1, release)
+    answer = figures(
+        revenue=money(sentence, "$480 million"), eps_gaap={"quote": "EPS was $9", "figure": "$9"}
+    )
+
+    assert read_with_releases(FakeGemini(found()), FakeGemini(answer), limit=1) == 0
+
+    out = capfd.readouterr().out
+    assert "NVDA 2027Q3 release: no outlook, revenue; refused eps_gaap\n" in out
+    assert "480" not in out
+
+
+def test_calls_read_before_get_one_release_reading_and_no_second(read_before, capfd):
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases) == 0
+
+    assert gemini.requests == []
+    assert sorted(quarters_asked(releases)) == ["2027Q1", "2027Q2", "2027Q3"]
+    assert sorted(release_readings(read_before)) == ["2027Q1", "2027Q2", "2027Q3"]
+    releases.requests.clear()
+    capfd.readouterr()
+
+    assert read_with_releases(gemini, releases) == 0
+
+    assert gemini.requests == releases.requests == []
+    assert "No calls to read.\nNo releases to read.\n" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"model": "gemini-other"},
+        {"instructions_hash": "other"},
+        {"release_accession": "0000000001-26-000099"},
+    ],
+    ids=["model", "instructions", "release"],
+)
+def test_an_outdated_release_reading_is_made_again(read_before, changes):
+    with psycopg.connect(read_before) as conn:
+        for quarter in ("2027Q1", "2027Q2", "2027Q3"):
+            change = changes if quarter == "2027Q2" else {}
+            store.save_release_reading(conn, 1, made_release_reading(quarter, **change))
+    releases = FakeGemini(figures())
+
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    assert quarters_asked(releases) == ["2027Q2"]
+    assert release_readings(read_before)["2027Q2"] == made_release_reading("2027Q2", read_at=NOW)
+
+
+def test_a_release_reading_of_an_older_format_is_made_again(read_before):
+    with psycopg.connect(read_before) as conn:
+        for quarter in ("2027Q1", "2027Q2", "2027Q3"):
+            store.save_release_reading(conn, 1, made_release_reading(quarter))
+        conn.execute(
+            "UPDATE earnings.release_readings SET reading = '{}' WHERE fiscal_quarter = '2027Q1'"
+        )
+    releases = FakeGemini(figures())
+
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    assert quarters_asked(releases) == ["2027Q1"]
+
+
+def test_a_call_without_a_release_gets_no_release_reading(three_calls):
+    with psycopg.connect(three_calls) as conn:
+        conn.execute("UPDATE earnings.announcements SET release_text = ''")
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases) == 0
+
+    assert (len(gemini.requests), releases.requests) == (3, [])
+
+
+def test_the_limit_counts_a_call_with_its_release_as_one_and_new_calls_first(three_calls):
+    with psycopg.connect(three_calls) as conn:
+        for quarter in ("2027Q2", "2027Q3"):
+            store.save_reading(conn, 1, made_reading(quarter), NOW)
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, limit=2) == 0
+
+    # The only call to read, then the newest of the two read before.
+    assert len(gemini.requests) == 1
+    assert sorted(quarters_asked(releases)) == ["2027Q1", "2027Q3"]
+
+    releases.requests.clear()
+    assert read_with_releases(gemini, releases, limit=1) == 0
+    assert quarters_asked(releases) == ["2027Q2"]
+
+
+def test_the_estimate_covers_calls_and_releases(three_calls, capfd):
+    with psycopg.connect(three_calls) as conn:
+        store.save_reading(conn, 1, made_reading("2027Q1"), NOW)
+        conn.execute("UPDATE earnings.announcements SET release_text = repeat('word ', 80000)")
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, dry_run=True, today=date(2026, 12, 25)) == 0
+
+    assert gemini.requests == releases.requests == []
+    assert release_readings(three_calls) == {}
+    out = capfd.readouterr().out
+    assert "Would read 2 calls" in out
+    assert "Would read 3 releases.\n" in out
+    costs = [
+        float(line.split("about USD ")[1].split(" ")[0])
+        for line in out.splitlines()
+        if "about USD" in line
+    ]
+    # 100,000 tokens a text at USD 0.75 per million, with the instructions and the answers.
+    calls, of_releases, together = costs
+    assert 0.15 < calls < 0.20
+    assert 0.22 < of_releases < 0.27
+    assert together == pytest.approx(calls + of_releases, abs=0.011)
+    assert "Calls and releases together: about USD" in out
+
+
+def test_the_cost_of_releases_is_known_before_the_first_one_is_read(read_before, capfd):
+    assert read_with_releases(FakeGemini(found()), FakeGemini(figures()), estimate_first=True) == 0
+
+    out = capfd.readouterr().out
+    assert out.index("Reading 3 releases.") < out.index("NVDA 2027Q3 release: ")
+    assert "Reading 0 calls" not in out
+
+
+def test_a_dry_run_without_the_table_of_release_readings_still_estimates(three_calls, capfd):
+    with psycopg.connect(three_calls) as conn:
+        conn.execute("DROP TABLE earnings.release_readings")
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, dry_run=True) in (0, 1)
+
+    assert gemini.requests == releases.requests == []
+    assert "Would read 3 calls" in capfd.readouterr().out
+
+
+def test_without_the_table_no_release_is_paid_for_and_the_calls_are_read(three_calls, capfd):
+    with psycopg.connect(three_calls) as conn:
+        conn.execute("DROP TABLE earnings.release_readings")
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases) == 1
+
+    assert releases.requests == []
+    assert len(readings(three_calls)) == 3
+    [line] = error_lines(capfd)
+    assert line.startswith("signals-read: the releases could not be listed (")
+
+
+@pytest.mark.parametrize(
+    ("error", "asked"),
+    [(ModelHTTPError(400, "gemini"), 3), (ModelHTTPError(403, "gemini"), 3)],
+    ids=["refused", "stops-the-run"],
+)
+def test_failing_releases_cost_no_call_reading(three_calls, capfd, error, asked):
+    gemini, releases = FakeGemini(found()), FakeGemini(error)
+
+    assert read_with_releases(gemini, releases) == 1
+
+    assert len(readings(three_calls)) == asked
+    assert release_readings(three_calls) == {}
+    captured = capfd.readouterr()
+    assert "Read 3 of 3 calls, 0 failed" in captured.out
+    assert "Read 0 of 3 releases" in captured.out
+    assert "NVDA 2027Q3 release: " in captured.err
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ModelHTTPError(400, "gemini"), ModelHTTPError(403, "gemini")],
+    ids=["refused", "stops-the-run"],
+)
+def test_failing_calls_cost_no_release_reading(three_calls, capfd, error):
+    gemini, releases = FakeGemini(error), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases) == 1
+
+    assert readings(three_calls) == {}
+    assert len(release_readings(three_calls)) == 3
+    assert "Read 3 of 3 releases, 0 failed" in capfd.readouterr().out
+
+    # The next run reads the calls alone.
+    releases.requests.clear()
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+    assert (len(readings(three_calls)), releases.requests) == (3, [])
+
+
+def test_signals_read_makes_no_release_reading(three_calls, monkeypatch):
+    releases = FakeGemini(figures())
+
+    with release_reader.override(model=FunctionModel(releases.respond)):
+        assert read(FakeGemini(found())) == 0
+
+    assert releases.requests == []
+    assert release_readings(three_calls) == {}
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["read", "error-that-quotes-the-release"])
+def test_a_releases_trace_holds_no_word_of_it(stored_call, langfuse_keys, fails):
+    exporter = InMemorySpanExporter()
+    refusal = ModelHTTPError(400, "gemini", {"error": {"message": OUTLOOK_QUOTE}})
+    answer = refusal if fails else figures(next_quarter=NEXT_QUARTER)
+
+    assert read_with_releases(FakeGemini(found()), FakeGemini(answer), exporter=exporter) == int(
+        fails
+    )
+
+    spans = exporter.get_finished_spans()
+    sent = "\n".join(span.to_json() for span in spans)
+    words = ["Chipco reports", "We continue to expect", "100 million", "You read one earnings"]
+    assert [each for each in words if each in sent] == []
+    names = sorted(span.name for span in spans if span.parent is None)
+    assert names == ["signals-read", "signals-read-release"]
+    [root] = [span for span in spans if span.name == "signals-read-release"]
+    assert root.attributes is not None
+    made_under = root.attributes["langfuse.trace.metadata.instructions_hash"]
+    assert made_under == f'"{release_instructions_hash()}"'
