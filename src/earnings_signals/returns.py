@@ -8,7 +8,8 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
-from statistics import fmean, quantiles
+from itertools import pairwise
+from statistics import fmean, linear_regression, quantiles
 
 from earnings_signals.calls import EASTERN, EpsResult, eastern_date
 
@@ -19,6 +20,9 @@ MARKET_OPEN = time(9, 30)
 
 # With fewer, one Peer's own news would move the mean by more than a fifth.
 MIN_PEERS = 5
+# Daily returns behind a Beta. Fixed on 2026-12-25, after some adjusted figures of the first 8
+# calls had been seen, so only calls announced later are an honest test of it (ADR 0008).
+BETA_DAYS = 120
 
 # Fixed before any result was seen (ADR 0008). Under these counts an interval would look
 # more certain than the calls behind it.
@@ -161,6 +165,36 @@ def peer_relative_return(
 ) -> float:
     """The Company's Price Change minus its Peers' mean one; raises Unmeasurable."""
     return compare_with_peers(closes, ticker, peers, start, end).relative
+
+
+def beta(
+    trading_days: Sequence[date],
+    closes: Closes,
+    ticker: str,
+    peers: Collection[str],
+    last_close: date,
+) -> float | None:
+    """The least squares slope of the share's daily returns on its Peers' mean daily return, over
+    the 120 Trading Days that end with `last_close`.
+
+    None when the share lacks any of the 121 closes, or when fewer than MIN_PEERS Peers have a
+    return on any of the days; a day's mean is over the Peers that have one."""
+    end = trading_days.index(last_close) + 1
+    # One close more than returns: the first day's return needs the close before it.
+    window = trading_days[max(0, end - BETA_DAYS - 1) : end]
+    if len(window) <= BETA_DAYS:
+        return None
+    try:
+        days = [
+            compare_with_peers(closes, ticker, peers, before, day)
+            for before, day in pairwise(window)
+        ]
+    except Unmeasurable:
+        return None
+    peer_means = [day.peers_mean for day in days]
+    if len(set(peer_means)) == 1:
+        return None  # Peers that never moved have no slope.
+    return linear_regression(peer_means, [day.own for day in days]).slope
 
 
 @dataclass(frozen=True)

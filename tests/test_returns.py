@@ -11,6 +11,7 @@ from earnings_signals import macro_events
 from earnings_signals.returns import (
     Outcome,
     Unmeasurable,
+    beta,
     close_before,
     day_after_announcement,
     day_before_announcement,
@@ -285,3 +286,76 @@ def test_a_window_has_a_macro_event_on_its_first_and_last_day_too():
     assert macro_events.has_macro_event(day - timedelta(days=3), day)
     assert not macro_events.has_macro_event(day - timedelta(days=3), day - timedelta(days=1))
     assert not macro_events.has_macro_event(day + timedelta(days=1), day + timedelta(days=3))
+
+
+PEERS = ["P1", "P2", "P3", "P4", "P5"]
+# 124 days; beta at BETA_END uses the closes from BETA_DAYS[2] on, 121 of them.
+BETA_DAYS = [date(2026, 1, 1) + timedelta(days=n) for n in range(124)]
+BETA_END = BETA_DAYS[122]
+
+
+def closes_from(moves: dict[str, list[int]]) -> dict[str, dict[date, Decimal]]:
+    """Closes from each share's daily percent moves, one for each of BETA_DAYS."""
+    closes: dict[str, dict[date, Decimal]] = {}
+    for ticker, percents in moves.items():
+        close, closes[ticker] = Decimal(100), {}
+        for day, percent in zip(BETA_DAYS, percents, strict=True):
+            close *= 1 + Decimal(percent) / 100
+            closes[ticker][day] = close
+    return closes
+
+
+def beta_moves() -> dict[str, list[int]]:
+    """In turns of four days the Peers' mean moves by 0, 0, 2 and 2 (one of the five by 10), and
+    the share by 0, 2, 3 and 5: 1 on average when they stand still, 4 when they rise by 2. The
+    slope is (4 - 1) / 2 = 1.5."""
+    still = [0] * len(BETA_DAYS)
+    return {"OWN": [0, 2, 3, 5] * 31, "P1": [0, 0, 10, 10] * 31} | dict.fromkeys(PEERS[1:], still)
+
+
+def test_beta_is_the_slope_on_the_peers_mean_daily_return():
+    closes = closes_from(beta_moves())
+
+    assert beta(BETA_DAYS, closes, "OWN", ["OWN", *PEERS], BETA_END) == pytest.approx(1.5)
+
+
+def test_beta_uses_120_returns_and_nothing_after_the_last_close():
+    moves = beta_moves()
+    # The move into the first of the 121 closes, and the one after the last.
+    for outside in (2, 123):
+        moves["OWN"][outside] = 90
+    closes = closes_from(moves)
+    del closes["OWN"][BETA_DAYS[1]]
+
+    assert beta(BETA_DAYS, closes, "OWN", PEERS, BETA_END) == pytest.approx(1.5)
+    assert beta(BETA_DAYS[2:], closes, "OWN", PEERS, BETA_END) == pytest.approx(1.5)
+    assert beta(BETA_DAYS[3:], closes, "OWN", PEERS, BETA_END) is None
+    for inside in (3, 122):
+        moves = beta_moves()
+        moves["OWN"][inside] = 90
+        assert beta(BETA_DAYS, closes_from(moves), "OWN", PEERS, BETA_END) != pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("day", [2, 60, 122])
+def test_there_is_no_beta_with_a_price_of_the_share_missing(day):
+    closes = closes_from(beta_moves())
+    del closes["OWN"][BETA_DAYS[day]]
+
+    assert beta(BETA_DAYS, closes, "OWN", PEERS, BETA_END) is None
+
+
+def test_a_day_of_beta_averages_the_peers_with_prices_and_needs_five():
+    moves = beta_moves()
+    # As the mean of the other five, so leaving it out on a day changes nothing.
+    moves["P6"] = [0, 0, 2, 2] * 31
+    closes = closes_from(moves)
+    del closes["P6"][BETA_DAYS[60]]
+
+    assert beta(BETA_DAYS, closes, "OWN", [*PEERS, "P6"], BETA_END) == pytest.approx(1.5)
+    assert beta(BETA_DAYS, closes, "OWN", [*PEERS[:4], "P6"], BETA_END) is None
+
+
+def test_peers_that_never_move_give_no_beta():
+    moves = beta_moves() | {"P1": [0] * len(BETA_DAYS)}
+
+    assert beta(BETA_DAYS, closes_from(moves), "OWN", PEERS, BETA_END) is None
