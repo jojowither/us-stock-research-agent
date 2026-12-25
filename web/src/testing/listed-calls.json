@@ -15,8 +15,8 @@
     },
     {
       "industry": "robotics",
-      "companies": 1,
-      "unread": 1,
+      "companies": 3,
+      "unread": 3,
       "unannounced": []
     },
     {
@@ -191,6 +191,52 @@
       "fiscal_quarter": "2026Q4",
       "announced_at": "2027-01-28T01:20:00Z",
       "state": "older_format",
+      "caution_score": null,
+      "flagged": null,
+      "signals": null,
+      "previous_score": null,
+      "published": {
+        "eps": null,
+        "reaction_from": null,
+        "entry_day": null,
+        "deadline": null,
+        "reaction": null,
+        "reaction_vs_peers": null,
+        "reported_earlier": false,
+        "trading_cost": null
+      }
+    },
+    {
+      "ticker": "FFF",
+      "name": "晨星機器人股份有限公司",
+      "industry": "robotics",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-28T01:20:00.012300Z",
+      "state": "left_out",
+      "caution_score": null,
+      "flagged": null,
+      "signals": null,
+      "previous_score": null,
+      "published": {
+        "eps": null,
+        "reaction_from": null,
+        "entry_day": null,
+        "deadline": null,
+        "reaction": null,
+        "reaction_vs_peers": null,
+        "reported_earlier": false,
+        "trading_cost": null
+      }
+    },
+    {
+      "ticker": "GGG",
+      "name": "Carriage\rReturn",
+      "industry": "robotics",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-28T01:20:00.000000Z",
+      "state": "ready_to_read",
       "caution_score": null,
       "flagged": null,
       "signals": null,

@@ -19,7 +19,10 @@ function inNewYork(moment: string): string {
   const parts = newYork.formatToParts(new Date(moment));
   const of = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
   const offset = of("timeZoneName")?.replace("GMT", "");
-  return `${of("year")}-${of("month")}-${of("day")}T${of("hour")}:${of("minute")}:${of("second")}${offset}`;
+  // A Date has no microseconds. Python writes all six digits, or none for a whole second.
+  const digits = /\.(\d+)/.exec(moment)?.[1]?.padEnd(6, "0") ?? "";
+  const fraction = Number(digits) === 0 ? "" : `.${digits}`;
+  return `${of("year")}-${of("month")}-${of("day")}T${of("hour")}:${of("minute")}:${of("second")}${fraction}${offset}`;
 }
 
 /** A number that is a float in the API, as Python writes it: 1.0, -0.0, 5e-05. JSON.parse keeps

@@ -39,10 +39,12 @@ export function AllCalls({ listing, positionUsd, leading, choices, choose }: All
     if (chosenHere.current) goToStory();
     chosenHere.current = false;
   });
+  // While another group is on its way, a choice from this list goes back to its group.
+  const ofThisList = { group: listing.group };
   const lead = (company: string) => {
     if (company === leading) goToStory();
     else chosenHere.current = true;
-    choose({ company });
+    choose({ ...ofThisList, company });
   };
   const clear = () => {
     choose(NO_FILTER);
@@ -82,10 +84,7 @@ export function AllCalls({ listing, positionUsd, leading, choices, choose }: All
         <p>No call is stored here yet.</p>
       ) : (
         <>
-          <Filters listing={listing} choices={choices} choose={choose} />
-          <p className="count" aria-live="polite">
-            {calls.length} of {listing.calls.length} calls shown
-          </p>
+          <Filters listing={listing} choices={choices} choose={choose} shown={calls.length} />
           {calls.length === 0 ? (
             <div className="nothing">
               <p>No call fits these filters.</p>
@@ -112,7 +111,7 @@ export function AllCalls({ listing, positionUsd, leading, choices, choose }: All
                     call={call}
                     weights={listing.weights}
                     leads={call.ticker === leading}
-                    address={addressOf({ ...choices, company: call.ticker })}
+                    address={addressOf({ ...choices, ...ofThisList, company: call.ticker })}
                     now={now}
                     lead={() => lead(call.ticker)}
                   />

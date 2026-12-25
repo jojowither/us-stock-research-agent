@@ -82,33 +82,33 @@ test("each Company has a row, in the order of the API", async () => {
   expect(rows().map(cells)).toEqual([
     [
       "2",
-      "Flagged FlyerFLAG, eVTOL",
-      "Tue 26 Jan 20272026Q4",
-      "Milestone delay, new in this callRead, flagged",
+      "Flagged Flyer FLAG, eVTOL",
+      "Tue 26 Jan 2027 2026Q4",
+      "Milestone delay, new in this call Read, flagged",
       "8 h left",
       "-4.26%",
     ],
     [
       "–No score yet",
-      "Waiting WingWAIT, eVTOL",
-      "Tue 26 Jan 20272026Q4",
-      "Waits for its transcriptNot read yet",
+      "Waiting Wing WAIT, eVTOL",
+      "Tue 26 Jan 2027 2026Q4",
+      "Waits for its transcript Not read yet",
       "–Not known",
       "–Not known",
     ],
     [
       "0",
-      "Quiet OrbitQUIET, Space",
-      "Mon 25 Jan 20272026Q4",
-      "No warning in this callRead",
+      "Quiet Orbit QUIET, Space",
+      "Mon 25 Jan 2027 2026Q4",
+      "No warning in this call Read",
       "Passed",
       "–Not known",
     ],
     [
       "–No score yet",
-      "Old RocketOLD, Space",
-      "Unknown2026Q4",
-      "Older formatTo be read again",
+      "Old Rocket OLD, Space",
+      "Unknown 2026Q4",
+      "Older format To be read again",
       "–Not known",
       "–Not known",
     ],
@@ -157,18 +157,22 @@ test("a row is a real link, so that it can be opened in a tab of its own", async
   expect(link("Waiting Wing").getAttribute("href")).toBe("/?group=watch&company=WAIT&unread=1");
   const stays = (event: Event) => event.preventDefault(); // jsdom cannot follow a link
   window.addEventListener("click", stays);
-  fireEvent.click(link("Waiting Wing"), { metaKey: true });
+  for (const key of ["metaKey", "ctrlKey", "shiftKey"]) {
+    fireEvent.click(link("Waiting Wing"), { [key]: true });
+    expect(window.location.search, key).toBe("?group=watch&unread=1");
+  }
   window.removeEventListener("click", stays);
-  expect(window.location.search).toBe("?group=watch&unread=1");
 });
 
 test("the industries say how many of their Companies are read and limit the list", async () => {
   await open();
-  const names = within(within(list()).getByRole("group", { name: "Industry" }))
-    .getAllByRole("button")
-    .map((b) => b.textContent);
-  expect(names).toEqual(["All 3 of 5 read", "eVTOL 2 of 3 read", "Space 1 of 2 read"]);
-  expect(list().textContent).toContain("4 of 4 calls shown");
+  const industries = within(list()).getByRole("group", { name: "Industry" });
+  for (const name of ["All 3 of 5 read", "eVTOL 2 of 3 read", "Space 1 of 2 read"]) {
+    expect(within(industries).getByRole("button", { name })).toBeTruthy();
+  }
+  expect(within(industries).getAllByRole("button")).toHaveLength(3);
+  // Said by a screen reader when it changes.
+  expect(within(list()).getByText("4 of 4 calls shown").getAttribute("aria-live")).toBe("polite");
 
   fireEvent.click(button(/Space/));
   expect(companies()).toEqual(["Quiet Orbit", "Old Rocket"]);
@@ -283,4 +287,69 @@ test("while another group loads, the old listing says nothing about its Companie
   fireEvent(window, new PopStateEvent("popstate"));
   expect(screen.getByRole("status").textContent).toBe("Loading the calls.");
   expect(list().textContent).not.toContain("ELSE");
+});
+
+/** The page with the Validation group's list while the Watch group is on its way. */
+async function openWhileWatchLoads() {
+  await open();
+  stubApi(() => new Promise(() => {}));
+  fireEvent.click(screen.getByRole("button", { name: "Watch group" }));
+  expect(window.location.search).toBe("?group=watch");
+}
+
+test("while another group loads, what is chosen from the old list is of its group", async () => {
+  await openWhileWatchLoads();
+  expect(link("Quiet Orbit").getAttribute("href")).toBe("/?company=QUIET");
+  fireEvent.click(link("Quiet Orbit"));
+  expect(window.location.search).toBe("?company=QUIET");
+  expect(link("Quiet Orbit").getAttribute("aria-current")).toBe("true");
+});
+
+test("while another group loads, an industry of the old list is of its group", async () => {
+  await openWhileWatchLoads();
+  fireEvent.click(button(/Space/));
+  expect(window.location.search).toBe("?industry=space");
+});
+
+test("while another group loads, the file has the name of the group it holds", async () => {
+  await openWhileWatchLoads();
+  expect(link("Download this list as CSV").getAttribute("download")).toBe(
+    "earnings-signals-validation.csv",
+  );
+});
+
+test("a row says how many more new signals the call has", async () => {
+  const known = { ...milestoneDelay, new_in_call: false };
+  const tone = { ...milestoneDelay, kind: "cautious_tone" as const };
+  await open("/", {
+    calls: [
+      { ...flagged, signals: [milestoneDelay, tone, milestoneDelay, known] },
+      { ...quiet, signals: [milestoneDelay, tone] },
+      { ...older, state: "read", signals: [known, known] },
+    ],
+  });
+  expect(rows().map((row) => cells(row)[3])).toEqual([
+    "Milestone delay, new in this call and 2 more new signals Read, flagged",
+    "Milestone delay, new in this call and 1 more new signal Read",
+    "Milestone delay, already known Read",
+  ]);
+});
+
+test("the reaction has its sign", async () => {
+  const reacted = [3.5, -3.5, 0].map((reaction_vs_peers, index) => ({
+    ...quiet,
+    ticker: `T${index}`,
+    published: { ...quiet.published, reaction_vs_peers },
+  }));
+  await open("/", { calls: reacted });
+  expect(rows().map((row) => cells(row)[5])).toEqual(["+3.50%", "-3.50%", "0.00%"]);
+});
+
+test("a year with more than four digits is not taken as a date", async () => {
+  await open();
+  const since = within(list()).getByLabelText<HTMLInputElement>("Announced on or after");
+  expect(since.max).toBe("9999-12-31");
+  fireEvent.change(since, { target: { value: "12027-01-26" } });
+  expect(window.location.search).toBe("");
+  expect(companies()).toHaveLength(4);
 });
