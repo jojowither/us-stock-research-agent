@@ -559,9 +559,10 @@ class ReleaseText:
             raise Refused("the release's tables call the figure basic")
 
     def _unit(self, place: _Place, claimed: Unit) -> Unit:
-        """What the figure is counted in. The model has to have read the same."""
+        """What the figure is counted in. The model has to have read the same, but for a figure
+        that says its unit itself."""
         unit = self._stated_unit(place)
-        if claimed not in (place.figure.units or {unit}):
+        if not place.figure.units and claimed != unit:
             raise Refused("the unit is not the one the release gives")
         return unit
 

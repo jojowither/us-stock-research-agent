@@ -267,13 +267,23 @@ def test_the_unit_is_the_one_above_the_table(heading, cell, unit, expected):
     assert found == (None if expected is None else Decimal(expected))
 
 
+def test_a_figure_that_says_its_unit_needs_none_from_the_model():
+    sentence = (
+        "For the fourth quarter of fiscal 2027, we expect revenue of $4.7 billion +/- $200 million."
+    )
+    figure = "$4.7 billion +/- $200 million"
+
+    assert next_revenue(sentence, sentence, figure, "dollars") == between(
+        "4500000000", "4900000000"
+    )
+
+
 def test_the_figures_own_unit_goes_before_the_tables():
     text = "(in thousands)\nFourth Quarter Fiscal 2027 Outlook\nRevenue $5.5 billion\n"
 
     assert next_revenue(text, "Revenue $5.5 billion", "$5.5 billion", "billions") == between(
         "5500000000", "5500000000"
     )
-    assert next_revenue(text, "Revenue $5.5 billion", "$5.5 billion", "thousands") is None
 
 
 # Ranges
