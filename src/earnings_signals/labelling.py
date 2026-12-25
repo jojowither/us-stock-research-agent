@@ -27,6 +27,7 @@ from earnings_signals.hand_check_sheets import (
     quotes_entry,
     with_entries,
 )
+from earnings_signals.held_transcript import in_words
 from earnings_signals.readings import (
     can_be_validated,
     chosen_call_readings,
@@ -74,7 +75,8 @@ def main(argv: list[str] | None = None, *, labels: Path = DEFAULT_LABELS) -> int
     export.add_argument(
         "--quarter",
         metavar="2027Q3",
-        help="only calls of this fiscal quarter, also those the validation leaves out",
+        help="only calls of this fiscal quarter, also those the validation leaves out; as the "
+        "first export it shuts every other reading made before it out of later exports, for good",
     )
     commands.add_parser(
         "score",
@@ -104,6 +106,7 @@ class _Texts:
     # Names these words, whatever the file around them looks like.
     hash: str
     content: str
+    has_call: bool
 
     @property
     def call(self) -> str:
@@ -130,12 +133,22 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None) -> str:
     on_sheet = {call.key: call for call in calls}
     now = datetime.now(UTC)
 
+    waiting: dict[CallKey, str] = {}
+
     def query(conn: psycopg.Connection) -> tuple[_Sample, list[_Texts], list[_Texts]]:
         locked = store.locked_answers(conn)
         exports = [call.exported for call in calls] + [a.exported_at for a in locked.values()]
         done = on_sheet.keys() | locked.keys()
         sample = _sample(conn, count, quarter, done, max(exports, default=None))
-        still_open = [_texts(conn, key) for key in on_sheet if key not in locked]
+        still_open = []
+        for key, entry in on_sheet.items():
+            if key in locked:
+                continue
+            texts = _texts(conn, key)
+            if reason := _why_it_waits(conn, texts, entry, labels):
+                waiting[key] = reason
+            else:
+                still_open.append(texts)
         return sample, still_open, [_texts(conn, _key(reading)) for reading in sample.added]
 
     sample, still_open, added = _from_database(query, "list the readings")
@@ -147,11 +160,19 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None) -> str:
     if added or changed:
         # Before the person's file is replaced: it must still be one that can be read.
         _parsed(parse_blind_sheet, text, labels)
+    if sample.shuts_out_others:
+        # Said before anything is written, so that it can still be stopped or undone.
+        print(
+            f"This first export takes only calls of {quarter}. Every other reading made until now "
+            f"is shut out of later exports for good. To undo that, delete {labels} before you "
+            "run `score`",
+            flush=True,
+        )
     _write({texts.path(labels): texts.content for texts in [*still_open, *added]})
     if added or changed:
         _write({labels: text})
     else:
-        raise Failure(sample.note)
+        raise Failure("; ".join([sample.note, *([_waiting(waiting)] if waiting else [])]))
     lines = []
     if added:
         lines.append(
@@ -165,6 +186,8 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None) -> str:
             f"The texts of {_names(t.key for t in changed)} have changed since they were "
             "exported. Read the new files and check your answers"
         )
+    if waiting:
+        lines.append(_waiting(waiting))
     return "\n".join(lines)
 
 
@@ -173,6 +196,8 @@ class _Sample:
     added: list[CallReading]
     # How they were chosen, or why there are none. Never says anything about flags.
     note: str
+    # A first export of one quarter: the others' readings are older than the last export from then.
+    shuts_out_others: bool = False
 
 
 def _sample(
@@ -220,10 +245,11 @@ def _sample(
         )
     added = choose_first(readings, count)
     if len(added) >= count:
-        return _Sample(added, "")
+        return _Sample(added, "", quarter is not None)
     return _Sample(
         added,
         f"That is fewer than {count}: every reading there is. Run this again when there are more.",
+        quarter is not None,
     )
 
 
@@ -300,7 +326,30 @@ def _texts(conn: psycopg.Connection, key: CallKey) -> _Texts:
         ]
     if not release and not previous:
         content.append("With neither of the last two, nothing is new: answer no after new.")
-    return _Texts(key, hashlib.sha256(words.encode()).hexdigest()[:12], "\n\n".join(content))
+    return _Texts(
+        key, hashlib.sha256(words.encode()).hexdigest()[:12], "\n\n".join(content), call is not None
+    )
+
+
+def _why_it_waits(
+    conn: psycopg.Connection, texts: _Texts, entry: BlindCall, labels: Path
+) -> str | None:
+    """Why the call must not be exported anew or locked now, None when it may. Answers are locked
+    for good, so they wait for the right transcript when one the person was given is held since."""
+    ticker, quarter = texts.key
+    held = store.held_transcripts(conn, [ticker])
+    if not texts.has_call:
+        reason = held.get(texts.key)
+        return "no transcript of it is stored" if reason is None else in_words(reason)
+    reason = held.get((ticker, previous_quarter(quarter)))
+    if reason is not None and not texts.are_those_of(entry, labels):
+        return f"of the call before, {in_words(reason)}"
+    return None
+
+
+def _waiting(calls: Mapping[CallKey, str]) -> str:
+    each = "; ".join(f"{_names([key])} ({reason})" for key, reason in calls.items())
+    return f"Waiting for the right transcript, with your answers kept and not locked: {each}"
 
 
 # Score
@@ -314,18 +363,20 @@ def _score(labels: Path) -> None:
     quotes_text = _read(quotes_path) if quotes_path.exists() else HOW_TO_JUDGE_QUOTES
     quotes = _parsed(parse_quotes_sheet, quotes_text, quotes_path) if quotes_path.exists() else []
 
-    def lock(conn: psycopg.Connection) -> list[LockedAnswers]:
+    def lock(conn: psycopg.Connection) -> tuple[list[LockedAnswers], dict[CallKey, str]]:
         store.apply_schema(conn)
         return _lock(conn, calls, labels)
 
-    newly = _from_database(lock, "lock the answers")
+    newly, waiting = _from_database(lock, "lock the answers")
     if newly:
         print(
             f"Locked your answers about {_calls(len(newly))} at "
             f"{newly[0].locked_at:%Y-%m-%d %H:%M} UTC. They cannot be changed any more."
         )
     locked, checked = _from_database(_checked, "compare the answers")
-    _print_unfinished(calls, locked)
+    if waiting:
+        print(_waiting(waiting))
+    _print_unfinished(calls, locked.keys() | waiting.keys())
     if not locked:
         return
     fingerprint = hashlib.sha256("".join(a.digest for a in locked.values()).encode()).hexdigest()
@@ -347,8 +398,9 @@ def _score(labels: Path) -> None:
 
 def _lock(
     conn: psycopg.Connection, calls: Sequence[BlindCall], labels: Path
-) -> list[LockedAnswers]:
-    """Lock every finished call that is not locked yet, or none. Raises Failure when an answer was
+) -> tuple[list[LockedAnswers], dict[CallKey, str]]:
+    """Lock every finished call that is not locked yet, or none, but for those that wait for a
+    transcript: these are returned with the reason. Raises Failure when an answer was
     changed after it was locked, or a text after it was read."""
     before = store.locked_answers(conn)
     if changed := [
@@ -360,11 +412,14 @@ def _lock(
             setup=True,
         )
     now = datetime.now(UTC)
-    finished, other_texts = [], []
+    finished, other_texts, waiting = [], [], {}
     for call in calls:
         if call.key in before or (answers := call.final) is None:
             continue
         texts = _texts(conn, call.key)
+        if reason := _why_it_waits(conn, texts, call, labels):
+            waiting[call.key] = reason
+            continue
         if not texts.are_those_of(call, labels):
             other_texts.append(call.key)
         ticker, quarter = call.key
@@ -385,7 +440,7 @@ def _lock(
             setup=True,
         )
     store.lock_answers(conn, finished)
-    return finished
+    return finished, waiting
 
 
 def _checked(
@@ -402,8 +457,8 @@ def _checked(
     return locked, checked
 
 
-def _print_unfinished(calls: Sequence[BlindCall], locked: Collection[CallKey]) -> None:
-    unfinished = [call for call in calls if call.key not in locked]
+def _print_unfinished(calls: Sequence[BlindCall], finished: Collection[CallKey]) -> None:
+    unfinished = [call for call in calls if call.key not in finished]
     if unfinished:
         print(f"Not finished: {len(unfinished)} of the {_calls(len(calls))} on the sheet")
     if begun := [call.key for call in unfinished if call.begun]:
