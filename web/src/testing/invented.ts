@@ -7,6 +7,13 @@ import type {
   PublishedNumbers,
   ReleaseNumbers,
 } from "../api/api";
+import type { StoryLinks } from "../CallLink";
+
+/** Links whose address names the call and which lead nowhere. */
+export const noLinks: StoryLinks = {
+  address: (ticker, quarter) => `/?company=${ticker}&quarter=${quarter}`,
+  open: () => {},
+};
 
 export const nothingPublished: PublishedNumbers = { reported_earlier: false };
 

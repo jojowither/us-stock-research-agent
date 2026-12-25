@@ -24,7 +24,7 @@
 }
 
 .filters,
-.filters fieldset {
+:is(.filters, .list-head) fieldset {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -37,7 +37,7 @@
   font-size: var(--small);
 }
 
-.filters fieldset {
+:is(.filters, .list-head) fieldset {
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -67,6 +67,18 @@
   color: var(--light-quiet);
 }
 
+.sort {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* The browser's own list opens on its own ground. */
+.sort option {
+  background: var(--ground);
+  color: var(--text);
+}
+
 .count {
   margin: 0;
   color: var(--quiet);
@@ -92,7 +104,7 @@
 .all-calls tr {
   position: relative;
   display: grid;
-  grid-template-columns: 56px minmax(0, 11fr) 165px minmax(0, 9fr) 90px 100px;
+  grid-template-columns: 56px minmax(0, 11fr) 165px minmax(0, 9fr) 90px 150px;
   gap: 0 24px;
   align-items: center;
   padding: 10px 14px;
@@ -127,7 +139,7 @@
   font: 500 44px / 1 var(--display);
 }
 
-.all-calls .warns {
+.all-calls :is(.warns, small.warns) {
   color: var(--warning);
 }
 
@@ -159,7 +171,7 @@
 }
 
 .all-calls .deadline,
-.all-calls .peers {
+.all-calls .reaction {
   font-size: var(--small);
   font-variant-numeric: tabular-nums;
 }
@@ -174,7 +186,15 @@
 }
 
 .all-calls .running,
-.all-calls .peers {
+.all-calls .reaction {
+  font-weight: 600;
+}
+
+.all-calls .reaction small {
+  font-weight: 400;
+}
+
+.all-calls .reaction .days {
   font-weight: 600;
 }
 
@@ -191,7 +211,7 @@
   color: var(--light-quiet);
 }
 
-.all-calls .leads .warns {
+.all-calls .leads :is(.warns, small.warns) {
   color: var(--light-warning);
 }
 
@@ -210,7 +230,7 @@
   }
 
   .all-calls tr {
-    grid-template: "score company headline headline" "score announced deadline peers" / 44px 1fr 145px 115px;
+    grid-template: "score company headline headline" "score announced deadline reaction" / 44px 1fr 145px 150px;
     gap: 6px 12px;
     padding: 14px 8px;
   }
@@ -242,8 +262,8 @@
     grid-area: deadline;
   }
 
-  .all-calls .peers {
-    grid-area: peers;
+  .all-calls .reaction {
+    grid-area: reaction;
   }
 
   /* The second text is what a screen reader says: nothing, since it has the column's name. */
@@ -252,8 +272,8 @@
     font-weight: 400;
   }
 
-  .all-calls .peers::before {
-    content: "Vs peers " / "";
+  .all-calls .reaction::before {
+    content: "Reaction " / "";
     font-weight: 400;
   }
 
@@ -264,7 +284,7 @@
 
 @media (max-width: 600px) {
   .all-calls tr {
-    grid-template: "score company company" "score headline headline" "score announced announced" "score deadline peers" / 34px 1fr auto;
+    grid-template: "score company company" "score headline headline" "score announced announced" "score deadline reaction" / 34px 1fr auto;
     gap: 2px 12px;
     --small: 14px;
     padding-block: 8px;
@@ -273,10 +293,6 @@
 
   .all-calls .headline {
     font-size: 15px;
-  }
-
-  .all-calls .headline small {
-    display: inline;
   }
 
   .filters {

@@ -24,7 +24,7 @@ export function Controls({ choices, choose }: ControlsProps) {
   };
   // The other group has other Companies and industries.
   const chooseGroup = (group: Group) =>
-    group !== choices.group && choose({ group, company: null, industry: null });
+    group !== choices.group && choose({ group, company: null, quarter: null, industry: null });
   return (
     <div className="band controls">
       <fieldset aria-label="Group">

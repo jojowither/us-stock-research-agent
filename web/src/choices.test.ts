@@ -6,9 +6,14 @@ const atFirst: Choices = {
   group: "validation",
   positionUsd: 1_000_000,
   company: null,
+  quarter: null,
+  quarters: "newest",
   industry: null,
   since: null,
   unreadOnly: false,
+  search: null,
+  sort: "announced",
+  rising: false,
 };
 
 test("every choice stands in the address, and one that was not made does not", () => {
@@ -16,12 +21,18 @@ test("every choice stands in the address, and one that was not made does not", (
     group: "watch",
     positionUsd: 250_000,
     company: "KAT",
+    quarter: "2026Q3",
+    quarters: "flagged",
     industry: "evtol",
     since: "2027-01-26",
     unreadOnly: true,
+    search: "kestrel air",
+    sort: "cost",
+    rising: true,
   };
   const address =
-    "/?group=watch&position=250000&company=KAT&industry=evtol&since=2027-01-26&unread=1";
+    "/?group=watch&position=250000&company=KAT&quarter=2026Q3&quarters=flagged&industry=evtol" +
+    "&since=2027-01-26&unread=1&search=kestrel+air&sort=cost&order=rising";
   expect(addressOf(all)).toBe(address);
   expect(choicesIn(address.slice(1))).toEqual(all);
   expect(addressOf(atFirst)).toBe("/");
@@ -41,9 +52,30 @@ test.each([
   "?since=yesterday",
   "?since=2027-02-30",
   "?unread=maybe",
+  "?quarter=2026Q3", // Of no Company.
+  "?quarters=all",
+  "?sort=name",
+  "?order=falling",
+  "?search=+",
   "?something=else",
 ])("%s counts as nothing chosen", (search) => {
   expect(choicesIn(search)).toEqual(atFirst);
+});
+
+test("an address from before a quarter could be named still names its Company", () => {
+  expect(choicesIn("?group=watch&company=KAT")).toEqual({
+    ...atFirst,
+    group: "watch",
+    company: "KAT",
+  });
+});
+
+test("a call typed by hand is understood, and a quarter that is none is left out", () => {
+  expect(choicesIn("?company=kat&quarter=2026q3")).toMatchObject({
+    company: "KAT",
+    quarter: "2026Q3",
+  });
+  expect(choicesIn("?company=KAT&quarter=2026Q5")).toMatchObject({ company: "KAT", quarter: null });
 });
 
 test("back and forward change the choices", async () => {
@@ -69,12 +101,21 @@ test("back and forward change the choices", async () => {
   expect(result.current[0].company).toBe("TWO");
 });
 
-test("only a Company or a group adds a step to the history", () => {
+test("another quarter of the same Company is a step of its own", () => {
+  const { result } = renderHook(useChoices);
+  act(() => result.current[1]({ company: "ONE", quarter: "2026Q4" }));
+  const steps = window.history.length;
+  act(() => result.current[1]({ quarter: "2026Q3" }));
+  expect(window.history.length).toBe(steps + 1);
+});
+
+test("only a call or a group adds a step to the history", () => {
   const { result } = renderHook(useChoices);
   const steps = window.history.length;
   act(() => result.current[1]({ since: "0002-01-26" }));
   act(() => result.current[1]({ since: "2027-01-26" }));
   act(() => result.current[1]({ industry: "evtol", unreadOnly: true, positionUsd: 20_000 }));
+  act(() => result.current[1]({ quarters: "read", search: "kes", sort: "score", rising: true }));
   expect(window.history.length).toBe(steps);
   expect(result.current[0]).toEqual({
     ...atFirst,
@@ -82,6 +123,10 @@ test("only a Company or a group adds a step to the history", () => {
     industry: "evtol",
     unreadOnly: true,
     positionUsd: 20_000,
+    quarters: "read",
+    search: "kes",
+    sort: "score",
+    rising: true,
   });
 
   act(() => result.current[1]({ group: "watch" }));

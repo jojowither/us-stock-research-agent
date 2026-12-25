@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { CallState } from "./api/api";
 import { headline } from "./lead/headline";
 import { listedCall, unread } from "./testing/invented";
-import { change, nextStep, readable } from "./words";
+import { askedInWords, change, nextStep, readable } from "./words";
 
 test("names from the API are readable", () => {
   expect(["guidance_cut", "evtol", "nuclear"].map(readable)).toEqual([
@@ -20,6 +20,49 @@ test("an unread call says what it waits for and what to run, a read one nothing"
   expect(nextStep(listedCall({ ...unread("left_out"), ticker: "ABC" }))).toContain(
     "`uv run signals-read ABC --quarter 2026Q4`",
   );
+});
+
+const NONE = { answered: 0, last_answered_at: null, failed: 0, last_failed_at: null };
+const [first, later] = ["2026-12-25T02:00:00Z", "2027-01-24T17:00:00Z"];
+
+test.each([
+  // Already the 25th in Taiwan.
+  [
+    { ...NONE, answered: 1, last_answered_at: "2026-12-24T17:00:00Z" },
+    "Asked once, on 25 December 2026; the source had none.",
+  ],
+  [
+    { ...NONE, answered: 2, last_answered_at: later },
+    "Asked 2 times, last on 25 January 2027; the source had none.",
+  ],
+  [
+    { answered: 1, last_answered_at: first, failed: 1, last_failed_at: later },
+    "Asked once, on 25 December 2026; the source had none. A later request, on 25 January 2027, got no usable answer.",
+  ],
+  // A failure from before the last answer says nothing.
+  [
+    { answered: 1, last_answered_at: first, failed: 3, last_failed_at: null },
+    "Asked once, on 25 December 2026; the source had none.",
+  ],
+  [
+    { ...NONE, failed: 1, last_failed_at: first },
+    "Asked once, on 25 December 2026, without a usable answer.",
+  ],
+  [NONE, ""],
+])("requests %j read: %s", (requests, words) => {
+  expect(askedInWords(requests)).toBe(words);
+});
+
+test("a call that waits or is given up says how often it was asked for, and the rule", () => {
+  const transcript_requests = { ...NONE, answered: 2, last_answered_at: later };
+  const step = (state: CallState) => nextStep(listedCall({ state, transcript_requests })) ?? "";
+  const asked = "Asked 2 times, last on 25 January 2027; the source had none.";
+  expect(step("waiting_for_transcript")).toContain(`It waits for its transcript. ${asked} `);
+  expect(step("no_transcript_expected")).toBe(
+    `No transcript is expected any more. ${asked} The source is not asked again after at least two empty answers, the last of them 30 days or more after the announcement.`,
+  );
+  // Its own transcript is there: only the one before it is missing.
+  expect(step("waiting_for_previous_transcript")).not.toContain("Asked");
 });
 
 test("a state this page does not know is not taken for a read call", () => {

@@ -8,6 +8,7 @@ export type LatestCalls = Schemas["LatestCalls"];
 export type ListedCall = Schemas["ListedCall"];
 export type CompanyCall = Schemas["CompanyCall"];
 export type CallSignal = Schemas["CallSignal"];
+export type EpsAgainstEstimate = Schemas["EpsAgainstEstimate"];
 export type PublishedNumbers = Schemas["PublishedNumbers"];
 export type ReleaseNumbers = Schemas["ReleaseNumbers"];
 export type TranscriptRequests = Schemas["TranscriptRequests"];
@@ -131,14 +132,15 @@ function queryOf(values: Record<string, unknown> = {}): string {
 }
 
 /**
- * Asks the API for `path` and asks again when `params` change. A new query keeps the last good
+ * Asks the API for `path` and asks again when `params` change; with null for them it asks nothing
+ * and stays at `loading`. A new query keeps the last good
  * data on the page, as `stale` while it runs and with its `problem` when it fails; another
  * address (another Company) starts at `loading`.
  */
-export function useApi<P extends Path>(path: P, params: Params<P>): Answer<P> {
-  const address = addressOf(path, params.path);
-  const query = queryOf(params.query);
-  const url = query ? `${address}?${query}` : address;
+export function useApi<P extends Path>(path: P, params: Params<P> | null): Answer<P> {
+  const address = addressOf(path, params?.path);
+  const query = queryOf(params?.query);
+  const url = params === null ? null : query ? `${address}?${query}` : address;
   const [last, setLast] = useState<{
     url: string;
     address: string;
@@ -148,6 +150,7 @@ export function useApi<P extends Path>(path: P, params: Params<P>): Answer<P> {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `url` stands for `address` and `params`, which is a new object at each render.
   useEffect(() => {
+    if (url === null || params === null) return;
     const request = new AbortController();
     ask(url, request.signal).then((reply) => {
       if (request.signal.aborted) return;
@@ -165,7 +168,7 @@ export function useApi<P extends Path>(path: P, params: Params<P>): Answer<P> {
     return () => request.abort();
   }, [url]);
 
-  if (last === undefined || last.address !== address) return { state: "loading" };
+  if (url === null || last === undefined || last.address !== address) return { state: "loading" };
   const stale = last.url !== url;
   // The problem of an earlier query says nothing about the one that is on its way.
   const problem = stale ? null : last.problem;

@@ -35,6 +35,9 @@ def published(**changes) -> dict:
         "deadline": "2026-11-18T16:00:00-05:00",
         "reaction": -10.0,
         "reaction_vs_peers": -12.0,
+        "reaction_vs_watch_group": None,
+        "reaction_days": 1,
+        "opening_gap": -7.5,
         "reported_earlier": False,
         "trading_cost": {"percent": 0.2551957, "share_of_volume": 1.0},
         **changes,
@@ -59,7 +62,16 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
         "earlier_outlook_asked": True,
         "state": "read",
         "previous_score": None,
+        "read_at": "2026-11-24T10:00:00Z",
+        "in_time": False,
+        "model": "made-up-model",
+        "instructions_hash": "made-up",
         "published": published(),
+        "release": {
+            "outlook": "new_period",
+            "next_quarter_change": -4.25,
+            "eps_basis": "neither",
+        },
         **changes,
     }
 

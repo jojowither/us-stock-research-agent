@@ -36,9 +36,16 @@ export function Notes({ listing, industry, positionUsd }: NotesProps) {
         that it is without warnings.
       </p>
       <p>
-        A reading is in time until the deadline, the close of the entry day. The reaction against
-        peers is in percent. A dash stands there when the entry day is not over, the industry has
-        fewer than 5 peers with prices, or a price is not stored.
+        A reading is in time when it was stored before the deadline, the close of the entry day. A
+        backtest was read later, so nobody could have acted on it.
+      </p>
+      <p>
+        The reaction is in percent. A dash stands there when the entry day is not over or a price is
+        not stored. It is compared with the company’s peers when at least 5 of them have prices. In
+        the Watch group it is otherwise compared with the rest of that group, whose industries
+        differ, so the two comparisons do not mean the same: sorted by them, those against peers
+        come first. “Over 2 days” marks news from before a close: the reaction then covers two
+        trading days. Calls without a value come last in every order.
       </p>
       <p>
         The trading cost, in the lead story and in the CSV, is in percent for buying and later

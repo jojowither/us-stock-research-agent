@@ -1,9 +1,14 @@
+import type { ReactNode } from "react";
 import { type LatestCalls, type ListedCall, useApi } from "../api/api";
+import { CallLink, type StoryLinks } from "../CallLink";
 import { Sentence } from "../Sentence";
+import { TimelinessTag } from "../TimelinessTag";
+import { taiwanDay } from "../time";
 import { nextStep, readable } from "../words";
 import { detailsOf } from "./details";
 import { EarlierQuarters } from "./EarlierQuarters";
 import { headline, heaviestFirst } from "./headline";
+import { LookedFor } from "./LookedFor";
 import { Numbers } from "./Numbers";
 import { ReadWith, Signals } from "./Signals";
 import { Waveform } from "./Waveform";
@@ -14,11 +19,17 @@ export interface LeadStoryProps {
   listing: LatestCalls;
   /** The position the numbers of `call` are for. */
   positionUsd: number;
+  /** The Company's newest call when `call` is an earlier one. */
+  newer?: ListedCall | null;
+  links: StoryLinks;
+  /** What stands between the headline and the rest of the story. */
+  children?: ReactNode;
 }
 
-/** One Company's newest call. All but a few details stand in the list's answer already, so the
+/** One call. All but a few details stand in the list's answer already, so the
  * story is whole before its own two requests are answered, and when they fail. */
-export function LeadStory({ call, listing, positionUsd }: LeadStoryProps) {
+export function LeadStory(props: LeadStoryProps) {
+  const { call, listing, positionUsd, newer = null, links, children } = props;
   const { weights, flag_score } = listing;
   const answer = useApi("/signals/calls/{ticker}", {
     path: { ticker: call.ticker },
@@ -41,6 +52,14 @@ export function LeadStory({ call, listing, positionUsd }: LeadStoryProps) {
                 {readable(call.industry)}, {call.fiscal_quarter}
               </span>
             </p>
+            {newer && (
+              <p className="lead-newer">
+                An earlier quarter.{" "}
+                <CallLink ticker={newer.ticker} quarter={newer.fiscal_quarter} links={links}>
+                  Go to the newest one, {newer.fiscal_quarter}
+                </CallLink>
+              </p>
+            )}
             <h1 id="lead-title">{headline(call, weights)}</h1>
             <p className="lead-standfirst">
               {/* A model's words are shown exactly, never through Sentence. */}
@@ -54,11 +73,18 @@ export function LeadStory({ call, listing, positionUsd }: LeadStoryProps) {
           </div>
           <Score call={call} flagScore={flag_score} />
         </div>
+        {children}
         <Waveform call={call} />
         <div className="band lead-body">
           {signals && (
             <div>
+              {call.caution_score === 0 && <LookedFor signals={signals} listing={listing} />}
               {signals.length > 0 && <h2>What was said</h2>}
+              {call.read_at && (
+                <p className="read-by">
+                  Read on {taiwanDay(call.read_at)} by {call.model}.
+                </p>
+              )}
               <ReadWith details={details} />
               <Signals signals={signals} details={details} heading="h3" firstIsExplained />
             </div>
@@ -67,20 +93,23 @@ export function LeadStory({ call, listing, positionUsd }: LeadStoryProps) {
             <h2>The published numbers</h2>
             <Numbers
               announcedAt={call.announced_at}
+              group={call.group}
               published={call.published}
+              release={call.release}
               positionUsd={positionUsd}
               previousScore={call.previous_score}
-              outlook={call.state === "read" ? details : undefined}
             />
           </div>
         </div>
       </section>
-      {/* Keyed: another Company's quarters are closed at first too. */}
+      {/* Keyed: another call's quarters are closed at first too. */}
       <EarlierQuarters
-        key={call.ticker}
+        key={`${call.ticker} ${call.fiscal_quarter}`}
         answer={answer}
-        newest={call.fiscal_quarter}
+        quarter={call.fiscal_quarter}
         weights={weights}
+        leadsEarlier={newer !== null}
+        links={links}
       />
     </>
   );
@@ -118,6 +147,7 @@ function Score({ call, flagScore }: { call: ListedCall; flagScore: number }) {
             ? `Flagged: it is ${flagScore} or more.`
             : `Not flagged: it is below ${flagScore}.`}
         </span>
+        <TimelinessTag call={call} />
       </p>
     </div>
   );
