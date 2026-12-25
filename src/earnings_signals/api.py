@@ -15,14 +15,14 @@ from pydantic import BaseModel, Field, ValidationError
 from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.coming_calls import ComingCalls, find_coming_calls
-from earnings_signals.expectations import (
+from earnings_signals.expectation_log import (
     ExpectationLog,
     ExpectedCall,
-    NewExpectation,
     NotComing,
     add_expectation,
     find_expectations,
 )
+from earnings_signals.expectations import NewExpectation
 from earnings_signals.groups import Group, companies, group_of, industry_of
 from earnings_signals.hand_check import HandCheck
 from earnings_signals.listed_calls import (

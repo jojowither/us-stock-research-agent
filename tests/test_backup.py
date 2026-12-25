@@ -25,7 +25,6 @@ from earnings_signals.expectations import (
     NewExpectation,
     NextOutlook,
     ResultsExpected,
-    save_expectation,
 )
 from stock_agent import backup, db
 from stock_agent.backup import to_keep
@@ -67,7 +66,7 @@ def filled(earnings_database, transcript, announcement, eps_result, reading) -> 
             confidence=Confidence.LOW,
             note="Made up.",
         )
-        save_expectation(conn, 1, expected, NOW)
+        store.save_expectation(conn, 1, expected, NOW)
         store.log_request(conn, 1, "2027Q3", NOW, answered=True)
         passage = db.StoredPassage("1A", 0, "Chipco faces risks.", "key", [0.5] * 768)
         db.save_passages(conn, 1, "0000000001-26-000002", FILING, [passage])

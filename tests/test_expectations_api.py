@@ -2,11 +2,14 @@
 numbers are made up."""
 
 import json
+import socket
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from pydantic_ai.models.function import FunctionModel
@@ -14,7 +17,8 @@ from signals_api_fixtures import must_not_be_called
 
 from earnings_signals import store
 from earnings_signals.calls import EpsResult, previous_quarter
-from earnings_signals.expectations import NewExpectation, find_expectations, save_expectation
+from earnings_signals.expectation_log import find_expectations
+from earnings_signals.expectations import NewExpectation
 from stock_agent import api
 from stock_agent.db import Company
 from stock_agent.settings import Settings
@@ -126,7 +130,7 @@ def test_of_two_entries_at_the_same_moment_the_one_stored_later_counts(coming, e
     with psycopg.connect(earnings_database) as conn:
         for note in ("First.", "Second."):
             new = NewExpectation.model_validate(ENTRY | {"note": note})
-            save_expectation(conn, 2, new, now)
+            store.save_expectation(conn, 2, new, now)
 
     assert [(e["note"], e["standing"]) for e in entries()] == [
         ("Second.", "counts"),
@@ -283,6 +287,36 @@ def test_a_long_body_is_refused_unread(coming):
     assert chunks.status_code == 411
 
 
+@pytest.fixture
+def served(coming):
+    """The API behind a real server, whose address this gives."""
+    coming()
+    app = api.create_app(
+        Settings(google_api_key=SecretStr("test-key")), FunctionModel(must_not_be_called)
+    )
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
+        thread.start()
+        yield listener.getsockname()
+        server.should_exit = True
+        thread.join()
+
+
+@pytest.mark.parametrize("named", ["", "Content-Length: 5\r\n"], ids=["alone", "with-a-length"])
+def test_a_body_in_chunks_is_refused_before_it_is_sent(served, named):
+    """Over a real connection: only the headers are sent, so an answer means that the body was not
+    waited for."""
+    head = (
+        "POST /signals/expectations HTTP/1.1\r\nHost: localhost\r\n"
+        f"Content-Type: application/json\r\n{named}Transfer-Encoding: chunked\r\n\r\n"
+    )
+    with socket.create_connection(served, timeout=5) as conn:
+        conn.sendall(head.encode())
+        assert conn.recv(1000).startswith(b"HTTP/1.1 411 ")
+    assert entries() == []
+
+
 @pytest.mark.parametrize(
     "statement",
     [
@@ -341,7 +375,7 @@ def test_calls_not_announced_come_first_then_the_newest(coming, earnings_databas
             (3, "AMD", "2026Q4"),
         ):
             fields = ENTRY | {"ticker": ticker, "fiscal_quarter": quarter}
-            save_expectation(conn, cik, NewExpectation.model_validate(fields), now)
+            store.save_expectation(conn, cik, NewExpectation.model_validate(fields), now)
         found = find_expectations(conn).calls
 
     assert [(c.ticker, c.fiscal_quarter) for c in found] == [
