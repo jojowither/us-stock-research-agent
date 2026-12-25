@@ -119,6 +119,7 @@ def isolated_settings(monkeypatch, tmp_path):
         "TIINGO_API_KEY",
         "ALPHA_VANTAGE_KEY",
         "SIGNALS_MODEL",
+        "WEB_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)

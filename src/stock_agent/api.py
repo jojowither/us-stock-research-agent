@@ -7,11 +7,13 @@ import socket
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from pydantic_ai.models import Model
 
@@ -20,7 +22,7 @@ from stock_agent import answering
 from stock_agent.agent import Answer
 from stock_agent.prompt import FetchPrompt, instructions_for_run
 from stock_agent.revision import GIT_COMMIT_VARIABLE, git_commit
-from stock_agent.settings import Settings, explain
+from stock_agent.settings import ApiSettings, Settings, explain
 from stock_agent.tracing import Tracing
 
 # Far longer than any real question; a longer one only spends model tokens. The page
@@ -56,9 +58,11 @@ def create_app(
     model: Model,
     tracing: Tracing | None = None,
     fetch_prompt: FetchPrompt | None = None,
+    web_dir: Path | None = None,
 ) -> FastAPI:
     """The API answering with `model`. `tracing` sends each question's trace and
-    `fetch_prompt` serves the production prompt; None goes without."""
+    `fetch_prompt` serves the production prompt; None goes without. `web_dir` is the folder of
+    the built web page, served at /."""
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -105,6 +109,9 @@ def create_app(
             answer=result.output, sources=answering.describe_sources(result.output)
         )
 
+    if web_dir is not None:
+        # Last, because it answers every path no route above does.
+        app.mount("/", StaticFiles(directory=web_dir, html=True))
     return app
 
 
@@ -115,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        settings = Settings()
+        settings = ApiSettings()
     except ValidationError as error:
         for problem in error.errors():
             print(f"stock-api: {explain(problem)}", file=sys.stderr)
@@ -130,7 +137,11 @@ def main(argv: list[str] | None = None) -> int:
     langfuse = settings.langfuse
     tracing = None if langfuse is None else Tracing(langfuse)
     app = create_app(
-        settings, model, tracing, None if tracing is None else tracing.fetch_production_prompt
+        settings,
+        model,
+        tracing,
+        None if tracing is None else tracing.fetch_production_prompt,
+        web_dir=settings.web_dir,
     )
     # The code this process loaded: the checkout may move on while the server runs.
     os.environ[GIT_COMMIT_VARIABLE] = git_commit()
