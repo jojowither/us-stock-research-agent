@@ -57,6 +57,27 @@ def test_a_sentence_ends_at_each_mark_and_with_its_speaker():
     assert heights == pytest.approx([(length - 2) / 46 for length in lengths])
 
 
+@pytest.mark.parametrize("closing", ['"', "'", "\u201d", "\u2019", ")", "]", '.")'])
+def test_a_closing_mark_after_the_full_stop_ends_the_sentence_too(closing):
+    turns = [said(f"{sentence(8)}{closing} {sentence(64)}")]
+
+    heights = [piece.height for piece in call_shape(turns, []).slices]
+
+    assert heights == [0] * 8 + [1] * 64
+
+
+def test_one_very_long_sentence_does_not_flatten_the_rest():
+    # Ten words a slice, of which the long sentence fills two.
+    fives, long = [said(sentence(5))] * 70, said(sentence(20))
+    twos = [said(sentence(2))] * 175
+
+    heights = [piece.height for piece in call_shape([*twos, *fives, long], []).slices]
+    otherwise_equal = [piece.height for piece in call_shape([*fives, *fives, long], []).slices]
+
+    assert heights == [0] * 35 + [1] * 37
+    assert otherwise_equal == [0] * 70 + [1] * 2
+
+
 @pytest.mark.parametrize(("words", "shaded"), [(250, 25), (255, 25), (256, 26)])
 def test_a_slice_is_shaded_when_most_of_it_is_a_long_speech(words, shaded):
     # Ten words a slice, 720 in all.
@@ -103,7 +124,9 @@ def test_only_quotes_from_the_call_for_signals_new_in_it_are_marked():
 
 
 def test_a_quote_that_is_not_found_marks_nothing():
-    assert marked([said(sentence(720))], signal(QUOTE), signal("\u2014")) == []
+    turns = [said(f"{sentence(719)} \u2014")]
+
+    assert marked(turns, signal(QUOTE), signal("\u2014")) == []
 
 
 def test_a_call_shorter_than_the_slices_still_fills_them():

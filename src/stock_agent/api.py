@@ -8,10 +8,10 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
@@ -51,6 +51,19 @@ class Problem(BaseModel):
 
 class Health(BaseModel):
     status: str
+
+
+class WebPage(StaticFiles):
+    """The built web page."""
+
+    def file_response(
+        self, full_path: str | os.PathLike[str], *args: Any, **kwargs: Any
+    ) -> Response:
+        response = super().file_response(full_path, *args, **kwargs)
+        if Path(full_path).name == "index.html":
+            # It names the current build's files, so the browser must ask again after a rebuild.
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(
@@ -110,8 +123,9 @@ def create_app(
         )
 
     if web_dir is not None:
-        # Last, because it answers every path no route above does.
-        app.mount("/", StaticFiles(directory=web_dir, html=True))
+        # Last, because it answers every request that matches no route above exactly. So /health/
+        # is not redirected and GET /ask is a 404, unlike without the page.
+        app.mount("/", WebPage(directory=web_dir, html=True))
     return app
 
 

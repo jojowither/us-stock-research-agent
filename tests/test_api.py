@@ -251,7 +251,12 @@ def test_the_built_page_is_served_beside_the_api(ingest, web_dir):
 
     assert (page.status_code, page.text) == (200, "<h1>The page</h1>")
     assert page.headers["content-type"].startswith("text/html")
-    assert app.get("/assets/page.js").text == "let page"
+    assert page.headers["cache-control"] == "no-cache"
+    again = app.get("/", headers={"If-None-Match": page.headers["etag"]})
+    assert (again.status_code, again.headers["cache-control"]) == (304, "no-cache")
+    asset = app.get("/assets/page.js")
+    assert asset.text == "let page"
+    assert "cache-control" not in asset.headers
     assert app.get("/docs").status_code == 200
     assert app.get("/health").json() == {"status": "ok"}
     assert app.post("/ask", json=QUESTION).status_code == 200

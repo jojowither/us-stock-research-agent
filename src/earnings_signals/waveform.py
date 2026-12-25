@@ -12,7 +12,7 @@ from earnings_signals.signals import CallSignal, Source
 SLICES = 72
 LONG_SPEECH_WORDS = 250
 # An abbreviation's full stop counts too, which is close enough for a picture.
-SENTENCE_END = re.compile(r"(?<=[.?!])\s+")
+SENTENCE_END = re.compile(r"""(?<=[.?!])["'\u201d\u2019)\]]*\s+""")
 
 
 class CallSlice(BaseModel):
@@ -22,8 +22,8 @@ class CallSlice(BaseModel):
         ge=0,
         le=1,
         description="The mean length in words of the sentences the slice's words belong to, "
-        "scaled within the call: 0 is its slice with the shortest sentences, 1 the one with the "
-        "longest. All are 0 when they are equally long.",
+        "scaled within the call: 0 is its lowest slice, 1 its third highest and the two above "
+        "it, so that one very long sentence does not flatten the rest. All are 0 when equal.",
     )
     long_speech: bool = Field(
         description="The shade: true when most of the slice belongs to speeches of "
@@ -69,11 +69,12 @@ def call_shape(turns: Sequence[Turn], signals: Sequence[CallSignal]) -> CallShap
 
     pieces = [_words_of_slice(number, len(lengths)) for number in range(SLICES)]
     means = [sum(lengths[word] for word in words) / len(words) for words in pieces]
-    lowest, spread = min(means), max(means) - min(means)
+    # To the third highest: one or two very long sentences would flatten all the others.
+    lowest, top = min(means), sorted(means)[-3]
     return CallShape(
         slices=[
             CallSlice(
-                height=(mean - lowest) / spread if spread else 0,
+                height=(mean - lowest) / (top - lowest) if mean < top else float(mean > lowest),
                 long_speech=sum(in_long_speech[word] for word in words) * 2 > len(words),
                 new_warning=not warnings.isdisjoint(words),
             )
