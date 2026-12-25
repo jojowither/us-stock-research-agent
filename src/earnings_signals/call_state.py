@@ -1,12 +1,12 @@
 """How far each announced Earnings Call is on its way to a Call Reading."""
 
 from collections.abc import Container, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from earnings_signals.call_ingestion import QUARTERS, TRANSCRIPT_EXPECTED_DAYS, UNREACHED
+from earnings_signals.call_ingestion import QUARTERS, UNREACHED, is_given_up
 from earnings_signals.calls import Announcement, FiscalQuarter, eastern_date, previous_quarter
 from earnings_signals.groups import Group
 from earnings_signals.signals import VALIDATED_FROM
@@ -79,7 +79,7 @@ def unread_state(
         return CallState.WAITS_FOR_TRANSCRIPT if requests.failed else CallState.NOT_ASKED
     found, _ = asked
     if not found:
-        over = now - call.announced_at >= timedelta(days=TRANSCRIPT_EXPECTED_DAYS)
+        over = is_given_up(call, asked, history.get(call.fiscal_quarter))
         return CallState.NO_TRANSCRIPT_EXPECTED if over else CallState.WAITS_FOR_TRANSCRIPT
     if eastern_date(call.announced_at) < VALIDATED_FROM:
         return CallState.LEFT_OUT

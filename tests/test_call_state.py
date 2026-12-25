@@ -44,17 +44,46 @@ def test_a_call_waits_for_a_missing_announcement_only_between_stored_ones(announ
     assert state_of("AMD") == "waiting_for_previous_transcript"
 
 
-def test_no_transcript_is_expected_a_month_after_the_announcement(announce):
-    month_ago = datetime.now(UTC) - timedelta(days=30)
-    announce("AMD", 2, {"2026Q3": month_ago + timedelta(minutes=5)})
-    announce("INTC", 3, {"2026Q3": month_ago})
-    # Ingestion still asks for one it never asked for.
-    announce("TXN", 4, {"2026Q3": month_ago})
+def test_no_transcript_is_expected_after_two_empty_answers_a_month_after_the_announcement(
+    announce,
+):
+    announced_at = READ_AT - timedelta(days=60)
+    announce("AMD", 2, {"2026Q3": announced_at})
+    month = announced_at + timedelta(days=30)
     ask_for(2, "2026Q3", found=False)
-    ask_for(3, "2026Q3", found=False)
 
+    # First asked for late: one answer settles nothing, nor does a failure after it.
+    log("2026Q3", (month + timedelta(days=2), True))
     assert state_of("AMD") == "waiting_for_transcript"
-    assert state_of("INTC") == "no_transcript_expected"
+    log("2026Q3", (month + timedelta(days=5), False))
+    assert state_of("AMD") == "waiting_for_transcript"
+    log("2026Q3", (month + timedelta(days=6), True))
+    assert state_of("AMD") == "no_transcript_expected"
+
+
+def test_answers_within_a_month_of_the_announcement_settle_nothing(announce):
+    announced_at = READ_AT - timedelta(days=60)
+    announce("AMD", 2, {"2026Q3": announced_at})
+    month = announced_at + timedelta(days=30)
+    ask_for(2, "2026Q3", found=False)
+
+    log("2026Q3", (month - timedelta(days=3), True), (month - timedelta(seconds=1), True))
+    assert state_of("AMD") == "waiting_for_transcript"
+    log("2026Q3", (month, True))
+    assert state_of("AMD") == "no_transcript_expected"
+
+
+def test_a_transcript_found_late_is_not_given_up_on(announce):
+    announce("AMD", 2, {"2026Q3": READ_AT - timedelta(days=60)})
+    log("2026Q3", (READ_AT - timedelta(days=3), True), (READ_AT, True))
+    ask_for(2, "2026Q3", found=True)
+
+    assert state_of("AMD") == "ready_to_read"
+
+
+def test_an_old_call_never_asked_for_is_still_asked_for(announce):
+    announce("TXN", 4, {"2026Q3": datetime.now(UTC) - timedelta(days=45)})
+
     assert state_of("TXN") == "not_asked_yet"
 
 

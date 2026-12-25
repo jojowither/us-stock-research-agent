@@ -12,7 +12,7 @@ import pytest
 from signals_fixtures import call
 
 from earnings_signals import call_ingestion, store
-from earnings_signals.calls import EASTERN, Announcement, EpsResult, previous_quarter
+from earnings_signals.calls import EASTERN, Announcement, EpsResult, Transcript, previous_quarter
 from earnings_signals.groups import Group, companies
 from stock_agent.db import Company
 
@@ -90,6 +90,10 @@ def no_transcript(ticker: str, quarter: str) -> httpx.Response:
     return httpx.Response(200, json={"symbol": ticker, "quarter": quarter, "transcript": []})
 
 
+def message(name: str, text: str) -> httpx.Response:
+    return httpx.Response(200, json={name: text})
+
+
 @pytest.fixture
 def source(monkeypatch) -> FakeAlphaVantage:
     monkeypatch.setenv("ALPHA_VANTAGE_KEY", KEY)
@@ -140,14 +144,9 @@ def test_the_most_useful_work_comes_first(nvidia, run, source, capsys):
     assert run() == 0
 
     assert source.asked == [
-        "NVDA 2027Q3",
-        "MSFT 2027Q3",
-        "NVDA 2027Q2",
-        "MSFT 2027Q2",
-        "OKLO 2027Q3",
-        "OKLO 2027Q2",
-        "NVDA EPS",
-        "MSFT EPS",
+        *["NVDA 2027Q3", "NVDA 2027Q2", "NVDA EPS"],
+        *["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS"],
+        *["OKLO 2027Q3", "OKLO 2027Q2"],
         "NVDA 2027Q1",
         "MSFT 2027Q1",
         "NVDA 2026Q4",
@@ -305,10 +304,10 @@ def test_the_daily_limit_is_a_normal_end_that_keeps_what_came_before(nvidia, run
 
 @pytest.mark.parametrize(
     ("days_later", "asked"),
-    # The last one is 30 days after the announcement.
-    [(2, False), (3, True), (26, True), (27, False)],
+    # The last one is 30 days after the announcement: the first answer came too early to be final.
+    [(2, False), (3, True), (27, True)],
 )
-def test_a_missing_transcript_is_asked_for_again_while_it_may_still_come(
+def test_a_missing_transcript_is_asked_for_again_after_three_days(
     earnings_database, run, source, capsys, days_later, asked
 ):
     announce(earnings_database, "OKLO", 3, count=1)
@@ -323,14 +322,156 @@ def test_a_missing_transcript_is_asked_for_again_while_it_may_still_come(
     assert source.asked == (["OKLO 2027Q3"] if asked else [])
 
 
-def test_an_old_transcript_is_asked_for_once(earnings_database, run, source):
-    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=200), count=1)
+def asked_on_days(run, source, item: str, start: datetime, days: int) -> list[int]:
+    """The days after `start` on which daily runs ask for `item`."""
+    asked = []
+    for day in range(days):
+        run(item.split()[0], now=start + timedelta(days=day))
+        if item in source.asked:
+            asked.append(day)
+    return asked
+
+
+def test_a_transcript_first_asked_for_late_is_asked_for_once_more(earnings_database, run, source):
+    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=32), count=1)
     source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
 
+    assert asked_on_days(run, source, "OKLO 2027Q3", NOW, 60) == [0, 3]
+
+
+@pytest.mark.parametrize(
+    ("age", "asked"),
+    [
+        # The third answer comes 30 days after the announcement to the second, or a second less.
+        (timedelta(days=24), [0, 3, 6]),
+        (timedelta(days=24, seconds=-1), [0, 3, 6, 9]),
+    ],
+)
+def test_the_last_empty_answer_comes_a_month_after_the_announcement(
+    earnings_database, run, source, age, asked
+):
+    announce(earnings_database, "OKLO", 3, newest=NOW - age, count=1)
+    source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
+
+    assert asked_on_days(run, source, "OKLO 2027Q3", NOW, 40) == asked
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [message("Error Message", "Invalid API call."), httpx.Response(503)],
+    ids=["refused", "no-answer"],
+)
+def test_a_failed_request_is_no_empty_answer(earnings_database, run, source, answer):
+    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=60), count=1)
+    source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
     assert run("OKLO") == 0
+    source.answers["OKLO 2027Q3"] = answer
+    assert run("OKLO", now=NOW + timedelta(days=3)) == 1
+
+    source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
+    assert asked_on_days(run, source, "OKLO 2027Q3", NOW + timedelta(days=4), 30) == [0]
+
+
+def store_no_transcript(database: str, cik: int, quarter: str, *answered: datetime) -> None:
+    """Store that the source had no transcript each time."""
+    with psycopg.connect(database) as conn:
+        for at in answered:
+            nothing = Transcript(ticker="MADEUP", fiscal_quarter=quarter, turns=[])
+            store.save_transcript(conn, cik, nothing, at)
+            store.log_request(conn, cik, quarter, at, answered=True)
+
+
+# Older calls: the newest announcement first, across Companies
+
+
+def test_older_calls_are_asked_for_by_announcement_not_by_company(earnings_database, run, source):
+    announce(earnings_database, "NVDA", 1, newest=NOW - timedelta(days=80))
+    announce(earnings_database, "MSFT", 2, newest=NOW - timedelta(days=40))
+    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=20))
+
+    assert run() == 0
+
+    assert source.asked == [
+        # 20, 40 and 80 days ago, each with the call it is read against.
+        *["OKLO 2027Q3", "OKLO 2027Q2"],
+        *["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS"],
+        *["NVDA 2027Q3", "NVDA 2027Q2", "NVDA EPS"],
+        # Previous calls of the second newest ones, and then of the third.
+        *["MSFT 2027Q1", "NVDA 2027Q1", "MSFT 2026Q4", "NVDA 2026Q4"],
+    ]
+
+
+def test_a_previous_call_left_over_from_yesterday_comes_first(earnings_database, run, source):
+    announce(earnings_database, "NVDA", 1, newest=NOW - timedelta(days=80))
+    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=20))
+    assert run("--limit", "1") == 0
     assert source.asked == ["OKLO 2027Q3"]
-    assert run("OKLO", now=NOW + timedelta(days=10)) == 0
-    assert source.asked == []
+
+    assert run("--limit", "2", now=NOW + timedelta(days=1)) == 0
+
+    assert source.asked == ["OKLO 2027Q2", "NVDA 2027Q3"]
+
+
+def test_a_previous_call_nothing_waits_for_takes_the_place_of_its_own_date(
+    earnings_database, run, source
+):
+    now = NOW + timedelta(days=60)
+    announce(earnings_database, "OKLO", 3, newest=now - timedelta(days=50), count=2)
+    announce(earnings_database, "SMR", 4, newest=now - timedelta(days=60), count=2)
+    announce(earnings_database, "LEU", 5, newest=now - timedelta(days=70), count=1)
+    # OKLO's newest call was given up on. SMR's can be read, as its previous one was asked for.
+    late = (now - timedelta(days=15), now - timedelta(days=12))
+    store_no_transcript(earnings_database, 3, "2027Q3", *late)
+    store_no_transcript(earnings_database, 4, "2027Q2", late[0])
+
+    assert run(now=now) == 0
+
+    assert source.asked == ["SMR 2027Q3", "LEU 2027Q3", "OKLO 2027Q2", "SMR 2027Q2"]
+
+
+def test_a_transcript_found_late_still_brings_its_previous_call(earnings_database, run, source):
+    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=50), count=2)
+    announce(earnings_database, "SMR", 4, newest=NOW - timedelta(days=60), count=1)
+    store_no_transcript(earnings_database, 3, "2027Q3", NOW - timedelta(days=4))
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 3, call("2027Q3", "Hello."), NOW - timedelta(days=1))
+        store.log_request(conn, 3, "2027Q3", NOW - timedelta(days=1), answered=True)
+
+    assert run() == 0
+
+    assert source.asked == ["OKLO 2027Q2", "SMR 2027Q3"]
+
+
+def test_eps_results_come_with_the_newest_call_that_lacks_one(nvidia, run, source):
+    announce(nvidia, "MSFT", 2, newest=NEWEST - timedelta(days=10))
+    result = {"ticker": "NVDA", "report_time": None, "reported_eps": 1, "estimated_eps": 1}
+    with psycopg.connect(nvidia) as conn:
+        newest = EpsResult(period_end=date(2026, 10, 28), reported_on=NEWEST.date(), **result)
+        store.save_eps_results(conn, 1, [newest])
+
+    assert run("--limit", "7") == 0
+
+    # NVDA lacks the result of its second newest call, announced before MSFT's newest.
+    assert source.asked[:5] == [
+        *["NVDA 2027Q3", "NVDA 2027Q2"],
+        *["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS"],
+    ]
+    assert source.asked[5:] == ["NVDA 2027Q1", "NVDA EPS"]
+
+
+def test_calls_without_a_transcript_do_not_stop_the_older_ones(nvidia, run, source):
+    """With one request a day, the newest call leaves two days of three to the others."""
+    source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
+    asked = []
+    for days in range(7):
+        run("NVDA", "--limit", "1", now=NEWEST + timedelta(days=2 + days))
+        asked += source.asked
+
+    assert asked == [
+        *["NVDA 2027Q3", "NVDA 2027Q2", "NVDA EPS"],
+        *["NVDA 2027Q3", "NVDA 2027Q1", "NVDA 2026Q4"],
+        "NVDA 2027Q3",
+    ]
 
 
 OLDER_QUARTERS = [
@@ -444,10 +585,6 @@ def test_eps_before_the_validation_starts_is_not_needed(earnings_database, run, 
     assert run("NVDA") == 0
 
     assert source.asked == ["NVDA 2027Q3"]
-
-
-def message(name: str, text: str) -> httpx.Response:
-    return httpx.Response(200, json={name: text})
 
 
 @pytest.mark.parametrize(
@@ -828,11 +965,43 @@ def test_new_calls_come_before_all_other_work(nvidia, run, source):
         "NVDA 2027Q3",
         "NVDA 2027Q2",
         "NVDA EPS",
-        "NVDA 2027Q1",
         "MSFT 2027Q1",
-        "NVDA 2026Q4",
+        "NVDA 2027Q1",
         "MSFT 2026Q4",
+        "NVDA 2026Q4",
     ]
+
+
+def test_each_new_call_brings_its_previous_call(nvidia, run, source):
+    announce(nvidia, "NVDA", 1, newest=JUST_ANNOUNCED)
+    announce(nvidia, "MSFT", 2, newest=JUST_ANNOUNCED)
+
+    assert run("--limit", "3", now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
+
+    assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2", "MSFT 2027Q3"]
+
+
+def test_new_calls_keep_the_groups_order(earnings_database, run, source):
+    announce(earnings_database, "MSFT", 2, newest=JUST_ANNOUNCED - timedelta(minutes=30), count=1)
+    announce(earnings_database, "OKLO", 3, newest=JUST_ANNOUNCED, count=1)
+
+    assert run(now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
+
+    assert source.asked == ["MSFT 2027Q3", "OKLO 2027Q3", "MSFT EPS"]
+
+
+def test_a_new_calls_previous_transcript_the_source_lacked_is_older_work(
+    earnings_database, run, source
+):
+    """The New Call can be read without it, so it must not take another New Call's request."""
+    announce(earnings_database, "MSFT", 2, newest=JUST_ANNOUNCED, count=2)
+    announce(earnings_database, "OKLO", 3, newest=JUST_ANNOUNCED, count=1)
+    now = JUST_ANNOUNCED + timedelta(hours=1)
+    store_no_transcript(earnings_database, 2, "2027Q2", now - timedelta(days=3))
+
+    assert run(now=now) == 0
+
+    assert source.asked == ["MSFT 2027Q3", "OKLO 2027Q3", "MSFT EPS", "MSFT 2027Q2"]
 
 
 def test_a_new_call_that_failed_before_comes_after_the_others_and_before_older_work(
@@ -916,7 +1085,7 @@ def test_a_quarter_without_a_release_is_no_new_call(nvidia, run, source, capsys)
     assert run("--limit", "4", now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
 
     # The order of older work, with nothing kept back.
-    assert source.asked == ["NVDA 2027Q3", "MSFT 2027Q3", "NVDA 2027Q2", "MSFT 2027Q2"]
+    assert source.asked == ["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS", "NVDA 2027Q3"]
     assert "kept" not in capsys.readouterr().out
 
     assert run(now=JUST_ANNOUNCED + timedelta(hours=5)) == 0
