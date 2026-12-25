@@ -5,6 +5,7 @@ numbers are made up."""
 # ruff: noqa: F401, F811
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import psycopg
@@ -41,7 +42,21 @@ def gemini(monkeypatch) -> FakeGemini:
 
 
 @pytest.fixture
-def run(empty_database, sec, source, gemini, monkeypatch):
+def backups(monkeypatch, tmp_path) -> Path:
+    """The backup folder, with a stand-in for a backup made moments before NOW."""
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    (folder / backup_name(NOW)).write_bytes(b"old")
+    monkeypatch.setenv("BACKUP_DIR", str(folder))
+    return folder
+
+
+def backup_name(moment: datetime) -> str:
+    return f"stock-{moment:%Y%m%dT%H%M%SZ}.tar"
+
+
+@pytest.fixture
+def run(empty_database, sec, source, gemini, backups, monkeypatch):
     """Run the command with only NVDA and AMD in the groups."""
     listed = {"validation": ["NVDA", "AMD"], "watch": []}
     for module in ("announcement_ingestion", "call_ingestion", "update"):
@@ -167,10 +182,11 @@ def test_a_dry_run_asks_nothing_and_says_what_each_step_would_do(
     assert asked_nothing(sec, source, gemini)
     assert _rows(empty_database) == before
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "Would ask the SEC for new announcements of 2 Companies."
+    assert lines[0] == "No backup is due: the newest is from 2026-11-18 02:20 UTC."
+    assert lines[1] == "Would ask the SEC for new announcements of 2 Companies."
     asked = len(before["source_requests"])
     assert asked
-    assert lines[1] == (
+    assert lines[2] == (
         f"Would ask Alpha Vantage for 1 of 1 missing items, with {25 - asked} of today's requests "
         "left: NVDA: 2027Q3 transcript"
     )
@@ -214,6 +230,7 @@ def test_a_dry_run_on_an_empty_database_creates_nothing(
 
     assert asked_nothing(sec, source, gemini)
     assert capsys.readouterr().out == (
+        "No backup is due: the newest is from 2026-11-18 02:20 UTC.\n"
         "Nothing is stored yet: a run would start with the announcements.\n"
     )
     with psycopg.connect(empty_database) as conn:
@@ -539,3 +556,74 @@ def test_no_word_of_a_transcript_and_no_key_is_printed(run, capsys):
     captured = capsys.readouterr()
     for secret in ("Thank you for joining", KEY, "test-key"):
         assert secret not in captured.out + captured.err
+
+
+def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
+    run, sec, source, backups, capsys
+):
+    assert run() == 0
+    assert run(now=NOW + timedelta(hours=20)) == 0
+    assert [path.name for path in backups.iterdir()] == [backup_name(NOW)]
+    capsys.readouterr()
+
+    def asked_first(request: httpx.Request) -> httpx.Response:
+        assert (backups / backup_name(later)).is_file()
+        return respond(request)
+
+    respond, later = sec.__call__, NOW + timedelta(hours=20, minutes=1)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(type(sec), "__call__", lambda self, request: asked_first(request))
+        assert run(now=later) == 0
+
+    assert sec.requests
+    captured = capsys.readouterr()
+    assert captured.out.startswith("Backed up 10 tables, ")
+    # The stand-in holds nothing to compare with.
+    assert captured.err.startswith(f"signals-update: {backup_name(NOW)} does not say how many rows")
+
+
+@pytest.mark.parametrize(
+    ("setting", "path", "expected"),
+    [
+        ("", None, "backup: BACKUP_DIR is not set"),
+        ("/missing", None, "backup: BACKUP_DIR: there is no folder /missing"),
+        (None, "/missing", "backup: docker was not found on the PATH"),
+    ],
+    ids=["not-set", "no-folder", "no-docker"],
+)
+def test_a_failed_backup_fails_the_run_but_does_not_stop_it(
+    run, empty_database, backups, monkeypatch, capsys, setting, path, expected
+):
+    (backups / backup_name(NOW)).unlink()
+    if setting is not None:
+        monkeypatch.setenv("BACKUP_DIR", setting)
+    if path is not None:
+        monkeypatch.setenv("PATH", path)
+
+    assert run() == 1
+
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"signals-update: {expected}")
+    assert "2027Q3" in reading_times(empty_database)
+    assert list(backups.iterdir()) == []
+
+
+def test_a_dry_run_makes_no_backup_and_says_when_one_is_due(run, backups, capsys):
+    assert run("--dry-run", now=NOW + timedelta(hours=21)) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "Would make a backup: the newest is from 2026-11-18 02:20 UTC."
+    )
+    (backups / backup_name(NOW)).unlink()
+
+    assert run("--dry-run") == 0
+
+    assert capsys.readouterr().out.splitlines()[0] == "Would make a backup: there is none yet."
+    assert list(backups.iterdir()) == []
+
+
+def test_a_dry_run_says_that_a_backup_would_fail(run, monkeypatch, capsys):
+    monkeypatch.delenv("BACKUP_DIR")
+
+    assert run("--dry-run") == 1
+
+    assert "BACKUP_DIR is not set" in capsys.readouterr().err

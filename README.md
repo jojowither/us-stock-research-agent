@@ -175,6 +175,45 @@ uv run signals-validate               # after stock-ingest-prices has stored the
 
 To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's. Transcripts and prices never enter git.
 
+`signals-update` also makes the daily [backup](#back-up-and-restore) before its other work, when the newest is more than 20 hours old. A failed backup, a missing `BACKUP_DIR` included, is reported and gives exit code 1, and the rest still runs.
+
+## Back up and restore
+
+All data is on one Docker volume, and transcripts, EPS results and readings are slow, costly or impossible to get back. Make a folder outside the repository, set `BACKUP_DIR` to it in `.env`, and run:
+
+```bash
+uv run stock-backup        # one file with the whole database and local/; tried out by restoring it
+uv run stock-backup list   # date, size and rows of each table
+```
+
+It keeps the newest backup of each of the last 14 days and of each of the last 12 months that have one. When a table has fewer rows than in the backup before, it says so and removes nothing. `pg_dump` runs in the Postgres container, so nothing is installed. `.env` and the service account key are not in a backup: keep them in a password manager.
+
+**After a mistake in the data**, restore next to it and look before you switch:
+
+```bash
+uv run stock-backup restore stock-20261225T031500Z.tar   # into a new database, stock_restored
+# Stop what uses the database first: `docker compose stop api ui` and Airflow's services.
+docker compose exec postgres psql -U stock -d postgres \
+  -c 'ALTER DATABASE stock RENAME TO stock_old' -c 'ALTER DATABASE stock_restored RENAME TO stock'
+```
+
+**After a lost volume**, restore into the empty `stock` before any other command or Airflow makes its tables:
+
+```bash
+docker compose up -d
+uv run stock-backup list   # choose one whose rows look complete
+uv run stock-backup restore stock-20261225T031500Z.tar --database stock
+```
+
+A restore never writes into a database that has tables. If something made them already, restore into `stock_restored` and switch as above. Labels come back in `local-restored/`, never over `local/`; copy over what you need.
+
+**To keep the backups in Google Drive**, so that they survive a broken Mac:
+
+1. Install [Google Drive for desktop](https://support.google.com/drive/answer/10838124) and sign in.
+2. Make a folder in My Drive, copy the old backups into it, and set `BACKUP_DIR` to its path.
+3. Run `uv run stock-backup`, then look on [drive.google.com](https://drive.google.com) that the files arrived. The command checks the file on your Mac and cannot see whether it was uploaded, so look again now and then.
+4. Never share the folder: the files hold prices and transcripts that are for personal use only.
+
 ## Evaluate
 
 ```bash
@@ -199,6 +238,6 @@ uv run ruff format --check .
 uv run pyright
 ```
 
-Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history, and builds the API, page and Airflow images, starts the first two and checks the DAGs. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
+Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database, run the backup clients in its container with `docker`, and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history, and builds the API, page and Airflow images, starts the first two and checks the DAGs. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
 
 A pull request that changes the instructions, the agent, the data server, the facts model, prompt handling, the evaluation, `evals/` or `uv.lock` also runs `stock-eval` against the real model (the `eval` job in `.github/workflows/ci.yml`), once the `check` job has passed; it can be started by hand from the Actions tab (the CI workflow), and never runs on a push to `main`. That job runs in the GitHub Environment `eval`, which holds its secrets: `GOOGLE_SERVICE_ACCOUNT_KEY` (the service account's JSON key), and `EVAL_LANGFUSE_PUBLIC_KEY` and `EVAL_LANGFUSE_SECRET_KEY` (a Langfuse key with the Developer permission preset).

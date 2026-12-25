@@ -187,7 +187,7 @@ jobs:
       - id: scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          # Every file stock-eval imports or reads; only api.py, cli.py,
+          # Every file stock-eval imports or reads; only api.py, backup.py, cli.py,
           # ingest_task.py and prompt_push.py are left out.
           EVAL_PATHS: |
             src/stock_agent/__init__.py
