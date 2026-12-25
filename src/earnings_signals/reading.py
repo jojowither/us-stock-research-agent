@@ -596,7 +596,8 @@ def incomplete_calls(
 ) -> tuple[set[_Key], set[_Key]]:
     """The calls whose previous call was announced but never asked for: those that wait for it,
     since what is new is judged once with everything there; and those it will never come for,
-    as it is older than what calls Ingestion fetches."""
+    as it is older than what calls Ingestion fetches. A call also waits when only the announcement
+    before it is missing between stored ones: storing it must have failed."""
     waiting, never_complete = set(), set()
     for ticker in {call.ticker for call in calls}:
         asked = store.transcript_checks(conn, ticker)
@@ -605,9 +606,12 @@ def incomplete_calls(
         fetched = [] if group is None else announced[-QUARTERS[group] :]
         for call in calls:
             previous = previous_quarter(call.fiscal_quarter)
-            if call.ticker != ticker or previous in asked or previous not in announced:
+            if call.ticker != ticker or previous in asked:
                 continue
-            (waiting if previous in fetched else never_complete).add(_key(call))
+            if previous in announced:
+                (waiting if previous in fetched else never_complete).add(_key(call))
+            elif any(quarter < previous for quarter in announced):
+                waiting.add(_key(call))
     return waiting, never_complete
 
 

@@ -11,7 +11,7 @@ import psycopg
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import FunctionModel
-from test_announcement_ingestion import AMD, FakeSec, sec
+from test_announcement_ingestion import AMD, NVDA, FakeSec, sec
 from test_call_ingestion import (
     KEY,
     FakeAlphaVantage,
@@ -22,7 +22,9 @@ from test_call_ingestion import (
 from test_reading import FakeGemini, found
 
 from earnings_signals import store, update
+from earnings_signals.calls import Announcement
 from earnings_signals.reading import reader
+from stock_agent.db import Company
 from stock_agent.ingestion import COMPANY_TICKERS_URL
 
 # The fake SEC accepts NVDA's 2027Q3 release on Tuesday 2026-11-17 at 16:20:15 in New York.
@@ -178,6 +180,23 @@ def test_a_dry_run_asks_nothing_and_says_what_each_step_would_do(
     )
 
 
+def test_a_dry_run_keeps_the_requests_a_run_would_keep(run, source, empty_database, capsys):
+    source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
+    assert run() == 0
+    with psycopg.connect(empty_database) as conn:
+        conn.execute("DELETE FROM earnings.source_requests")
+        for _ in range(24):
+            store.log_request(conn, AMD, "2025Q1", NOW, answered=True)
+    capsys.readouterr()
+
+    assert run("--dry-run", now=NOW + timedelta(hours=1)) == 0
+
+    assert (
+        "Would ask Alpha Vantage for 0 of 2 missing items, with 1 of today's requests left; "
+        "kept 1 request for 1 new call whose transcript is still missing"
+    ) in capsys.readouterr().out.splitlines()
+
+
 def _rows(database: str) -> dict[str, list]:
     with psycopg.connect(database) as conn:
         return {
@@ -206,6 +225,7 @@ def test_a_dry_run_on_an_empty_database_creates_nothing(
         ("SEC_USER_AGENT", "", "SEC_USER_AGENT is not set"),
         ("ALPHA_VANTAGE_KEY", "", "ALPHA_VANTAGE_KEY is not set"),
         ("DATABASE_URL", "", "DATABASE_URL is not set"),
+        ("GOOGLE_API_KEY", "", "GOOGLE_API_KEY is not set"),
         ("SIGNALS_MODEL", "google:gemini", "SIGNALS_MODEL must be a model name without a"),
         ("STOCK_AGENT_MODEL", "google-cloud:gemini", "GOOGLE_APPLICATION_CREDENTIALS is not set"),
         (
@@ -337,6 +357,164 @@ def test_without_a_new_call_the_end_says_so(run, capsys):
     assert capsys.readouterr().out.splitlines()[-1] == (
         "No new calls: none that was announced can still be read in time."
     )
+
+
+def test_a_transcript_found_after_the_deadline_still_says_how_long_it_took(run, source, capsys):
+    source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
+    assert run(now=NOW) == 0
+    source.answers.clear()
+    capsys.readouterr()
+
+    assert run(now=ANNOUNCED + timedelta(hours=74, minutes=30)) == 0
+
+    late = "NVDA 2027Q3: transcript found within 75 hours, after its deadline"
+    out = capsys.readouterr().out.splitlines()
+    assert out[-2:] == [
+        late,
+        "No new calls: none that was announced can still be read in time.",
+    ]
+    # The other calls were announced months ago: when theirs came says nothing.
+    assert len([line for line in out if "transcript found" in line]) == 1
+
+    assert run(now=ANNOUNCED + timedelta(hours=80)) == 0
+    assert late not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("answer", "state"),
+    [
+        (message("Error Message", "Invalid API call."), "the last request failed"),
+        (httpx.Response(503), "the last request failed"),
+    ],
+    ids=["refused", "503"],
+)
+def test_a_failed_request_is_not_called_not_asked_for(run, source, capsys, answer, state):
+    source.answers["NVDA 2027Q3"] = answer
+
+    assert run() == 1
+
+    waits = f"NVDA 2027Q3: waits for its transcript, {state}; in time until {UNTIL}"
+    assert capsys.readouterr().out.splitlines()[-1] == waits
+
+    source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
+    assert run(now=NOW + timedelta(hours=3)) == 0
+    assert "waits for its transcript, not there yet" in capsys.readouterr().out
+
+
+def test_only_a_recent_calls_transcript_says_how_long_it_took(run, capsys):
+    # The first run of all finds the transcripts of 2027Q3 and of 2027Q2, announced in August.
+    assert run(now=DEADLINE) == 0
+
+    lines = [line for line in capsys.readouterr().out.splitlines() if "transcript found" in line]
+    assert lines == ["NVDA 2027Q3: transcript found within 24 hours, after its deadline"]
+
+
+def test_a_request_that_fails_after_an_answered_one_is_what_is_told(run, source, capsys):
+    source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
+    assert run() == 0
+    source.answers["NVDA 2027Q3"] = httpx.Response(503)
+    capsys.readouterr()
+
+    assert run(now=NOW + timedelta(hours=3)) == 1
+
+    assert "waits for its transcript, the last request failed; " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("now", [NOW, DEADLINE], ids=["before", "after"])
+def test_a_quarter_dated_by_its_10_q_has_no_line(run, sec, empty_database, capsys, now):
+    """Its deadline is not known, nor how long after the news its transcript came."""
+    sec.companies[NVDA][1].pop()
+    sec.add_filing(NVDA, "10-Q", "2026-11-17", report="2026-10-25")
+
+    assert run(now=now) == 0
+
+    out = capsys.readouterr().out
+    assert "2027Q3 (no release, dated by its 10-Q)" in out
+    assert out.splitlines()[-1].startswith("No new calls: ")
+    assert "transcript found" not in out
+
+
+def test_a_transcript_the_days_requests_do_not_reach_is_not_asked_for_yet(
+    run, empty_database, capsys
+):
+    with psycopg.connect(empty_database) as conn:
+        store.apply_schema(conn)
+        store.add_company(conn, Company(cik=AMD, ticker="AMD", name="AMD (made up)"))
+        for _ in range(25):
+            store.log_request(conn, AMD, "2025Q1", NOW, answered=True)
+
+    assert run() == 0
+
+    assert "waits for its transcript, not asked for yet; " in capsys.readouterr().out
+
+
+def add_older_quarter(sec) -> None:
+    sec.add_release(NVDA, "2026-05-20", "First quarter.")
+    sec.add_filing(NVDA, "10-Q", "2026-05-20", report="2026-04-26")
+
+
+def refuse_second_quarter(sec) -> None:
+    [accession] = [
+        row["accessionNumber"]
+        for row in sec.companies[NVDA][1]
+        if row["form"] == "8-K" and row["filingDate"] == "2026-08-26"
+    ]
+    sec.serve(f"{sec.folder(NVDA, accession)}{accession}-index.htm", "down", status=503)
+
+
+def test_a_call_waits_when_storing_the_announcement_before_it_failed(run, sec, gemini, capsys):
+    add_older_quarter(sec)
+    refuse_second_quarter(sec)
+
+    assert run() == 1
+
+    assert not [prompt for prompt in gemini.requests if "Third quarter." in prompt]
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"NVDA 2027Q3: waits for the 2027Q2 announcement; in time until {UNTIL}"
+        "; transcript found within 5 hours"
+    )
+
+
+def test_a_call_read_without_its_previous_one_says_so(run, sec, capsys):
+    # Nothing older is stored, so nothing in the store shows that one is missing.
+    refuse_second_quarter(sec)
+
+    assert run() == 1
+
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "NVDA 2027Q3: read in time, without the previous call; transcript found within 5 hours"
+    )
+
+
+def announce_new(database: str, cik: int, ticker: str, at: datetime) -> None:
+    with psycopg.connect(database) as conn:
+        store.apply_schema(conn)
+        store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
+        store.save_announcement(
+            conn,
+            cik,
+            Announcement(
+                ticker=ticker,
+                fiscal_quarter="2026Q4",
+                period_end=at.date() - timedelta(days=20),
+                announced_at=at,
+                accession_number=f"{cik:010d}-26-000099",
+                release_text="Results (made up).",
+            ),
+        )
+
+
+def test_new_calls_are_listed_by_deadline_and_only_for_the_groups(run, empty_database, capsys):
+    now = datetime(2026, 11, 18, 14, tzinfo=UTC)
+    # Entered a day later than NVDA, and listed before it by name.
+    announce_new(empty_database, 777, "ADI", now - timedelta(hours=1))
+    announce_new(empty_database, 778, "AAPL", now - timedelta(hours=1))
+
+    assert run(now=now) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(":")[0] for line in lines[-2:]] == ["NVDA 2027Q3", "ADI 2026Q4"]
+    assert not [line for line in lines if line.startswith("AAPL")]
 
 
 def test_new_calls_that_cannot_be_listed_fail_the_run(run, monkeypatch, capsys):

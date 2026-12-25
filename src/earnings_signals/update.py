@@ -14,7 +14,13 @@ from pydantic import ValidationError
 
 from earnings_signals import call_ingestion, store
 from earnings_signals.announcement_ingestion import ingest_announcements
-from earnings_signals.call_ingestion import count_argument, ingest_calls, print_result
+from earnings_signals.call_ingestion import (
+    TRANSCRIPT_EXPECTED_DAYS,
+    UNREACHED,
+    count_argument,
+    ingest_calls,
+    print_result,
+)
 from earnings_signals.calls import EASTERN, StoredCall, previous_quarter
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.reading import (
@@ -24,7 +30,12 @@ from earnings_signals.reading import (
     incomplete_calls,
     read_stored_calls,
 )
-from earnings_signals.readings import stored_calls
+from earnings_signals.readings import (
+    find_announcements,
+    find_release,
+    stored_calls,
+    stored_readings,
+)
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.trading_calendar import in_time_deadline, is_new_call
 from stock_agent import answering, db
@@ -133,9 +144,11 @@ def main(
 
 
 def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime) -> int:
-    """A line for each New Call, the first deadline first. Returns the exit code."""
+    """A line for each New Call, the first deadline first, and before them one for each transcript
+    this run found after its deadline. Returns the exit code."""
     try:
         with db.connect(settings.database_url) as conn:
+            late = _found_late(conn, started)
             lines = _new_calls(conn, started, now)
     except (db.DatabaseUnreachable, Failure) as error:
         _complain(error)
@@ -143,19 +156,50 @@ def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime)
     except psycopg.Error as error:
         _complain(f"the database could not list the new calls ({first_line(error)})")
         return 1
-    print("\n".join(lines) or "No new calls: none that was announced can still be read in time.")
+    lines = lines or ["No new calls: none that was announced can still be read in time."]
+    print("\n".join([*late, *lines]))
     return 0
+
+
+def _recent_calls(conn: psycopg.Connection, started: datetime) -> list[tuple[StoredCall, datetime]]:
+    """The groups' calls announced while a transcript could still be expected, and when. Without a
+    quarter that has no release: it is dated by its 10-Q or 10-K, which can come weeks after the
+    news. Raises Failure."""
+    since = started - timedelta(days=TRANSCRIPT_EXPECTED_DAYS)
+    return [
+        (call, call.announced_at)
+        for call in stored_calls(conn, None)
+        if call.announced_at is not None
+        and call.announced_at > since
+        and group_of(call.ticker) is not None
+        and find_release(conn, call.ticker, call.fiscal_quarter) is not None
+    ]
+
+
+def _was_new(announced_at: datetime, started: datetime) -> bool:
+    """Whether a call was a New Call during the run, also one announced since it started."""
+    return is_new_call(announced_at, max(announced_at, started))
+
+
+def _found_late(conn: psycopg.Connection, started: datetime) -> list[str]:
+    """The transcripts this run found of calls that were no longer New Calls, without which the
+    source would look faster than it is. Raises Failure."""
+    lines = []
+    for call, announced_at in _recent_calls(conn, started):
+        if not call.has_transcript or _was_new(announced_at, started):
+            continue
+        _, found_at = store.transcript_checks(conn, call.ticker)[call.fiscal_quarter]
+        if found_at >= started:
+            found = _found(announced_at, found_at)
+            lines.append(f"{call.ticker} {call.fiscal_quarter}: {found}, after its deadline")
+    return lines
 
 
 def _new_calls(conn: psycopg.Connection, started: datetime, now: datetime) -> list[str]:
     """Raises Failure."""
     new = []
-    for call in stored_calls(conn, None):
-        announced_at = call.announced_at
-        if announced_at is None or group_of(call.ticker) is None:
-            continue
-        # Also a call announced since the run started, or whose deadline passed meanwhile.
-        if is_new_call(announced_at, max(announced_at, started)):
+    for call, announced_at in _recent_calls(conn, started):
+        if _was_new(announced_at, started):
             deadline = in_time_deadline(announced_at)
             line = _describe(conn, call, announced_at, deadline, now)
             new.append((deadline, call.ticker, line))
@@ -173,23 +217,45 @@ def _describe(
     check = store.transcript_checks(conn, call.ticker).get(call.fiscal_quarter)
     if read_at is not None:
         state = "read in time" if announced_at <= read_at < deadline else "read, but not in time"
+        reading = stored_readings(conn).get((call.ticker, call.fiscal_quarter))
+        if reading is not None and not reading.had_previous_call:
+            state += ", without the previous call"
     else:
         until = "in time until" if now < deadline else "too late since"
-        state = f"{_waits_for(conn, call, asked=check is not None)}; {until} {_clocks(deadline)}"
+        state = f"{_waits_for(conn, call)}; {until} {_clocks(deadline)}"
     found = ""
     if check is not None and call.has_transcript:
-        # Never less than an hour: "within" must stay true.
-        hours = max(1, math.ceil((check[1] - announced_at) / timedelta(hours=1)))
-        found = f"; transcript found within {hours} {'hour' if hours == 1 else 'hours'}"
+        found = f"; {_found(announced_at, check[1])}"
     return f"{call.ticker} {call.fiscal_quarter}: {state}{found}"
 
 
-def _waits_for(conn: psycopg.Connection, call: StoredCall, *, asked: bool) -> str:
+def _found(announced_at: datetime, found_at: datetime) -> str:
+    # Never less than an hour: "within" must stay true.
+    hours = max(1, math.ceil((found_at - announced_at) / timedelta(hours=1)))
+    return f"transcript found within {hours} {'hour' if hours == 1 else 'hours'}"
+
+
+def _waits_for(conn: psycopg.Connection, call: StoredCall) -> str:
     if not call.has_transcript:
-        return f"waits for its transcript, {'not there yet' if asked else 'not asked for yet'}"
+        return f"waits for its transcript, {_last_request(conn, call)}"
     if any(incomplete_calls(conn, [call])):
-        return f"waits for the {previous_quarter(call.fiscal_quarter)} transcript"
+        previous = previous_quarter(call.fiscal_quarter)
+        announced = {a.fiscal_quarter for a in find_announcements(conn, call.ticker)}
+        what = "transcript" if previous in announced else "announcement"
+        return f"waits for the {previous} {what}"
     return "ready to read"
+
+
+def _last_request(conn: psycopg.Connection, call: StoredCall) -> str:
+    """What the last request for the call's missing transcript led to."""
+    history = store.request_history(conn, call.ticker)
+    asked = history.get(call.fiscal_quarter)
+    unreached = history.get(call.fiscal_quarter + UNREACHED)
+    if unreached is not None and (asked is None or unreached.last_asked > asked.last_asked):
+        return "the last request failed"
+    if asked is None:
+        return "not asked for yet"
+    return "the last request failed" if asked.failures_since else "not there yet"
 
 
 def _clocks(moment: datetime) -> str:
