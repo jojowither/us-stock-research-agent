@@ -12,7 +12,7 @@ import pytest
 from signals_fixtures import call
 
 from earnings_signals import call_ingestion, store
-from earnings_signals.calls import Announcement, EpsResult, previous_quarter
+from earnings_signals.calls import EASTERN, Announcement, EpsResult, previous_quarter
 from earnings_signals.groups import Group, companies
 from stock_agent.db import Company
 
@@ -877,6 +877,24 @@ def test_older_work_leaves_a_request_for_each_new_call_without_a_transcript(
     assert run("--limit", "8", now=start + timedelta(hours=3)) == 0
     assert source.asked == ["MSFT 2027Q3", "OKLO 2027Q3"]
     assert "kept" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "asked"),
+    [pytest.param(20, 59, 3, id="kept"), pytest.param(21, 0, 4, id="too late to use it")],
+)
+def test_a_request_is_kept_only_while_a_later_run_that_day_can_use_it(
+    nvidia, run, source, hour, minute, asked
+):
+    """The Airflow DAG runs at 21:00 in New York, and the next request for the call may be made 3
+    hours later, from the next day's requests."""
+    announce(nvidia, "MSFT", 2, newest=JUST_ANNOUNCED)
+    source.answers["MSFT 2027Q3"] = no_transcript("MSFT", "2027Q3")
+    now = JUST_ANNOUNCED.astimezone(EASTERN).replace(hour=hour, minute=minute)
+
+    assert run("--limit", "4", now=now) == 0
+
+    assert len(source.asked) == asked
 
 
 def test_nothing_is_kept_for_a_new_call_whose_transcript_was_found(nvidia, run, source, capsys):

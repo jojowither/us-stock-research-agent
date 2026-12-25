@@ -1,5 +1,7 @@
 """The rules about calls and their numbers that Ingestion, the reading and the validation share."""
 
+import subprocess
+import sys
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -44,3 +46,10 @@ def test_a_nearer_eps_result_without_both_numbers_does_not_match(eps_result, mis
 
 def test_the_eps_numbers_are_the_report_and_the_estimate(eps_result):
     assert eps_result.numbers == (Decimal("1.10"), Decimal("1.00"))
+
+
+@pytest.mark.parametrize("module", ["published", "validation_report", "checks", "call_state"])
+def test_a_module_can_be_imported_first(module):
+    """Other tests import `store` before them, which would hide a circular import."""
+    command = [sys.executable, "-c", f"import earnings_signals.{module}"]
+    assert subprocess.run(command, capture_output=True, text=True).stderr == ""

@@ -181,15 +181,17 @@ def test_a_dry_run_asks_nothing_and_says_what_each_step_would_do(
 
 
 def test_a_dry_run_keeps_the_requests_a_run_would_keep(run, source, empty_database, capsys):
+    # 04:20 in New York, so that a later run that day can still use the request.
+    morning = NOW + timedelta(hours=7)
     source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
-    assert run() == 0
+    assert run(now=morning) == 0
     with psycopg.connect(empty_database) as conn:
         conn.execute("DELETE FROM earnings.source_requests")
         for _ in range(24):
-            store.log_request(conn, AMD, "2025Q1", NOW, answered=True)
+            store.log_request(conn, AMD, "2025Q1", morning, answered=True)
     capsys.readouterr()
 
-    assert run("--dry-run", now=NOW + timedelta(hours=1)) == 0
+    assert run("--dry-run", now=morning + timedelta(hours=1)) == 0
 
     assert (
         "Would ask Alpha Vantage for 0 of 2 missing items, with 1 of today's requests left; "

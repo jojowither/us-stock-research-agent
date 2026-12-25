@@ -5,8 +5,7 @@ from enum import StrEnum
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from earnings_signals.calls import FiscalQuarter
-from earnings_signals.published import EpsAgainstEstimate
+from earnings_signals.calls import EpsAgainstEstimate, FiscalQuarter
 from earnings_signals.signals import Guidance, SignalKind
 from stock_agent.facts import Ticker
 

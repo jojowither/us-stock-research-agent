@@ -5,7 +5,6 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 
 import psycopg
 from pydantic import BaseModel, Field, ValidationError
@@ -14,6 +13,7 @@ from earnings_signals import store, trading_calendar
 from earnings_signals.calls import (
     EASTERN,
     Announcement,
+    EpsAgainstEstimate,
     EpsResult,
     FiscalQuarter,
     eastern_date,
@@ -39,11 +39,6 @@ from stock_agent.passing import Failure
 # Long enough before an announcement to hold the 21 closes its Trading Cost needs, the last of
 # which its reaction starts from.
 DAYS_BEFORE = timedelta(days=45)
-
-
-class EpsAgainstEstimate(BaseModel):
-    reported: Decimal
-    estimated: Decimal
 
 
 class PublishedNumbers(BaseModel):

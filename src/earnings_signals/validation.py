@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from earnings_signals import macro_events, store
 from earnings_signals.calls import (
     Announcement,
+    EpsAgainstEstimate,
     EpsResult,
     FiscalQuarter,
     eastern_date,
@@ -23,7 +24,6 @@ from earnings_signals.calls import (
 )
 from earnings_signals.checks import check_results, improvement_between
 from earnings_signals.groups import VALIDATION_GROUP
-from earnings_signals.published import EpsAgainstEstimate
 from earnings_signals.readings import instructions_hash, require_tables
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,

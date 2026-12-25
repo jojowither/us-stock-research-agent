@@ -35,7 +35,7 @@ from earnings_signals.calls import (
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.signals import VALIDATED_FROM
-from earnings_signals.trading_calendar import is_new_call
+from earnings_signals.trading_calendar import in_time_deadline, is_new_call
 from stock_agent import db
 from stock_agent.db import Company
 from stock_agent.error_text import first_line
@@ -103,8 +103,8 @@ class _Work:
 
     # The most useful first.
     items: list[_Item] = field(default_factory=list)
-    # The New Calls whose transcript is not stored. Each may be asked for again later today, so
-    # older work leaves a request for each.
+    # The New Calls whose transcript may have to be asked for again later today, so older work
+    # leaves a request for each.
     awaited: set[tuple[str, FiscalQuarter]] = field(default_factory=set)
 
 
@@ -318,7 +318,7 @@ def _missing_from(
     now: datetime,
 ) -> tuple[list[tuple[_Place, _Item]], set[tuple[str, FiscalQuarter]]]:
     """The Company's due items, each with its place in the order of work, and its New Calls
-    without a stored transcript."""
+    whose transcript a later run today may still have to ask for."""
     history = store.request_history(conn, company.ticker)
     checks = store.transcript_checks(conn, company.ticker)
     newest_first = announcements[::-1][: QUARTERS[group]]
@@ -332,7 +332,6 @@ def _missing_from(
     # A New Call is read only once its previous call was asked for.
     needed = new_quarters | {previous_quarter(quarter) for quarter in new_quarters}
     stored = {quarter for quarter, (found, _) in checks.items() if found}
-    awaited = {(company.ticker, quarter) for quarter in new_quarters - stored}
     items: list[tuple[int, _Item]] = []
     for rank, announcement in zip(_TRANSCRIPT_RANKS[group], newest_first, strict=False):
         quarter = announcement.fiscal_quarter
@@ -352,7 +351,25 @@ def _missing_from(
         for rank, item in items
         if _back_off_is_over(history.get(item.name), now, item.for_new_call)
     ]
+    due_quarters = {item.quarter for _, item in due}
+    awaited = set()
+    for call in new:
+        quarter = call.fiscal_quarter
+        if quarter in stored:
+            continue
+        check, past = checks.get(quarter), history.get(quarter)
+        asked = [moment for moment in (check and check[1], past and past.last_asked) if moment]
+        # One that is due is asked for in this run.
+        last_asked = now if quarter in due_quarters else max(asked, default=now)
+        last_use = min(_next_midnight(now), in_time_deadline(call.announced_at))
+        if last_asked + NEW_CALL_RECHECK < last_use:
+            awaited.add((company.ticker, quarter))
     return due, awaited
+
+
+def _next_midnight(now: datetime) -> datetime:
+    """When Alpha Vantage counts a new day's requests."""
+    return datetime.combine(eastern_date(now) + timedelta(days=1), datetime.min.time(), EASTERN)
 
 
 def _place(history: dict[str, store.RequestHistory], item: _Item, rank: int) -> _Place:

@@ -22,6 +22,7 @@ from test_signals_ui import (
     words,
 )
 
+from earnings_signals.returns import BETA_DAYS
 from earnings_signals.signals import FLAG_SCORE, WEIGHTS, Guidance, SignalKind
 from earnings_signals.validation import baseline_avoids, rules_avoiding
 from earnings_signals.validation_report import Check, ValidationReport
@@ -304,7 +305,7 @@ def test_the_definitions_say_how_to_work_the_decisions_out(api):
     for kind, weight in WEIGHTS.items():
         assert f"{names[kind]} {weight}" in text
     assert "at least two of these three" in text
-    assert "120 trading days" in text
+    assert f"{BETA_DAYS} trading days" in text
     assert "A missing estimate is no warning" in text
     assert (
         "Without announcing peers leaves out those that announced from the announcement to the "

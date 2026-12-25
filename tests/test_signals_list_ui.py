@@ -41,7 +41,7 @@ def test_an_unread_call_is_listed_with_its_state_and_no_score(api):
         ("ready_to_read", "Its transcript is stored", "`uv run signals-update`"),
         (
             "waiting_for_previous_transcript",
-            "It waits for the transcript of the previous fiscal quarter",
+            "the transcript or the announcement of the previous fiscal quarter",
             "`uv run signals-update`",
         ),
         ("waiting_for_transcript", "It waits for its transcript", "`uv run signals-update`"),

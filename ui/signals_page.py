@@ -36,8 +36,9 @@ GUIDANCE = {
 # What an unread call waits for, and what to run.
 NEXT_STEPS = {
     "ready_to_read": "Its transcript is stored. `uv run signals-update` reads it.",
-    "waiting_for_previous_transcript": "It waits for the transcript of the previous fiscal "
-    "quarter, which shows what is new in this one. `uv run signals-update` asks for it.",
+    "waiting_for_previous_transcript": "It waits for the transcript or the announcement of the "
+    "previous fiscal quarter, which shows what is new in this one. `uv run signals-update` looks "
+    "for it.",
     "waiting_for_transcript": "It waits for its transcript. `uv run signals-update` asks for it "
     "and reads the call once it is there.",
     "no_transcript_expected": "No transcript is expected any more: the source had none in the "
