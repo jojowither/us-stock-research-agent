@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.coming_calls import ComingCalls, find_coming_calls
+from earnings_signals.freshness import Freshness, find_freshness
 from earnings_signals.groups import Group, companies, group_of, industry_of
 from earnings_signals.listed_calls import (
     CompanyCall,
@@ -233,6 +234,13 @@ def signals_router(database_url: str) -> APIRouter:
         what is known from its last quarter."""
         with _earnings_tables(database_url) as conn:
             return find_coming_calls(conn, datetime.now(UTC))
+
+    @router.get("/freshness")
+    def freshness() -> Freshness:
+        """When announcements were last looked for and until when prices are stored, and the
+        Companies for which either is behind."""
+        with _earnings_tables(database_url) as conn:
+            return find_freshness(conn, datetime.now(UTC))
 
     @router.get("/validation", responses={404: {"description": "No validation computed yet."}})
     def validation() -> ValidationReport:

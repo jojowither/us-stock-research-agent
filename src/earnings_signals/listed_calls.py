@@ -284,6 +284,7 @@ class StoredCompany:
             ),
             call.release_guidance if call is not None and is_of_it else None,
             None if published.eps is None else published.eps.reported,
+            announcement,
         )
 
 

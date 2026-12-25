@@ -69,7 +69,7 @@ def backup_name(moment: datetime) -> str:
 def run(empty_database, sec, source, gemini, release_gemini, backups, monkeypatch):
     """Run the command with only NVDA and AMD in the groups."""
     listed = {"validation": ["NVDA", "AMD"], "watch": []}
-    for module in ("announcement_ingestion", "call_ingestion", "update"):
+    for module in ("announcement_ingestion", "call_ingestion", "freshness", "update"):
         monkeypatch.setattr(f"earnings_signals.{module}.companies", listed.__getitem__)
     sec.add_company(AMD, "AMD")
     sec.add_filing(AMD, "10-Q", "2026-08-05", report="2026-06-30")
@@ -703,7 +703,7 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
 
     assert sec.requests
     captured = capsys.readouterr()
-    assert captured.out.startswith("Backed up 13 tables, ")
+    assert captured.out.startswith("Backed up 14 tables, ")
     # The stand-in, of the same day.
     assert captured.err == (
         f"signals-update: old backups that cannot be read were kept: {backup_name(NOW)}\n"
@@ -777,3 +777,20 @@ def test_a_backup_dated_in_the_future_does_not_stand_in_for_todays(run, backups,
     assert capsys.readouterr().err == (
         f"signals-update: ignored, because dated in the future: {future}\n"
     )
+
+
+def test_a_run_says_when_it_looked_and_a_later_dry_run_that_this_was_long_ago(run, capsys):
+    assert run() == 0
+    looked = "2026-11-17 21:20 US Eastern (2026-11-18 10:20 Taiwan)"
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index(f"Announcements were last looked for on {looked}.")
+    assert lines[at + 1 :][:1] == [
+        "Warning: no share prices are stored; run `uv run stock-ingest-prices`.",
+    ]
+
+    assert run("--dry-run", now=NOW + timedelta(hours=25)) == 0
+
+    assert (
+        f"Warning: announcements were last looked for on {looked}, more than 24 hours ago, so new "
+        "ones may be missing."
+    ) in capsys.readouterr().out.splitlines()

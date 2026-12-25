@@ -176,6 +176,10 @@ _Avoid_: Overnight return, jump, slippage
 The estimated cost, in percent, of buying and later selling one share position, from the share's volatility and trading volume. An assumption, not a measurement.
 _Avoid_: Commission, fee, slippage (each is only a part)
 
+**Uncertain EPS**:
+A reported EPS from the outside source that is neither the GAAP nor the non-GAAP figure of the Company's own Earnings Release, or a figure of that release that only the model calls GAAP or non-GAAP. It is marked where it is shown and counted in the Validation Report; no result changes.
+_Avoid_: Wrong EPS
+
 **Validation Report**:
 The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.
 _Avoid_: Backtest, performance report

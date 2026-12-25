@@ -4,7 +4,7 @@ shares that then lagged their Peers (ADR 0008). It reads Postgres only."""
 import argparse
 import sys
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -34,6 +34,8 @@ from earnings_signals.release_numbers import (
     COMPARED_WITHIN,
     EpsBasis,
     OutlookState,
+    eps_basis,
+    eps_basis_not_stated,
     next_quarter_change,
     next_quarter_not_compared,
     outlook_state,
@@ -142,6 +144,10 @@ class MeasuredCall:
     # The SEC accepted the release on a later day than the EPS source says it was reported, so
     # the reaction may start after the news.
     accepted_later: bool
+    # The source's EPS is neither of the Company's own two figures.
+    eps_is_neither: bool
+    # The release does not say whether one of the two is GAAP.
+    eps_basis_not_stated: bool
     model: str
 
     def return_at(self, horizon: int) -> float | None:
@@ -528,6 +534,8 @@ def _measure_call(
         peer_announced=bool(announced_peers),
         pre_market_start=pre_market_start,
         accepted_later=accepted_later,
+        eps_is_neither=eps_basis(None if eps is None else eps[0], release) is EpsBasis.NEITHER,
+        eps_basis_not_stated=bool(eps_basis_not_stated(release, announcement)),
         model=reading.model,
     )
 
@@ -863,6 +871,12 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"{_counts(not_at_secondary)}.",
         f"Without a matching EPS result, counted as not negative: "
         f"{sum(call.eps_missing for call in calls)} of {len(calls)}.",
+        "Uncertain EPS: the source's reported figure is neither the GAAP nor the non-GAAP figure "
+        "of the Company's own release, so it may not compare with the estimate. The baseline uses "
+        f"it as it is: {_calls_with(calls, lambda call: call.eps_is_neither)}.",
+        "Uncertain EPS: the release does not say whether a figure of its own is GAAP or non-GAAP, "
+        "so that is the model's word alone: "
+        f"{_calls_with(calls, lambda call: call.eps_basis_not_stated)}.",
         f"With a Peer announcing between the announcement and the {MAIN_HORIZON}-day exit: "
         f"{sum(call.peer_announced for call in calls)} of {len(calls)}.",
         f"Published before the open but accepted by the SEC later, so the reaction starts from "
@@ -890,6 +904,17 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "A Check that measures fewer calls than the main result differs from it in its calls too, "
         "not only in its rule.",
     ]
+
+
+# A note names the calls it counts up to this many.
+NAMED_CALLS = 10
+
+
+def _calls_with(calls: Sequence[MeasuredCall], holds: Callable[[MeasuredCall], bool]) -> str:
+    """ "2 of 9 (NVDA 2027Q3, AMD 2026Q4)"."""
+    names = [f"{call.result.ticker} {call.result.fiscal_quarter}" for call in calls if holds(call)]
+    named = f" ({', '.join(sorted(names))})" if 0 < len(names) <= NAMED_CALLS else ""
+    return f"{len(names)} of {len(calls)}{named}"
 
 
 def _check_notes(checks: Sequence[CheckResult], measured: Sequence[CallResult]) -> list[str]:

@@ -1620,6 +1620,35 @@ def test_the_notes_say_how_much_each_check_on_the_release_tested(conn, capsys):
     ) in report.notes
 
 
+def test_the_notes_name_the_calls_whose_eps_is_uncertain(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    for ticker in ("NVDA", "AMD", "TXN", "INTC"):
+        market.announce(ticker, MONDAYS[0], eps="0.90")
+    market.read_release("NVDA", own_eps("0.90", "1.20"))
+    market.read_release("AMD", own_eps("0.70", "1.20"))
+    market.read_release("TXN", own_eps("0.70"))
+    # Its release has a non-GAAP figure and does not say which one "0.90" is.
+    conn.execute(
+        "UPDATE earnings.announcements SET release_text = 'EPS was $0.90. Our non-GAAP measures.'"
+        " WHERE cik = %s",
+        (CIKS["INTC"],),
+    )
+    market.read_release("INTC", {"eps_gaap": Amount(value=Decimal("0.90"), quote="EPS was $0.90.")})
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    notes = latest_report(conn).notes
+    assert (
+        "Uncertain EPS: the source's reported figure is neither the GAAP nor the non-GAAP figure "
+        "of the Company's own release, so it may not compare with the estimate. The baseline uses "
+        "it as it is: 2 of 4 (AMD 2026Q2, TXN 2026Q2)."
+    ) in notes
+    [not_stated] = [note for note in notes if "the model's word alone" in note]
+    # NVDA's and AMD's releases never say non-GAAP, yet a non-GAAP figure was read in them.
+    assert not_stated.endswith(": 3 of 4 (AMD 2026Q2, INTC 2026Q2, NVDA 2026Q2).")
+
+
 def test_a_call_whose_scope_has_probably_changed_is_left_out_of_its_check_by_name(conn, capsys):
     market = Market(conn, last=date(2026, 5, 12))
     for ticker in ("NVDA", "AMD", "TXN"):
@@ -1711,8 +1740,9 @@ def test_a_release_reading_that_does_not_count_is_not_known(conn, changes):
 
 
 def other_notes(report: ValidationReport) -> list[str]:
-    """Those that do not count what a Check used."""
-    return [note for note in report.notes if not note.startswith("Check ")]
+    """Those that do not rest on a Release Reading."""
+    own = ("Check ", "Uncertain EPS: ")
+    return [note for note in report.notes if not note.startswith(own)]
 
 
 def test_the_main_result_is_the_same_with_and_without_release_readings(conn):

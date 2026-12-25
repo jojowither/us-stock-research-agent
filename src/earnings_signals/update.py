@@ -8,7 +8,6 @@ import asyncio
 import math
 import sys
 from datetime import UTC, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
@@ -22,8 +21,9 @@ from earnings_signals.call_ingestion import (
     ingest_calls,
     print_result,
 )
-from earnings_signals.calls import EASTERN, StoredCall, previous_quarter
+from earnings_signals.calls import StoredCall, previous_quarter
 from earnings_signals.estimates import EXPECTED_DAYS_AHEAD
+from earnings_signals.freshness import clocks, describe, find_freshness
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.reading import (
     Clock,
@@ -51,8 +51,6 @@ COMMAND = "signals-update"
 DEFAULT_READINGS = 15
 # How old a call can be for its late transcript to have a line of its own.
 LATE_FOR = timedelta(days=60)
-# Where the developer who runs the command lives.
-TAIWAN = ZoneInfo("Asia/Taipei")
 
 
 class UpdateSettings(SecSettings, CallIngestSettings, TracedReadingSettings):
@@ -132,7 +130,12 @@ def main(
         announced = 0
     else:
         announced = ingest_announcements(
-            [], settings, command=COMMAND, transport=sec_transport, request_gap=sec_gap
+            [],
+            settings,
+            command=COMMAND,
+            transport=sec_transport,
+            request_gap=sec_gap,
+            clock=clock,
         )
     fetched = print_result(
         lambda: ingest_calls(
@@ -160,10 +163,11 @@ def main(
 
 
 def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime) -> int:
-    """A line for each New Call, the first deadline first, and before them one for each transcript
-    this run found after its deadline. Returns the exit code."""
+    """How old the stored data is now, then a line for each transcript this run found after its
+    deadline and one for each New Call, the first deadline first. Returns the exit code."""
     try:
         with db.connect(settings.database_url) as conn:
+            fresh = describe(find_freshness(conn, now))
             late = _found_late(conn, started)
             lines = _new_calls(conn, started, now)
     except (db.DatabaseUnreachable, Failure) as error:
@@ -173,7 +177,7 @@ def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime)
         _complain(f"the database could not list the new calls ({first_line(error)})")
         return 1
     lines = lines or ["No new calls: none that was announced can still be read in time."]
-    print("\n".join([*late, *lines]))
+    print("\n".join([*fresh, *late, *lines]))
     return 0
 
 
@@ -240,12 +244,12 @@ def _describe(
     if chosen is not None and chosen.standing is Standing.MISSED_A_TEXT:
         state = (
             f"read without a text that is stored now, so it is read again; {until} "
-            f"{_clocks(deadline)}"
+            f"{clocks(deadline)}"
         )
     elif chosen is not None and not chosen.counts:
         state = (
             f"its reading does not count ({chosen.standing.replace('_', ' ')}); "
-            f"`signals-read --redo` reads it again, {until} {_clocks(deadline)}"
+            f"`signals-read --redo` reads it again, {until} {clocks(deadline)}"
         )
     elif chosen is not None:
         in_time = chosen.in_time(announced_at, entry_day(announced_at))
@@ -253,7 +257,7 @@ def _describe(
         if chosen.reading is not None and not chosen.reading.had_previous_call:
             state += ", without the previous call"
     else:
-        state = f"{_waits_for(conn, call)}; {until} {_clocks(deadline)}"
+        state = f"{_waits_for(conn, call)}; {until} {clocks(deadline)}"
     found = ""
     if check is not None and call.has_transcript:
         found = f"; {_found(announced_at, check[1])}"
@@ -287,11 +291,6 @@ def _last_request(conn: psycopg.Connection, call: StoredCall) -> str:
     if asked is None:
         return "not asked for yet"
     return "the last request failed" if asked.failures_since else "not there yet"
-
-
-def _clocks(moment: datetime) -> str:
-    eastern, taiwan = moment.astimezone(EASTERN), moment.astimezone(TAIWAN)
-    return f"{eastern:%Y-%m-%d %H:%M} US Eastern ({taiwan:%Y-%m-%d %H:%M} Taiwan)"
 
 
 def _complain(problem: object) -> None:

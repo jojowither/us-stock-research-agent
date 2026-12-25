@@ -89,6 +89,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/signals/freshness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Freshness
+         * @description When announcements were last looked for and until when prices are stored, and the
+         *     Companies for which either is behind.
+         */
+        get: operations["freshness_signals_freshness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/signals/validation": {
         parameters: {
             query?: never;
@@ -532,6 +553,43 @@ export interface components {
          * @enum {string}
          */
         FigureName: "revenue" | "eps_gaap" | "eps_non_gaap" | "next_quarter_revenue" | "next_quarter_eps_gaap" | "next_quarter_eps_non_gaap" | "year_revenue" | "year_eps_gaap" | "year_eps_non_gaap";
+        /**
+         * Freshness
+         * @description Until when the announcements and prices of both groups are stored.
+         */
+        Freshness: {
+            /**
+             * Companies
+             * @description Companies in both groups together.
+             */
+            companies: number;
+            /**
+             * Looked For At
+             * @description When announcements of any Company were last looked for, also when there was nothing new. Null when that is not known.
+             */
+            looked_for_at: string | null;
+            /**
+             * Not Looked For
+             * @description Companies whose announcements were not looked for in the last 24 hours, or whose last try failed before that; a new one may be missing.
+             */
+            not_looked_for: string[];
+            /**
+             * Prices Until
+             * @description The last Trading Day any Company has a price of. Null without prices.
+             */
+            prices_until: string | null;
+            /**
+             * Prices Due Until
+             * Format: date
+             * @description The last finished Trading Day. A day counts as finished from midnight in New York, since its prices only arrive during the evening.
+             */
+            prices_due_until: string;
+            /**
+             * Prices Behind
+             * @description Companies without a price of `prices_due_until` or a later day.
+             */
+            prices_behind: string[];
+        };
         /**
          * Group
          * @enum {string}
@@ -1022,6 +1080,12 @@ export interface components {
             /** @description Which of the two the reported EPS of the published numbers is. */
             eps_basis: components["schemas"]["EpsBasis"];
             /**
+             * Eps Basis Not Stated
+             * @description Those of `eps_gaap` and `eps_non_gaap` whose basis the release does not state: which of the two it is, is the model's word alone.
+             * @default []
+             */
+            eps_basis_not_stated: components["schemas"]["FigureName"][];
+            /**
              * Refused
              * @description Figures the reading gave that did not match their quotes.
              * @default []
@@ -1491,6 +1555,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComingCalls"];
+                };
+            };
+            /** @description The earnings data cannot be read; `detail` says why. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    freshness_signals_freshness_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Freshness"];
                 };
             };
             /** @description The earnings data cannot be read; `detail` says why. */

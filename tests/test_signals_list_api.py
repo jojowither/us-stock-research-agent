@@ -178,6 +178,7 @@ NOTHING_READ = {
     "eps_gaap": None,
     "eps_non_gaap": None,
     "eps_basis": "not_known",
+    "eps_basis_not_stated": [],
     "refused": [],
     "gives_outlook": None,
 }

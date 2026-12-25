@@ -4,6 +4,7 @@ import type {
   CallSignal,
   ComingCall,
   ComingCalls,
+  Freshness,
   LatestCalls,
   ListedCall,
   PublishedNumbers,
@@ -17,12 +18,22 @@ export const noLinks: StoryLinks = {
   open: () => {},
 };
 
+export const allFresh: Freshness = {
+  companies: 90,
+  looked_for_at: "2027-01-27T00:10:00Z",
+  not_looked_for: [],
+  prices_until: "2027-01-26",
+  prices_due_until: "2027-01-25",
+  prices_behind: [],
+};
+
 export const nothingPublished: PublishedNumbers = { reported_earlier: false };
 
 /** What the API says of a release without a Release Reading. */
 export const nothingReleased: ReleaseNumbers = {
   outlook: "not_known",
   eps_basis: "not_known",
+  eps_basis_not_stated: [],
   refused: [],
 };
 

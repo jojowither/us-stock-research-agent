@@ -7,7 +7,7 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from enum import IntEnum
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
@@ -95,6 +95,7 @@ def ingest_announcements(
     command: str = COMMAND,
     transport: httpx.BaseTransport | None = None,
     request_gap: float = SEC_REQUEST_GAP,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
     """Store the latest Earnings Releases of `tickers`, or of both groups when it is empty, with a
     line for each Company. Failures are printed under `command`'s name. Returns the exit code."""
@@ -120,7 +121,10 @@ def ingest_announcements(
         failed = False
         for ticker in tickers or [t for group in Group for t in companies(group)]:
             try:
-                outcome = _ingest(sec, conn, _company(listed, ticker))
+                company, asked_at = _company(listed, ticker), clock()
+                outcome = _ingest(sec, conn, company)
+                if not outcome.failures:
+                    _save_look(conn, company.cik, asked_at)
             except IngestionFailure as error:
                 _complain(command, f"{ticker}: {error}")
                 failed = True
@@ -278,6 +282,14 @@ def _remove(conn: psycopg.Connection, cik: int, quarter: FiscalQuarter) -> None:
             "DELETE FROM earnings.announcements WHERE cik = %s AND fiscal_quarter = %s",
             (cik, quarter),
         )
+
+
+def _save_look(conn: psycopg.Connection, cik: int, asked_at: datetime) -> None:
+    """Only for a Company without a failure: with one, a new release may still be missing."""
+    try:
+        store.save_look(conn, cik, asked_at)
+    except psycopg.Error as error:
+        raise _database_failure("could not record that it was looked at", error) from error
 
 
 def _database_failure(what: str, error: psycopg.Error) -> IngestionFailure:
