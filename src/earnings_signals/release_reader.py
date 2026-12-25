@@ -40,7 +40,7 @@ OUTPUT_RETRIES = 1
 # Copying needs little thought, and left alone the model thought for up to 20,000 tokens about one
 # release. The most an answer may have, thinking included; one cut off there is a failure and is
 # not asked for again.
-MAX_OUTPUT_TOKENS = 8_000
+MAX_OUTPUT_TOKENS = 4_000
 SETTINGS = ModelSettings(thinking="low", max_tokens=MAX_OUTPUT_TOKENS)
 
 # As with the call's reader, the command passes the model and the instructions.

@@ -103,9 +103,9 @@ CHARACTERS_PER_TOKEN = 4
 # Thinking included, for the estimate before a run: the average of five real calls read by
 # Gemini 3.8 Flash on 2026-12-24, which had 33,000 input tokens each.
 OUTPUT_TOKENS_PER_CALL = 3_600
-# The same for a Release Reading: the average of eight real releases read on 2026-12-25, which had
-# 11,500 input tokens each.
-OUTPUT_TOKENS_PER_RELEASE = 2_400
+# The same for a Release Reading: the average of ten real releases read on 2026-12-25, which had
+# 11,000 input tokens each.
+OUTPUT_TOKENS_PER_RELEASE = 350
 # A release that fails this often is left alone until it, the model or the instructions change.
 MAX_RELEASE_TRIES = 2
 

@@ -308,12 +308,14 @@ def test_one_end_of_a_range_is_not_the_outlook():
     assert next_revenue(sentence, sentence, "$480") is None
 
 
-def test_one_end_in_a_cell_of_its_own_is_found_by_the_range_a_sentence_gives():
+def test_two_cells_are_one_range_if_the_release_prints_it_in_words():
     row = "Non-GAAP diluted earnings per share $1.05 $1.15"
     table = f"Reconciliation of Fourth Quarter Fiscal 2027 Guidance\n{row}\n"
     assert next_eps(table, row, "$1.05") == between("1.05", "1.05")
+    assert next_eps(table, row, "$1.05 $1.15") is None
 
     text = f"We expect non-GAAP earnings per diluted share of $1.05 to $1.15.\n{table}"
+    assert next_eps(text, row, "$1.05 $1.15") == between("1.05", "1.15")
     assert next_eps(text, row, "$1.05") is None
     assert next_eps(text, row, "$1.15") is None
 
@@ -367,6 +369,31 @@ def test_an_empty_cell_is_zero():
 
     assert reported_eps(text, row, "$ \u2014") == Decimal(0)
     assert reported_eps(text, row, "$0.05") is None
+
+
+@pytest.mark.parametrize(
+    ("words", "figure"),
+    [
+        ("revenue of $480 million, +/- $15 million", "$15 million"),
+        ("revenue of $480 million, including $15 million from Partco", "$15 million"),
+        ("revenue to increase by $15 million", "$15 million"),
+        ("revenue to grow $15 million", "$15 million"),
+    ],
+)
+def test_what_is_only_added_or_within_is_not_the_figure(words, figure):
+    sentence = f"For the fourth quarter of fiscal 2027, we expect {words}."
+
+    assert next_revenue(sentence, sentence, figure) is None
+
+
+def test_a_figure_with_plus_or_minus_in_the_line_below_is_not_taken_without_it():
+    text = """Fourth Quarter Fiscal 2027 Outlook
+(in millions)
+Revenue $480
++/- $15
+"""
+
+    assert next_revenue(text, "Revenue $480", "$480") is None
 
 
 # Losses
@@ -441,6 +468,10 @@ def test_unclear_columns_are_trusted_only_if_one_of_them_is_of_the_period():
 
     assert reported_eps(text, row, "$1.10") == Decimal("1.10")
     assert next_eps(text, row, "$1.10", non_gaap=False) is None
+
+    row = "Diluted earnings per share $1.10 $1.05 $0.90 $3.00 $2.95"
+    text = f"October 25, 2026 October 26, 2025\n{row}\n"
+    assert reported_eps(text, row, "$3.00") == Decimal("3.00")
 
 
 def test_the_quarter_before_beside_the_reported_one_is_refused():
@@ -534,6 +565,36 @@ def test_the_column_of_an_update_is_told_from_the_outlook_of_an_earlier_month():
 
     assert refused("$30.35 - $30.75") == []
     assert refused("$29.95 - $30.65") == [FigureName.YEAR_EPS_GAAP]
+
+
+def test_words_like_current_and_results_in_a_sentence_head_no_columns():
+    row = "Diluted net income per common share $0.47 to $0.50 $0.87 to $0.95"
+    text = f"""Third Quarter Fiscal Year 2027 Results
+Fourth Quarter Fiscal Year 2027 Outlook
+These statements are based on current expectations, and actual results may differ.
+GAAP Non-GAAP
+{row}
+"""
+
+    assert next_eps(text, row, "$0.87 to $0.95") == between("0.87", "0.95")
+    assert next_eps(text, row, "$0.47 to $0.50") is None
+
+
+def test_a_sentence_about_old_and_new_heads_no_columns():
+    row = "Diluted net income per common share $0.47 $0.03"
+    text = f"""Fourth Quarter Fiscal Year 2027 Outlook
+Prior quarters are not restated for the new segments.
+{row}
+"""
+
+    assert next_eps(text, row, "$0.47", non_gaap=False) == between("0.47", "0.47")
+
+
+def test_a_footnotes_number_may_stick_to_the_name():
+    row = "Adjusted EPS1 $29.35 \u2014 $29.75"
+    year = outlook(period="2027", eps_non_gaap=eps(row, "$29.35 \u2014 $29.75"))
+
+    assert checked(f"2027 Guidance\n{row}\n", year=year).refused == []
 
 
 def test_a_figure_the_release_compares_with_is_refused():
@@ -712,6 +773,22 @@ def test_other_amounts_are_no_earnings_per_share(words, figure):
     assert reported_eps(sentence, sentence, figure) is None
 
 
+@pytest.mark.parametrize(
+    "label", ["Less: tax effect, per diluted share", "Impact of charges on diluted EPS"]
+)
+def test_an_adjustments_row_is_no_earnings_per_share(label):
+    text = f"Three Months Ended\nOctober 25, 2026\n{label} $0.12\n"
+
+    assert reported_eps(text, f"{label} $0.12", "$0.12") is None
+
+
+@pytest.mark.parametrize("figure", ["$0.911", "$2,297"])
+def test_an_eps_is_in_dollars_and_cents(figure):
+    text = f"Three Months Ended\nOctober 25, 2026\nDiluted {figure}\n"
+
+    assert reported_eps(text, f"Diluted {figure}", figure) is None
+
+
 # The whole company's revenue
 
 
@@ -805,6 +882,13 @@ Revenue $4,000 $3,100
     text = f"{segment}\n{RELEASE}"
 
     assert reported_revenue(text, "Revenue $4,000 $3,100", "$4,000") is None
+
+
+def test_revenue_below_zero_is_refused():
+    row = "Total revenue $(480)"
+    text = f"(in millions)\nThree Months Ended\nOctober 25, 2026\n{row}\n"
+
+    assert reported_revenue(text, row, "$(480)") is None
 
 
 # Whether there is an outlook

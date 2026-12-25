@@ -1192,6 +1192,7 @@ def read_with_releases(
     limit: int | None = None,
     dry_run: bool = False,
     estimate_first: bool = False,
+    concurrency: int = 3,
 ) -> int:
     async def sleep(seconds: float) -> None: ...
 
@@ -1205,6 +1206,7 @@ def read_with_releases(
             limit=limit,
             dry_run=dry_run,
             estimate_first=estimate_first,
+            concurrency=concurrency,
             span_exporter=exporter,
             sleep=sleep,
             clock=lambda: NOW,
@@ -1530,13 +1532,20 @@ def test_an_unexpected_error_costs_only_its_own_release(read_before, capfd, monk
         return check(figures, announcement, *others)
 
     monkeypatch.setattr(release_reader_module, "checked_reading", fails_for_one)
+    releases = FakeGemini(figures())
 
-    assert read_with_releases(FakeGemini(found()), FakeGemini(figures())) == 1
+    # The failing one is the newest, so it comes first.
+    assert read_with_releases(FakeGemini(found()), releases, concurrency=1) == 1
 
     assert sorted(release_readings(read_before)) == ["2027Q1", "2027Q2"]
     captured = capfd.readouterr()
     assert "NVDA 2027Q3 release: unexpected ZeroDivisionError (oops)." in captured.err
     assert "Read 2 of 3 releases, 1 failed, 0 not started." in captured.out
+
+    # Its answer was paid for, so it counts as a try.
+    assert read_with_releases(FakeGemini(found()), releases) == 1
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+    assert quarters_asked(releases)[3:] == ["2027Q3"]
 
 
 def test_a_release_is_asked_for_with_little_thinking_and_a_limit(stored_call):

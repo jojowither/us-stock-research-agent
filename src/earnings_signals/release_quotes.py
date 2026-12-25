@@ -56,8 +56,9 @@ _NOT_SEEN = "\u00ad\u200b\u200c\u200d\u2060\ufeff"
 
 # What the words around a figure say -----------------------------------------------------------
 
-_REVENUE = r"\b(?:revenues?|sales)\b"
-_PER_SHARE = r"\bper\s+(?:\w+\s+){0,3}share\b|\bEPS\b"
+# A footnote's number can stand right behind a name: "EPS1".
+_REVENUE = r"\b(?:revenues?|sales)\d?\b"
+_PER_SHARE = r"\bper\s+(?:\w+\s+){0,3}share\d?\b|\bEPS\d?\b"
 _EPS = rf"{_PER_SHARE}|\b(?:earnings|income|loss(?:es)?|profit|(?:un)?diluted|dilution|basic)\b"
 # What a figure can be called that is neither: the nearest name counts.
 _OTHER_THAN_REVENUE = (
@@ -111,7 +112,8 @@ _CHANGED_FROM = re.compile(
     r"\b(?:up|down|(?:in|de)creas\w*|improv\w*|rose|fell|grew)\b.*\bfrom\b", re.I
 )
 _CHANGED_BY = re.compile(
-    r"\b(?:(?:in|de)creas(?:e|ed)|rose|fell|grew|improve[dm]\w*|up|down)(?:\s+(?:of|by))?\W*$", re.I
+    r"\b(?:(?:in|de)creas(?:e|ed)|rose|fell|gr[eo]w|improve[dm]\w*|up|down)(?:\s+(?:of|by))?\W*$",
+    re.I,
 )
 _A_YEAR_AGO = re.compile(
     r"\W*(?:(?:for|in)\s+)?(?:(?:the|a)\s+)?(?:same|year[\s-]ago|year\s+earlier|(?:prior|previous|last)"
@@ -213,7 +215,7 @@ class _Place:
     def is_table_row(self) -> bool:
         """Whether nothing but figures and "up" or "down" follows the first figure, and the words
         before it are no sentence."""
-        if _SENTENCE_LIKE.search(self.label):
+        if _SENTENCE_LIKE.search(self.label) or self.line.rstrip().endswith("."):
             return False
         after = _hide(self.line, [(e.start, e.end) for e in self.expressions])
         after = after[self.expressions[0].start :]
@@ -301,7 +303,6 @@ class ReleaseText:
 
     def revenue(self, found: FoundRevenue, period: Period) -> RevenueRange:
         def check(place: _Place) -> tuple[Decimal, Decimal]:
-            self._check_is_no_end(place, period)
             self._check_measure(place, _REVENUE_NAMES)
             self._check_period(place, period)
             low, high = place.figure.bounds(self._unit(place, found.unit))
@@ -337,7 +338,6 @@ class ReleaseText:
 
     def eps(self, found: FoundFigure, period: Period, *, non_gaap: bool) -> Range:
         def check(place: _Place) -> tuple[Decimal, Decimal]:
-            self._check_is_no_end(place, period)
             self._check_measure(place, _EPS_NAMES)
             self._check_period(place, period)
             self._check_basis(place, non_gaap=non_gaap)
@@ -443,23 +443,35 @@ class ReleaseText:
         return bool(digits) and start <= first and last < end
 
     def _line_expressions(self, row: int) -> list[Expression]:
-        line = self._lines[row]
-        expressions = find_expressions(line)
-        amounts = [e for e in expressions if not e.is_percent]
-        # "Low High Low High" above a row, or "Low Mid High": the cells of each are one range.
-        if len(amounts) < 2 or any(len(e.parts) != 1 for e in amounts) or amounts != expressions:
+        """The line's figures. Cells below "Low High", or "Low Mid High", are one range, and so are
+        two cells that hold a range the release prints in words elsewhere."""
+        expressions = find_expressions(self._lines[row])
+        if len(expressions) < 2 or any(len(e.parts) != 1 or e.is_percent for e in expressions):
             return expressions
         for text in reversed(self._lines[max(0, row - RANGE_LINES) : row]):
             if _LOW_HIGH.search(text):
                 size = 3 if _MIDPOINT.search(text) else 2
-                if len(_LOW_MID_HIGH.findall(text)) != len(amounts) or len(amounts) % size:
-                    break
-                ranges = [amounts[i : i + size] for i in range(0, len(amounts), size)]
-                return [
-                    Expression(cells[0].start, cells[-1].end, tuple(c.parts[0] for c in cells))
-                    for cells in ranges
-                ]
-        return expressions
+                if len(_LOW_MID_HIGH.findall(text)) == len(expressions):
+                    cells = range(0, len(expressions), size)
+                    return [_one_range(expressions[i : i + size]) for i in cells]
+                break
+        joined = expressions[:1]
+        for cell in expressions[1:]:
+            ends = joined[-1].parts[0].value, cell.parts[0].value
+            if len(joined[-1].parts) == 1 and ends in self._printed_ranges:
+                joined[-1] = _one_range([joined[-1], cell])
+            else:
+                joined.append(cell)
+        return joined
+
+    @cached_property
+    def _printed_ranges(self) -> set[tuple[Decimal, Decimal]]:
+        return {
+            (figure.parts[0].value, figure.parts[1].value)
+            for line in self._lines
+            for figure in find_expressions(line)
+            if len(figure.parts) == 2 and not figure.is_plus_minus and not figure.is_percent
+        }
 
     def _first_that_holds(
         self, found: FoundFigure, check: Callable[[_Place], tuple[Decimal, Decimal]]
@@ -480,8 +492,6 @@ class ReleaseText:
 
     def _check_is_the_one(self, place: _Place) -> None:
         """Not a figure that is printed only to compare with, a change, a part or a limit."""
-        if re.search(rf"(?:{PLUS_MINUS.pattern})\W*$", place.line[: place.figure.start], re.I):
-            raise Refused("the figure is what another one may be off by")
         below = next((line for line in self._lines[place.row + 1 :] if line.strip()), "")
         if not place.figure.is_plus_minus and re.match(rf"\W*{PLUS_MINUS.pattern}", below, re.I):
             raise Refused("the line below says what the figure may be off by")
@@ -501,23 +511,6 @@ class ReleaseText:
             raise Refused("the figure is one the release compares with")
         if _CHANGED_BY.search(words):
             raise Refused("the figure is a change")
-
-    def _check_is_no_end(self, place: _Place, period: Period) -> None:
-        """An outlook's low and high end can stand in cells of their own, while a sentence of the
-        release gives the range."""
-        if period == self.reported or len(place.figure.parts) != 1:
-            return
-        if any(place.figure.parts[0].value in ends for ends in self._ranges):
-            raise Refused("the figure is one end of a range")
-
-    @cached_property
-    def _ranges(self) -> list[tuple[Decimal, Decimal]]:
-        return [
-            (figure.parts[0].value, figure.parts[-1].value)
-            for row in range(len(self._lines))
-            for figure in self._line_expressions(row)
-            if len(figure.parts) > 1 and not figure.is_plus_minus and not figure.is_percent
-        ]
 
     def _check_measure(self, place: _Place, measure: _Measure) -> None:
         refused = Refused("the figure is of another measure")
@@ -769,7 +762,8 @@ class ReleaseText:
         for line in self._lines[row : place.row]:
             versions = list(_VERSION.finditer(line))
             is_current = any(not version["old"] for version in versions)
-            if not is_current or _has_figures(line) or len(line) > 160:
+            is_sentence = len(line) > 160 or line.rstrip().endswith(".")
+            if not is_current or is_sentence or _has_figures(line):
                 continue
             if len(versions) == 1:
                 # "Current Update July 2026": the update, and the outlook of an earlier month.
@@ -795,6 +789,10 @@ def _unmarked(quote: str) -> str:
     text = quote.strip()
     marks = {'"': '"', "\u201c": "\u201d"}
     return text[1:-1] if len(text) > 2 and marks.get(text[0]) == text[-1] else text
+
+
+def _one_range(cells: Sequence[Expression]) -> Expression:
+    return Expression(cells[0].start, cells[-1].end, tuple(cell.parts[0] for cell in cells))
 
 
 def _is_copy(figure: str, printed: str) -> bool:
