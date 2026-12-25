@@ -204,7 +204,7 @@ export interface components {
         CallSlice: {
             /**
              * Height
-             * @description The mean length in words of the sentences the slice's words belong to, scaled within the call: 0 is its slice with the shortest sentences, 1 the one with the longest. All are 0 when they are equally long.
+             * @description The mean length in words of the sentences the slice's words belong to, scaled within the call: 0 is its lowest slice, 1 its third highest and the two above it, so that one very long sentence does not flatten the rest. All are 0 when equal.
              */
             height: number;
             /**
