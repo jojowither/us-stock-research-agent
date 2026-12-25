@@ -190,13 +190,63 @@ CREATE TABLE IF NOT EXISTS earnings.release_failures (
     PRIMARY KEY (cik, fiscal_quarter)
 );
 
--- The counts of the hand check of the Call Readings, and none of its words: the sheet itself
--- quotes transcripts and stays on the machine it was filled in on.
+-- The counts of the hand check of the Call Readings, and none of its words: the sheets quote
+-- transcripts and stay on the machine they were filled in on.
 CREATE TABLE IF NOT EXISTS earnings.hand_checks (
     model text NOT NULL,
     instructions_hash text NOT NULL,
     calls integer NOT NULL,
+    agreed integer NOT NULL,
+    flagged integer NOT NULL,
+    flagged_agreed integer NOT NULL,
     missed integer NOT NULL,
+    added integer NOT NULL,
     checked_at timestamptz NOT NULL,
     PRIMARY KEY (model, instructions_hash)
 );
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_attribute
+        WHERE attrelid = 'earnings.hand_checks'::regclass AND attname = 'agreed'
+            AND NOT attisdropped
+    ) THEN
+        -- Until 2026-12-26 the person saw the model's answers first. No such check was ever
+        -- stored; a row of one could not be told from a blind one.
+        DELETE FROM earnings.hand_checks;
+        ALTER TABLE earnings.hand_checks
+            ADD COLUMN agreed integer NOT NULL,
+            ADD COLUMN flagged integer NOT NULL,
+            ADD COLUMN flagged_agreed integer NOT NULL,
+            ADD COLUMN added integer NOT NULL;
+    END IF;
+END
+$$;
+
+-- What a person answered about a call before the model's signals were shown: yes or no for each
+-- kind, and no word of the call. Locked like the logs of readings, by the same trigger.
+CREATE TABLE IF NOT EXISTS earnings.blind_answers (
+    cik bigint NOT NULL REFERENCES companies (cik),
+    fiscal_quarter text NOT NULL,
+    -- Names the texts the person read.
+    texts_hash text NOT NULL,
+    answers jsonb NOT NULL,
+    locked_at timestamptz NOT NULL,
+    -- Of the columns above, the Company's aside.
+    answers_hash text NOT NULL,
+    PRIMARY KEY (cik, fiscal_quarter)
+);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_trigger
+        WHERE tgrelid = 'earnings.blind_answers'::regclass AND tgname = 'only_adds_rows'
+    ) THEN
+        CREATE TRIGGER only_adds_rows
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON earnings.blind_answers
+            FOR EACH STATEMENT EXECUTE FUNCTION earnings.refuse_change();
+    END IF;
+END
+$$;

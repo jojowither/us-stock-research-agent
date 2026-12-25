@@ -116,6 +116,10 @@ _Avoid_: No outlook, initial guidance, forecast
 The fixed sum of weights of a Call Reading's signals that are New in the Call. A Company is Flagged when it reaches the threshold.
 _Avoid_: Sentiment score, rating, recommendation
 
+**Hand Check**:
+A person's own answers to the questions of a Call Reading, given and locked before the model's signals are shown, and compared with them. What counts is whether both lead to the same flag.
+_Avoid_: Calibration (that is of the Judge), label, second opinion
+
 **Validation Group**:
 The Companies whose calls measure whether Call Signals help. The others, the **Watch Group**, are shown without that claim.
 _Avoid_: Portfolio, universe, watchlist (for both)

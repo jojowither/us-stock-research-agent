@@ -183,7 +183,9 @@ uv run signals-read                   # reads each complete call with Gemini; co
 uv run signals-validate               # after stock-ingest-prices has stored the shares' prices
 ```
 
-To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's and stores the counts, without any text, for the page. Transcripts and prices never enter git.
+To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. Transcripts and prices never enter git.
+
+To check the readings by hand, `uv run signals-label export` writes a sheet of 40 calls and their texts into `local/`, which git ignores. It asks whether each call has each kind of signal and whether it is new there, and shows nothing of the model's answers. `uv run signals-label score` locks the finished answers in the database, prints how often you and the model agree on whether a call would be flagged, and stores the counts, without any text, for the page. It also writes `local/quotes.yaml`, where you say whether the model's quotes are right. Run `export` again later to add calls.
 
 ### No reading is overwritten
 

@@ -54,6 +54,8 @@ It stands beside the main result with the other Checks and replaces nothing. Onl
 
 The entry day of a New Call is found in a list of NYSE holidays, since its price is not stored yet. The validation still takes its Trading Days from the stored prices.
 
+**The Hand Check is blind** since 2026-12-26 (#89), before any was made. The sheet used to show the model's signals beside the questions, which pulls a person towards them. Now it asks the same questions of every call and shows no answer; the first score locks each finished call, and the database refuses to change it. The agreement is about the flag, worked out from the person's answers with the same weights and threshold. Every flagged reading is in the sample, so the agreement is also given for flagged and other calls apart. The lock proves the order of answer and comparison, not that the person had not looked at the page before.
+
 ## Considered Options
 
 - **A repository of its own.** A clearer story for each product, but Share Price Ingestion, the database, Airflow, tracing and CI would be rebuilt or copied.

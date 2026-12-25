@@ -1,13 +1,14 @@
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
 import pytest
 import yaml
-from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, change_log
+from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, call, change_log
 
 from earnings_signals import store
-from earnings_signals.labelling import DEFAULT_LABELS, choose, load_sheet, main
+from earnings_signals.labelling import DEFAULT_LABELS, choose, main
 from earnings_signals.readings import instructions_hash
 from earnings_signals.signals import (
     VALIDATED_MODEL,
@@ -15,13 +16,15 @@ from earnings_signals.signals import (
     CallSignal,
     Evidence,
     Guidance,
-    OutlookItem,
     SignalKind,
     Source,
+    is_flagged,
 )
 from stock_agent.db import Company
 
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
+CUT, TONE, DELAY = SignalKind.GUIDANCE_CUT, SignalKind.CAUTIOUS_TONE, SignalKind.CUSTOMER_DELAY
+EXPLANATION = "Made-up words of the model."
 
 
 def made_reading(quarter: str, *kinds: SignalKind, ticker: str = "NVDA") -> CallReading:
@@ -29,7 +32,7 @@ def made_reading(quarter: str, *kinds: SignalKind, ticker: str = "NVDA") -> Call
         CallSignal(
             kind=kind,
             new_in_call=True,
-            explanation="Made up.",
+            explanation=EXPLANATION,
             evidence=[Evidence(source=Source.CALL, quote=DELAY_QUOTE)],
         )
         for kind in kinds
@@ -43,12 +46,8 @@ def made_reading(quarter: str, *kinds: SignalKind, ticker: str = "NVDA") -> Call
         instructions_hash=instructions_hash(),
         had_previous_call=True,
         had_release=True,
+        release_accession=f"0000000001-{quarter}",
     )
-
-
-def of_the_release(reading: CallReading) -> CallReading:
-    """Made with the release of `announcement`, so that it counts while that one is stored."""
-    return reading.model_copy(update={"release_accession": "0000000001-26-000001"})
 
 
 @pytest.fixture
@@ -57,23 +56,39 @@ def sheet(tmp_path) -> Path:
 
 
 @pytest.fixture
-def stored_readings(earnings_database, transcript, previous_transcript, announcement) -> str:
-    """One reading with two signals and one with none, and one of the Watch Group. Only the
-    first call has a stored release."""
+def add_call(earnings_database, announcement):
+    """Stores a call with its release and, unless told otherwise, a reading of it."""
+
+    def add(quarter: str, *kinds: SignalKind, read: bool = True) -> None:
+        with psycopg.connect(earnings_database) as conn:
+            store.save_transcript(
+                conn, 1, call(quarter, f"Welcome to {quarter}.", DELAY_QUOTE), NOW
+            )
+            store.save_announcement(
+                conn,
+                1,
+                announcement.model_copy(
+                    update={
+                        "fiscal_quarter": quarter,
+                        "accession_number": f"0000000001-{quarter}",
+                    }
+                ),
+            )
+            if read:
+                store.save_reading(conn, 1, made_reading(quarter, *kinds), NOW)
+
+    return add
+
+
+@pytest.fixture
+def three_calls(add_call, earnings_database) -> str:
+    """A flagged call, one with a signal too light for a flag, and one with none; and a call of
+    the Watch Group."""
+    add_call("2027Q1", read=False)
+    add_call("2027Q2")
+    add_call("2027Q3", DELAY)
+    add_call("2027Q4", TONE)
     with psycopg.connect(earnings_database) as conn:
-        store.save_transcript(conn, 1, transcript, NOW)
-        store.save_transcript(conn, 1, previous_transcript, NOW)
-        # As if published without a release: only the first call has one to export.
-        for item in (
-            announcement,
-            announcement.model_copy(update={"fiscal_quarter": "2027Q2", "release_text": ""}),
-        ):
-            store.save_announcement(conn, 1, item)
-        two = of_the_release(
-            made_reading("2027Q3", SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE)
-        )
-        store.save_reading(conn, 1, two, NOW)
-        store.save_reading(conn, 1, made_reading("2027Q2"), NOW)
         store.add_company(conn, Company(cik=2, ticker="OKLO", name="Watchco (made up)"))
         store.save_reading(conn, 2, made_reading("2026Q3", ticker="OKLO"), NOW)
     return earnings_database
@@ -86,94 +101,92 @@ def error_line(capfd) -> str:
     return line
 
 
+def quarters(path: Path) -> list[str]:
+    return [entry["call"].removeprefix("NVDA ") for entry in yaml.safe_load(path.read_text())]
+
+
+def fill_in(sheet: Path, quarter: str, **answers: str) -> None:
+    """Answers one call as a person would, in the text: no to every kind that is not named."""
+    head, call_and_rest = sheet.read_text().split(f"- call: NVDA {quarter}\n")
+    entry, *rest = call_and_rest.split("\n- call:", 1)
+    for kind in SignalKind:
+        entry = re.sub(
+            rf"({kind}: +){{.*}}",
+            lambda m, kind=kind: m[1] + answers.get(kind, "{in_call: no, new: }"),
+            entry,
+        )
+    sheet.write_text("\n- call:".join([f"{head}- call: NVDA {quarter}\n{entry}", *rest]))
+
+
+NEW = "{in_call: yes, new: yes}"
+KNOWN = "{in_call: yes, new: no}"
+
+
 # Export
 
 
-def test_export_writes_the_readings_with_empty_fields_to_fill_in(stored_readings, sheet, capfd):
+def test_the_sheet_asks_the_same_empty_questions_of_every_call(three_calls, sheet, capfd):
     assert main(["export"], labels=sheet) == 0
 
     text = sheet.read_text()
-    assert text.startswith("# Hand check of the call readings. Do not look at share prices")
-    assert "null" not in text
-    entries = {entry["fiscal_quarter"]: entry for entry in yaml.safe_load(text)}
-    assert set(entries) == {"2027Q3", "2027Q2"}
-    assert entries["2027Q2"] == {
-        "ticker": "NVDA",
-        "fiscal_quarter": "2027Q2",
-        "texts": str(sheet.parent / "calls" / "NVDA-2027Q2.txt"),
-        "model": VALIDATED_MODEL,
-        "instructions_hash": instructions_hash(),
-        "signals": [],
-        "missed": [],
-        "checked": None,
-    }
-    assert entries["2027Q3"]["signals"][0] == {
-        "kind": "customer_delay",
-        "new_in_call": True,
-        "explanation": "Made up.",
-        "evidence": [{"source": "call", "quote": DELAY_QUOTE}],
-        "correct": None,
-        "new_in_call_correct": None,
-    }
-    assert f"Wrote 2 readings to {sheet}" in capfd.readouterr().out
-
-
-def test_what_a_cut_lowered_is_shown_but_never_asked_about(
-    earnings_database, transcript, announcement, sheet, capfd
-):
-    cut = CallSignal(
-        kind=SignalKind.GUIDANCE_CUT,
-        new_in_call=True,
-        explanation="Made up.",
-        evidence=[Evidence(source=Source.CALL, quote=DELAY_QUOTE)],
-        lowered=OutlookItem.REVENUE,
-        earlier_outlook=Evidence(source=Source.RELEASE, quote=OUTLOOK_QUOTE),
-    )
-    with psycopg.connect(earnings_database) as conn:
-        store.save_transcript(conn, 1, transcript, NOW)
-        store.save_announcement(conn, 1, announcement)
-        reading = of_the_release(made_reading("2027Q3")).model_copy(update={"signals": [cut]})
-        store.save_reading(conn, 1, reading, NOW)
-
-    assert main(["export"], labels=sheet) == 0
-
-    text = sheet.read_text()
-    [exported] = yaml.safe_load(text)[0]["signals"]
-    assert exported["lowered"] == "revenue"
-    assert exported["earlier_outlook"] == {"source": "release", "quote": OUTLOOK_QUOTE}
-    assert [name for name, value in exported.items() if value is None] == [
-        "correct",
-        "new_in_call_correct",
-    ]
-    assert "lowered, earlier_outlook  not to be judged" in text
-
-    for name in ("checked", "    correct", "new_in_call_correct"):
-        text = text.replace(f"{name}:\n", f"{name}: yes\n")
-    sheet.write_text(text)
-    capfd.readouterr()
-    assert main(["score"], labels=sheet) == 0
+    assert text.startswith("# HAND CHECK, STEP 1: your own answers, before you see the model's.")
+    assert "not a random sample: more of them than usual were flagged" in text
+    entries = yaml.safe_load(text)
+    assert sorted(quarters(sheet)) == ["2027Q2", "2027Q3", "2027Q4"]
+    for entry in entries:
+        assert set(entry) == {"call", "read", "answers"}
+        assert entry["answers"] == {k.value: {"in_call": None, "new": None} for k in SignalKind}
+        assert Path(entry["read"]).is_file()
     out = capfd.readouterr().out
-    assert "guidance_cut: precision 1/1 (100%), missed 0, new_in_call agreement 1/1" in out
-    assert "Still unlabelled: 0 of 1 entries" in out
+    assert f"Added 3 calls to {sheet}." in out
+    assert "That makes 3 calls, fewer than 40: every reading there is." in out
 
 
-def test_export_writes_the_texts_of_each_call_beside_the_sheet(stored_readings, sheet, tmp_path):
+def test_no_file_of_the_export_holds_a_word_of_the_models_answer(three_calls, sheet, capfd):
     main(["export"], labels=sheet)
 
-    with_release, without = (
-        Path(call.texts).read_text()
-        for call in sorted(load_sheet(sheet), key=lambda c: c.fiscal_quarter, reverse=True)
-    )
-    assert f"Pat Example (CEO): {DELAY_QUOTE}" in with_release
-    assert OUTLOOK_QUOTE in with_release
-    assert "Pat Example (CEO): Orders are on schedule." in without
-    assert "No earnings release is stored." in without
-    written = {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()}
-    assert written == {
-        Path("local/labels.yaml"),
-        Path("local/calls/NVDA-2027Q2.txt"),
-        Path("local/calls/NVDA-2027Q3.txt"),
+    files = [path for path in sheet.parent.rglob("*") if path.is_file()]
+    assert len(files) == 4
+    for path in files:
+        text = path.read_text()
+        assert EXPLANATION not in text
+        assert VALIDATED_MODEL not in text
+        assert instructions_hash() not in text
+    assert DELAY_QUOTE not in sheet.read_text()
+    # What differs from call to call is its name and its file, and nothing else.
+    bodies = {
+        re.sub(r"2027Q\d(-[0-9a-f]{12})?", "", entry).strip()
+        for entry in sheet.read_text().split("\n- call: ")[1:]
     }
+    assert len(bodies) == 1
+    assert "flag" not in capfd.readouterr().out
+
+
+def test_one_file_holds_the_three_texts_of_a_call(three_calls, sheet):
+    main(["export"], labels=sheet)
+
+    [entry] = [e for e in yaml.safe_load(sheet.read_text()) if e["call"] == "NVDA 2027Q3"]
+    text = Path(entry["read"]).read_text()
+    now, release, before = (text.index(f"= PART {n}: ") for n in (1, 2, 3))
+    assert now < text.index("Pat Example (CEO): Welcome to 2027Q3.") < release
+    assert release < text.index(OUTLOOK_QUOTE) < before
+    assert before < text.index("Pat Example (CEO): Welcome to 2027Q2.")
+
+
+def test_a_text_that_is_not_stored_is_said_to_be_missing(add_call, earnings_database, sheet):
+    add_call("2027Q3")
+    with psycopg.connect(earnings_database) as conn:
+        change_log(
+            conn,
+            "UPDATE earnings.call_reading_log"
+            " SET reading = reading || '{\"had_previous_call\": false}'",
+        )
+    # The validation leaves such a call out, so only its quarter's own sheet holds it.
+    assert main(["export"], labels=sheet) == 1
+
+    assert main(["export", "--quarter", "2027Q3"], labels=sheet) == 0
+    [entry] = yaml.safe_load(sheet.read_text())
+    assert Path(entry["read"]).read_text().endswith("None is stored.")
 
 
 def test_the_default_sheet_and_texts_are_ignored_by_git():
@@ -183,77 +196,143 @@ def test_the_default_sheet_and_texts_are_ignored_by_git():
     assert "/local/" in (repository / ".gitignore").read_text().splitlines()
 
 
-def test_the_choice_mixes_sought_kinds_empty_readings_and_others():
-    quarters = [f"{year}Q{number}" for year in range(2000, 2020) for number in (1, 2, 3, 4)]
-    cuts = [made_reading(q, SignalKind.GUIDANCE_CUT) for q in quarters[:30]]
-    cautious = [made_reading(q, SignalKind.CAUTIOUS_TONE) for q in quarters[30:70]]
-    empty = [made_reading(q) for q in quarters[70:]]
-
-    chosen = choose([*cuts, *cautious, *empty], 20)
-
-    assert len({r.fiscal_quarter for r in chosen}) == 20
-    assert sum(r in cuts for r in chosen) == 10
-    assert sum(r in empty for r in chosen) >= 5
-    assert any(r in cautious for r in chosen)
-    # Not in blocks, which would tell the reader what to expect.
-    assert not all(r in cuts for r in chosen[:10])
-    assert choose([*cuts, *cautious, *empty], 20) == chosen
+QUARTERS = [f"{year}Q{number}" for year in range(2000, 2020) for number in (1, 2, 3, 4)]
 
 
-@pytest.mark.parametrize(("count", "expected"), [(1, 1), (3, 3), (50, 3)])
-def test_the_choice_never_exceeds_the_count_or_the_readings(count, expected):
-    readings = [
-        made_reading("2027Q1"),
-        made_reading("2027Q2"),
-        made_reading("2027Q3", SignalKind.GUIDANCE_CUT),
-    ]
+def test_the_choice_takes_every_flagged_reading_and_others_at_random():
+    flagged = [made_reading(q, DELAY) for q in QUARTERS[:8]]
+    others = [made_reading(q, TONE) for q in QUARTERS[8:]]
 
-    assert len(choose(readings, count)) == expected
+    chosen = choose([*flagged, *others], 40)
+
+    assert len({r.fiscal_quarter for r in chosen}) == 40
+    assert all(r in chosen for r in flagged)
+    # Neither first nor last in a block, nor the first ones of the others.
+    assert not all(is_flagged(r) for r in chosen[:8])
+    assert not all(is_flagged(r) for r in chosen[-8:])
+    assert sorted(r.fiscal_quarter for r in chosen if r in others) != QUARTERS[8:40]
+    assert choose([*others, *flagged], 40) == chosen
 
 
 @pytest.mark.parametrize(
-    ("empty", "label"),
+    ("flagged", "others", "count", "taken"),
     [
-        ("  checked:", "  checked: no"),
-        ("  missed: []", "  missed: [cautious_tone]"),
-        ("    correct:", "    correct: yes"),
-        ("    new_in_call_correct:", "    new_in_call_correct: no"),
+        (0, 3, 1, 1),
+        (1, 2, 50, 3),
+        # The flagged ones alone would give the model's answer away.
+        (4, 10, 4, 8),
+        (4, 1, 4, 5),
+        (2, 10, 0, 4),
+        (0, 10, -3, 0),
     ],
 )
-def test_a_sheet_with_any_label_is_overwritten_only_with_force(
-    empty, label, stored_readings, sheet, capfd
-):
+def test_the_choice_never_holds_flagged_readings_alone(flagged, others, count, taken):
+    readings = [
+        made_reading(q, *([CUT] if i < flagged else []))
+        for i, q in enumerate(QUARTERS[: flagged + others])
+    ]
+
+    chosen = choose(readings, count)
+
+    assert len(chosen) == taken
+    assert sum(map(is_flagged, chosen)) == flagged
+
+
+def test_a_later_export_adds_calls_and_keeps_every_answer(three_calls, add_call, sheet, capfd):
     main(["export"], labels=sheet)
-    before, entries = sheet.read_text().split("\n- ", 1)
-    labelled = before + "\n- " + entries.replace(empty, label, 1)
-    assert label in labelled
-    sheet.write_text(labelled)
+    fill_in(sheet, "2027Q3", customer_delay=NEW)
+    sheet.write_text(sheet.read_text() + "# A note of my own.")
+    before = sheet.read_text()
     capfd.readouterr()
 
-    assert main(["export"], labels=sheet) == 2
-    assert "already holds labels" in error_line(capfd)
-    assert sheet.read_text() == labelled
+    assert main(["export"], labels=sheet) == 0
+    assert "There is no call to add." in capfd.readouterr().out
+    assert sheet.read_text() == before
 
-    assert main(["export", "--force"], labels=sheet) == 0
-    assert label not in sheet.read_text()
+    add_call("2028Q1", DELAY)
+    assert main(["export"], labels=sheet) == 0
+
+    assert sheet.read_text().startswith(before + "\n")
+    assert quarters(sheet)[3:] == ["2028Q1"]
+    assert "Added 1 call to" in capfd.readouterr().out
 
 
-def test_an_untouched_sheet_is_replaced(stored_readings, sheet):
+def test_the_count_includes_the_calls_that_are_done(three_calls, add_call, sheet):
     main(["export"], labels=sheet)
+    for quarter in ("2028Q1", "2028Q2", "2028Q3"):
+        add_call(quarter)
 
-    assert main(["export", "--count", "1"], labels=sheet) == 0
+    main(["export", "--count", "4"], labels=sheet)
+    assert len(quarters(sheet)) == 4
 
-    assert len(load_sheet(sheet)) == 1
+    # Locked calls are done too, and not asked about again when the sheet is gone.
+    for quarter in quarters(sheet):
+        fill_in(sheet, quarter)
+    done = quarters(sheet)
+    assert main(["score"], labels=sheet) == 0
+    sheet.unlink()
+    main(["export", "--count", "5"], labels=sheet)
+    assert len(quarters(sheet)) == 1
+    assert quarters(sheet)[0] not in done
 
 
-def test_a_sheet_that_cannot_be_read_is_kept(stored_readings, sheet, capfd):
+def test_the_count_for_a_quarter_is_of_that_quarter(three_calls, sheet):
+    for quarter in ("2027Q2", "2027Q4", "2027Q4"):
+        assert main(["export", "--quarter", quarter, "--count", "1"], labels=sheet) == 0
+
+    assert quarters(sheet) == ["2027Q2", "2027Q4"]
+
+
+def test_texts_that_changed_are_written_anew_and_have_to_be_read_again(
+    three_calls, earnings_database, sheet, capfd
+):
+    main(["export"], labels=sheet)
+    fill_in(sheet, "2027Q3", customer_delay=NEW)
+    with psycopg.connect(earnings_database) as conn:
+        corrected = call("2027Q3", "Welcome.", "Orders are fine after all.")
+        store.save_transcript(conn, 1, corrected, NOW)
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 2
+    assert "the texts of NVDA 2027Q3 have changed since they were exported; run" in error_line(
+        capfd
+    )
+
+    assert main(["export"], labels=sheet) == 0
+    # The call after it has it as the call before.
+    assert "The texts of NVDA 2027Q3, NVDA 2027Q4 have changed" in capfd.readouterr().out.replace(
+        "NVDA 2027Q4, NVDA 2027Q3", "NVDA 2027Q3, NVDA 2027Q4"
+    )
+    [entry] = [e for e in yaml.safe_load(sheet.read_text()) if e["call"] == "NVDA 2027Q3"]
+    assert "Orders are fine after all." in Path(entry["read"]).read_text()
+    assert entry["answers"]["customer_delay"] == {"in_call": True, "new": True}
+    assert main(["score"], labels=sheet) == 0
+
+
+OLD_FORM = "- ticker: NVDA\n  fiscal_quarter: 2027Q3\n  signals: []\n  missed: []\n  checked: yes\n"
+
+
+@pytest.mark.parametrize("command", ["export", "score"])
+def test_a_sheet_in_the_old_form_is_refused_and_kept(command, three_calls, sheet, capfd):
     sheet.parent.mkdir()
-    sheet.write_text("- ticker: [broken")
+    sheet.write_text(OLD_FORM)
+
+    assert main([command], labels=sheet) == 2
+
+    line = error_line(capfd)
+    assert "is in the old form, which showed the model's answers; delete it or move it" in line
+    assert "run `uv run signals-label export`" in line
+    assert sheet.read_text() == OLD_FORM
+
+
+def test_a_sheet_that_cannot_be_read_is_kept(three_calls, sheet, capfd):
+    sheet.parent.mkdir()
+    sheet.write_text("- call: [broken")
 
     assert main(["export"], labels=sheet) == 2
 
-    assert "it may hold labels, so it was kept" in error_line(capfd)
-    assert sheet.read_text() == "- ticker: [broken"
+    assert "is not valid YAML" in error_line(capfd)
+    assert sheet.read_text() == "- call: [broken"
 
 
 @pytest.mark.parametrize("command", ["export", "score"])
@@ -273,13 +352,13 @@ def test_without_announcements_the_user_is_sent_to_ingest_them_first(
 
 
 @pytest.mark.parametrize("quarter", ["Q3", "2027q3", ""])
-def test_a_bad_quarter_is_refused_like_signals_read_does(quarter, stored_readings, sheet, capfd):
+def test_a_bad_quarter_is_refused_like_signals_read_does(quarter, three_calls, sheet, capfd):
     assert main(["export", "--quarter", quarter], labels=sheet) == 2
     assert f"{quarter!r} is not a fiscal quarter like 2027Q3" in error_line(capfd)
 
 
-def test_a_text_stored_in_an_older_shape_is_one_line(stored_readings, sheet, capfd):
-    with psycopg.connect(stored_readings) as conn:
+def test_a_text_stored_in_an_older_shape_is_one_line(three_calls, sheet, capfd):
+    with psycopg.connect(three_calls) as conn:
         conn.execute("UPDATE earnings.transcripts SET turns = '[{}]'")
 
     assert main(["export"], labels=sheet) == 1
@@ -296,20 +375,45 @@ def test_without_readings_there_is_nothing_to_check(earnings_database, announcem
     assert not sheet.exists()
 
 
-def test_only_readings_that_count_are_exported(stored_readings, announcement, sheet, capfd):
-    replaced = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
-    with psycopg.connect(stored_readings) as conn:
+def replace_release(database: str, announcement, quarter: str) -> None:
+    replaced = announcement.model_copy(
+        update={"fiscal_quarter": quarter, "accession_number": "0000000001-other"}
+    )
+    with psycopg.connect(database) as conn:
         store.save_announcement(conn, 1, replaced)
 
+
+def test_only_readings_that_count_are_exported(three_calls, announcement, sheet, capfd):
+    replace_release(three_calls, announcement, "2027Q3")
+
     assert main(["export"], labels=sheet) == 0
-    assert [call.fiscal_quarter for call in load_sheet(sheet)] == ["2027Q2"]
+    assert sorted(quarters(sheet)) == ["2027Q2", "2027Q4"]
     capfd.readouterr()
 
-    assert main(["export", "--quarter", "2027Q3", "--force"], labels=sheet) == 1
+    assert main(["export", "--quarter", "2027Q3"], labels=sheet) == 1
     assert (
         "none of the stored readings counts for 2027Q3; `uv run signals-read --redo` reads"
         in error_line(capfd)
     )
+
+
+def test_calls_the_validation_leaves_out_are_sampled_only_for_their_quarter(
+    three_calls, announcement, sheet
+):
+    early = announcement.model_copy(
+        update={
+            "announced_at": datetime(2026, 3, 31, 21, tzinfo=UTC),
+            "accession_number": "0000000001-2027Q3",
+        }
+    )
+    with psycopg.connect(three_calls) as conn:
+        store.save_announcement(conn, 1, early)
+
+    main(["export"], labels=sheet)
+    assert sorted(quarters(sheet)) == ["2027Q2", "2027Q4"]
+
+    main(["export", "--quarter", "2027Q3"], labels=sheet)
+    assert quarters(sheet)[2:] == ["2027Q3"]
 
 
 def test_an_unreachable_database_is_one_line(sheet, monkeypatch, capfd):
@@ -329,16 +433,16 @@ def test_a_missing_database_setting_is_one_line(sheet, monkeypatch, capfd):
     assert "DATABASE_URL is not set" in error_line(capfd)
 
 
-def test_a_database_that_cannot_be_read_is_one_line(earnings_database, sheet, capfd):
-    with psycopg.connect(earnings_database) as conn:
+def test_a_database_that_cannot_be_read_is_one_line(three_calls, sheet, capfd):
+    with psycopg.connect(three_calls) as conn:
         conn.execute("DROP TABLE earnings.call_reading_log")
 
     assert main(["export"], labels=sheet) == 1
     assert "the database could not list the readings (" in error_line(capfd)
 
 
-def test_a_stored_reading_of_an_older_shape_is_one_line(stored_readings, sheet, capfd):
-    with psycopg.connect(stored_readings) as conn:
+def test_a_stored_reading_of_an_older_shape_is_one_line(three_calls, sheet, capfd):
+    with psycopg.connect(three_calls) as conn:
         change_log(conn, "UPDATE earnings.call_reading_log SET reading = reading - 'signals'")
 
     assert main(["export"], labels=sheet) == 1
@@ -349,7 +453,7 @@ def test_a_stored_reading_of_an_older_shape_is_one_line(stored_readings, sheet, 
     assert not sheet.exists()
 
 
-def test_a_sheet_that_cannot_be_written_is_one_line(stored_readings, tmp_path, capfd):
+def test_a_sheet_that_cannot_be_written_is_one_line(three_calls, tmp_path, capfd):
     (tmp_path / "local").write_text("a file where the folder should be")
 
     assert main(["export"], labels=tmp_path / "local" / "labels.yaml") == 2
@@ -364,88 +468,194 @@ def test_a_count_below_one_is_one_line(sheet, capfd):
 # Score
 
 
-def entry(quarter: str, *signals: str, missed: str = "[]", checked: str = "yes") -> str:
-    head = f"- ticker: NVDA\n  fiscal_quarter: {quarter}\n  texts: x\n"
-    head += f"  model: {VALIDATED_MODEL}\n  instructions_hash: '{instructions_hash()}'\n  signals:"
-    head += "" if signals else " []"
-    return "\n".join([head, *signals, f"  missed: {missed}", f"  checked: {checked}"])
+def stored_check(database: str):
+    with psycopg.connect(database) as conn:
+        return store.find_hand_check(conn, VALIDATED_MODEL, instructions_hash())
 
 
-def labelled(kind: str, correct: str, new_in_call_correct: str) -> str:
-    return (
-        f"  - kind: {kind}\n    new_in_call: true\n    explanation: Made up.\n"
-        f"    evidence:\n    - source: call\n      quote: {DELAY_QUOTE}\n"
-        f"    correct: {correct}\n    new_in_call_correct: {new_in_call_correct}"
-    )
+def locked_quarters(database: str) -> list[str]:
+    with psycopg.connect(database) as conn:
+        return [quarter for _, quarter in store.locked_answers(conn)]
 
 
-def write(sheet: Path, *entries: str) -> None:
-    sheet.parent.mkdir(exist_ok=True)
-    sheet.write_text("\n".join(entries) + "\n")
+def test_score_locks_the_answers_then_shows_the_agreement(three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    fill_in(sheet, "2027Q2", guidance_cut=NEW)
+    fill_in(sheet, "2027Q3", customer_delay="{in_call: y, new: Y}")
+    fill_in(sheet, "2027Q4")
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 0
+
+    out = capfd.readouterr().out
+    assert "Locked your answers about 3 calls at " in out
+    assert re.search(r"Fingerprint of all locked answers, about 3 calls: [0-9a-f]{64}\n", out)
+    assert "2 of 3 (95% interval 9% to 99%)" in out
+    assert "The model flags only 1 of these calls, fewer than 10" in out
+    assert "Not finished" not in out
+    check = stored_check(three_calls)
+    assert check is not None
+    assert (check.calls, check.agreed, check.flagged, check.flagged_agreed) == (3, 2, 1, 1)
+    assert (check.missed, check.added) == (1, 1)
+    assert locked_quarters(three_calls) == ["2027Q2", "2027Q3", "2027Q4"]
 
 
-@pytest.fixture
-def scored_readings(earnings_database) -> None:
-    """The readings the sheets below are about."""
-    delay, tone = SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE
-    with psycopg.connect(earnings_database) as conn:
-        for quarter in ("2027Q1", "2027Q2", "2027Q3", "2027Q4"):
-            store.save_reading(conn, 1, made_reading(quarter, delay), NOW)
-        store.save_reading(conn, 1, made_reading("2028Q1", tone), NOW)
-        store.save_reading(conn, 1, made_reading("2028Q2"), NOW)
+def test_the_models_signals_are_shown_only_for_locked_calls(three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    quotes = sheet.with_name("quotes.yaml")
+    fill_in(sheet, "2027Q2")
+    # Begun, but not finished.
+    fill_in(sheet, "2027Q3", customer_delay="{in_call: yes, new: }")
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 0
+
+    out = capfd.readouterr().out
+    assert "Not finished: 2 of the 3 calls on the sheet" in out
+    assert "Begun, but with an answer missing: NVDA 2027Q3\n" in out
+    assert locked_quarters(three_calls) == ["2027Q2"]
+    # The locked call has no signal, and nothing is said of the others.
+    assert not quotes.exists()
+
+    fill_in(sheet, "2027Q3", customer_delay=NEW)
+    assert main(["score"], labels=sheet) == 0
+    assert quarters(quotes) == ["2027Q3"]
+    [entry] = yaml.safe_load(quotes.read_text())
+    assert Path(entry["read"]).is_file()
+    assert entry["signals"] == [
+        {
+            "kind": "customer_delay",
+            "new_in_call": True,
+            "explanation": EXPLANATION,
+            "evidence": [{"source": "call", "quote": DELAY_QUOTE}],
+            "right": None,
+        }
+    ]
+    assert f"the model's signals in 1 call are now in {quotes}" in capfd.readouterr().out
+
+
+def test_judged_quotes_are_counted_and_kept_when_calls_are_added(three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    quotes = sheet.with_name("quotes.yaml")
+    fill_in(sheet, "2027Q3", customer_delay=NEW)
+    main(["score"], labels=sheet)
+    quotes.write_text(quotes.read_text().replace("right:\n", "right: no\n"))
+    judged = quotes.read_text()
+    assert "right: no" in judged
+    fill_in(sheet, "2027Q4")
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 0
+    assert "Quotes of customer_delay that are right: 0 of 1" in capfd.readouterr().out
+    assert quotes.read_text().startswith(judged)
+    assert quarters(quotes) == ["2027Q3", "2027Q4"]
+
+    assert main(["score"], labels=sheet) == 0
+    assert "Quotes not judged yet: 1, in " in capfd.readouterr().out
 
 
 @pytest.mark.parametrize(
-    "now_stored",
-    [
-        made_reading("2028Q2").model_copy(update={"model": "other-model"}),
-        made_reading("2028Q2").model_copy(update={"instructions_hash": "other"}),
-        made_reading("2028Q2", SignalKind.CAUTIOUS_TONE),
-        None,
-    ],
-    ids=["model", "instructions", "signals", "older-format"],
+    "change",
+    [{"customer_delay": KNOWN}, {}, {"customer_delay": "{in_call: , new: }"}],
+    ids=["new", "in_call", "emptied"],
 )
-def test_a_label_about_a_reading_that_has_changed_is_refused(
-    now_stored, scored_readings, earnings_database, sheet, capfd
-):
-    write(sheet, entry("2027Q1", labelled("customer_delay", "yes", "yes")), entry("2028Q2"))
-    with psycopg.connect(earnings_database) as conn:
-        change_log(
-            conn,
-            "UPDATE earnings.call_reading_log SET reading = %s WHERE fiscal_quarter = '2028Q2'",
-            ["{}" if now_stored is None else now_stored.model_dump_json()],
-        )
+def test_an_answer_changed_after_the_lock_is_refused(change, three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    fill_in(sheet, "2027Q3", customer_delay=NEW)
+    main(["score"], labels=sheet)
+    before = stored_check(three_calls)
+    fill_in(sheet, "2027Q3", **change)
+    fill_in(sheet, "2027Q2")
+    capfd.readouterr()
 
     assert main(["score"], labels=sheet) == 2
 
     line = error_line(capfd)
-    assert "the reading that counts is not the one on the sheet for NVDA 2028Q2; " in line
+    assert "the answers about NVDA 2027Q3 were changed after they were locked; delete" in line
+    assert locked_quarters(three_calls) == ["2027Q3"]
+    assert stored_check(three_calls) == before
 
 
-def test_labels_of_a_reading_that_no_longer_counts_are_refused(
-    stored_readings, announcement, sheet, capfd
-):
+def test_a_locked_call_counts_when_its_entry_is_deleted(three_calls, sheet, capfd):
     main(["export"], labels=sheet)
-    replaced = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
-    with psycopg.connect(stored_readings) as conn:
-        store.save_announcement(conn, 1, replaced)
-    capfd.readouterr()
-
-    # It is still the one shown, and the same as on the sheet.
-    assert main(["score"], labels=sheet) == 2
-    assert "is not the one on the sheet for NVDA 2027Q3; " in error_line(capfd)
-
-
-def test_labels_stay_good_when_a_call_is_read_again(
-    scored_readings, earnings_database, sheet, capfd
-):
-    write(sheet, entry("2028Q2"))
-    again = made_reading("2028Q2", SignalKind.CAUTIOUS_TONE)
-    with psycopg.connect(earnings_database) as conn:
-        store.save_reading(conn, 1, again, NOW + timedelta(hours=1))
+    fill_in(sheet, "2027Q3")
+    main(["score"], labels=sheet)
+    entries = [e for e in yaml.safe_load(sheet.read_text()) if e["call"] != "NVDA 2027Q3"]
+    sheet.write_text(yaml.safe_dump(entries))
+    fill = sheet.read_text().replace("in_call: null", "in_call: no")
+    sheet.write_text(fill)
 
     assert main(["score"], labels=sheet) == 0
-    assert "Still unlabelled: 0 of 1 entries" in capfd.readouterr().out
+
+    check = stored_check(three_calls)
+    assert check is not None
+    assert (check.calls, check.agreed) == (3, 2)
+
+
+def test_answers_about_a_reading_that_no_longer_counts_are_left_out(
+    three_calls, announcement, sheet, capfd
+):
+    main(["export"], labels=sheet)
+    for quarter in ("2027Q2", "2027Q3"):
+        fill_in(sheet, quarter)
+    main(["score"], labels=sheet)
+    replace_release(three_calls, announcement, "2027Q3")
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 0
+
+    out = capfd.readouterr().out
+    assert "Left out, since no reading of the texts you read counts now: NVDA 2027Q3\n" in out
+    assert "The model's signals in NVDA 2027Q3 are no longer those in " in out
+    check = stored_check(three_calls)
+    assert check is not None
+    assert check.calls == 1
+
+
+def test_answers_about_other_texts_are_left_out(three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    fill_in(sheet, "2027Q3")
+    main(["score"], labels=sheet)
+    with psycopg.connect(three_calls) as conn:
+        store.save_transcript(conn, 1, call("2027Q2", "Another call before."), NOW)
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 0
+    assert "you read counts now: NVDA 2027Q3" in capfd.readouterr().out
+
+
+def test_a_call_read_again_does_not_change_the_score(three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    fill_in(sheet, "2027Q2")
+    with psycopg.connect(three_calls) as conn:
+        store.save_reading(conn, 1, made_reading("2027Q2", CUT), NOW + timedelta(hours=1))
+
+    assert main(["score"], labels=sheet) == 0
+
+    check = stored_check(three_calls)
+    assert check is not None
+    assert (check.calls, check.agreed) == (1, 1)
+
+
+def test_an_empty_sheet_locks_and_shows_nothing(three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 0
+
+    assert capfd.readouterr().out == "Not finished: 3 of the 3 calls on the sheet\n"
+    assert locked_quarters(three_calls) == []
+    assert stored_check(three_calls) is None
+
+
+def test_score_works_on_a_database_from_before_the_blind_sheet(three_calls, sheet):
+    with psycopg.connect(three_calls) as conn:
+        conn.execute("DROP TABLE earnings.hand_checks, earnings.blind_answers")
+
+    assert main(["export"], labels=sheet) == 0
+    fill_in(sheet, "2027Q2")
+    assert main(["score"], labels=sheet) == 0
+    assert stored_check(three_calls) is not None
 
 
 def test_score_without_a_database_is_one_line(sheet, monkeypatch, capfd):
@@ -456,182 +666,85 @@ def test_score_without_a_database_is_one_line(sheet, monkeypatch, capfd):
     assert "cannot connect to the database" in error_line(capfd)
 
 
-def test_calls_the_validation_leaves_out_are_sampled_only_for_their_quarter(
-    stored_readings, announcement, sheet, capfd
-):
-    early = announcement.model_copy(update={"announced_at": datetime(2026, 3, 31, 21, tzinfo=UTC)})
-    with psycopg.connect(stored_readings) as conn:
-        store.save_announcement(conn, 1, early)
-
+def test_a_score_that_cannot_be_kept_is_still_printed(three_calls, sheet, capfd):
     main(["export"], labels=sheet)
-    assert [c.fiscal_quarter for c in load_sheet(sheet)] == ["2027Q2"]
-
-    main(["export", "--quarter", "2027Q3"], labels=sheet)
-    assert [c.fiscal_quarter for c in load_sheet(sheet)] == ["2027Q3"]
-
-
-def test_score_gives_each_kinds_precision_misses_and_agreement(scored_readings, sheet, capfd):
-    write(
-        sheet,
-        entry("2027Q1", labelled("customer_delay", "yes", "yes")),
-        entry("2027Q2", labelled("customer_delay", "yes", "no"), missed="[guidance_cut]"),
-        # Wrong, so its new_in_call may stay empty, and is not counted when it is filled in.
-        entry("2027Q3", labelled("customer_delay", "no", "")),
-        entry("2027Q4", labelled("customer_delay", "no", "yes")),
-        # Not finished: a signal without an answer, and a call nobody has checked.
-        entry("2028Q1", labelled("cautious_tone", "yes", "")),
-        entry("2028Q2", checked=""),
-    )
-
-    assert main(["score"], labels=sheet) == 0
-
-    assert capfd.readouterr().out.splitlines() == [
-        "guidance_cut: precision 0/0, missed 1, new_in_call agreement 0/0",
-        "cautious_tone: precision 1/1 (100%), missed 0, new_in_call agreement 0/0",
-        "customer_delay: precision 2/4 (50%), missed 0, new_in_call agreement 1/2 (50%)",
-        "milestone_delay: precision 0/0, missed 0, new_in_call agreement 0/0",
-        "funding_pressure: precision 0/0, missed 0, new_in_call agreement 0/0",
-        "Still unlabelled: 2 of 6 entries",
-    ]
-
-
-def test_an_exported_sheet_scores_as_unlabelled(stored_readings, sheet, capfd):
-    main(["export"], labels=sheet)
-
-    assert main(["score"], labels=sheet) == 0
-    assert "Still unlabelled: 2 of 2 entries" in capfd.readouterr().out
-    # Nothing was checked, which is not the same as nothing missed.
-    with psycopg.connect(stored_readings) as conn:
-        assert store.find_hand_check(conn, VALIDATED_MODEL, instructions_hash()) is None
-
-
-def test_a_sheet_stays_valid_when_a_reading_that_counts_is_made_again(
-    earnings_database, transcript, announcement, sheet, capfd
-):
-    counts = made_reading("2027Q3", SignalKind.CUSTOMER_DELAY).model_copy(
-        update={
-            "model": VALIDATED_MODEL,
-            "instructions_hash": instructions_hash(),
-            "release_accession": announcement.accession_number,
-        }
-    )
-    with psycopg.connect(earnings_database) as conn:
-        store.save_transcript(conn, 1, transcript, NOW)
-        store.save_announcement(conn, 1, announcement)
-        store.save_reading(conn, 1, counts, NOW)
-    assert main(["export"], labels=sheet) == 0
-    with psycopg.connect(earnings_database) as conn:
-        again = counts.model_copy(update={"signals": []})
-        store.save_reading(conn, 1, again, NOW + timedelta(hours=1))
-
-    assert main(["score"], labels=sheet) == 0
-    assert "Still unlabelled: 1 of 1 entries" in capfd.readouterr().out
-
-
-def test_score_keeps_what_was_missed_in_the_finished_calls(
-    scored_readings, earnings_database, sheet
-):
-    write(
-        sheet,
-        entry("2027Q1", labelled("customer_delay", "yes", "yes")),
-        entry(
-            "2027Q2",
-            labelled("customer_delay", "yes", "no"),
-            missed="[guidance_cut, cautious_tone, guidance_cut]",
-        ),
-        # Not finished, so what it lacks is not known yet.
-        entry("2028Q1", labelled("cautious_tone", "yes", ""), missed="[guidance_cut]"),
-        entry("2028Q2", checked=""),
-    )
-    # As before the first run of an Ingestion that knows the table.
-    with psycopg.connect(earnings_database) as conn:
-        conn.execute("DROP TABLE earnings.hand_checks")
-
-    assert main(["score"], labels=sheet) == 0
-
-    with psycopg.connect(earnings_database) as conn:
-        found = store.find_hand_check(conn, VALIDATED_MODEL, instructions_hash())
-    assert found is not None
-    assert (found.calls, found.missed) == (2, 2)
-
-
-@pytest.mark.parametrize(
-    ("content", "expected"),
-    [
-        (
-            entry("2027Q1", labelled("customer_delay", "maybe", "yes")),
-            "entry 1 (NVDA 2027Q1), signal 1: correct must be yes or no, or empty",
-        ),
-        (
-            entry("2027Q1", labelled("customer_delay", "yes", "1")),
-            "entry 1 (NVDA 2027Q1), signal 1: new_in_call_correct must be yes or no, or empty",
-        ),
-        (
-            entry("2027Q1", checked="done"),
-            "entry 1 (NVDA 2027Q1): checked must be yes or no, or empty",
-        ),
-        (
-            entry("2027Q1", missed="[bad_mood]"),
-            "entry 1 (NVDA 2027Q1): missed must be a list of kinds: guidance_cut, ",
-        ),
-        (entry("2027Q1") + "\n  corect: yes", "entry 1 (NVDA 2027Q1): corect: Extra inputs"),
-        ("- just text", "entry 1: "),
-        ("", "it is not a list of calls"),
-        ("- ticker: [broken\n- x", "is not valid YAML (line "),
-        (None, "cannot read "),
-    ],
-    ids=["correct", "new", "checked", "missed", "typo", "text", "empty", "yaml", "missing"],
-)
-def test_a_bad_value_is_one_line_that_quotes_no_transcript(content, expected, sheet, capfd):
-    if content is not None:
-        write(sheet, content)
-
-    assert main(["score"], labels=sheet) == 2
-
-    line = error_line(capfd)
-    assert expected in line
-    assert DELAY_QUOTE not in line
-
-
-def test_a_score_that_cannot_be_kept_is_still_printed(
-    scored_readings, earnings_database, sheet, capfd
-):
-    write(sheet, entry("2027Q1", labelled("customer_delay", "yes", "yes")))
-    with psycopg.connect(earnings_database) as conn:
+    fill_in(sheet, "2027Q2")
+    capfd.readouterr()
+    with psycopg.connect(three_calls) as conn:
         conn.execute("ALTER TABLE earnings.hand_checks RENAME COLUMN missed TO other")
 
     assert main(["score"], labels=sheet) == 1
 
     captured = capfd.readouterr()
-    assert "customer_delay: precision 1/1 (100%)" in captured.out
+    assert "1 of 1 (95% interval" in captured.out
     (line,) = captured.err.splitlines()
-    assert line.startswith("signals-label: the score could not be stored for the page (")
+    assert line.startswith("signals-label: the database could not store the score for the page (")
 
 
-def test_a_smaller_hand_check_does_not_replace_a_larger_one(
-    scored_readings, earnings_database, sheet, capfd
-):
-    def found() -> tuple[int, int]:
-        with psycopg.connect(earnings_database) as conn:
-            check = store.find_hand_check(conn, VALIDATED_MODEL, instructions_hash())
-        assert check is not None
-        return check.calls, check.missed
+def entry(quarter: str, *, delay: str = NEW, **fields: str) -> str:
+    kinds = {kind.value: "{in_call: no, new: }" for kind in SignalKind} | {"customer_delay": delay}
+    lines = [f"- call: NVDA {quarter}", "  read: x", "  answers:"]
+    lines += [f"    {kind}: {answer}" for kind, answer in kinds.items()]
+    return "\n".join([*lines, *(f"  {name}: {value}" for name, value in fields.items())])
 
-    first = entry("2027Q1", labelled("customer_delay", "yes", "yes"))
-    second = entry("2027Q2", labelled("customer_delay", "yes", "yes"), missed="[guidance_cut]")
-    write(sheet, first, second)
-    assert main(["score"], labels=sheet) == 0
-    assert "kept" not in capfd.readouterr().out
 
-    write(sheet, first)
-    assert main(["score"], labels=sheet) == 0
-    assert found() == (2, 1)
-    assert (
-        "The page keeps the earlier hand check of 2 calls, since this sheet has only 1 finished"
-        in capfd.readouterr().out
-    )
+def write(sheet: Path, *entries: str) -> None:
+    sheet.parent.mkdir(exist_ok=True)
+    sheet.write_text("\n".join(entries) + "\n")
 
-    # As many calls, so the answers were corrected.
-    write(sheet, first, entry("2027Q2", labelled("customer_delay", "yes", "yes")))
-    assert main(["score"], labels=sheet) == 0
-    assert found() == (2, 0)
+
+LOOKS_LIKE = "entry 1 (NVDA 2027Q1): customer_delay must look like {in_call: yes, new: no}"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (entry("2027Q1", delay="{in_call: maybe, new: }"), LOOKS_LIKE),
+        (entry("2027Q1", delay="{in_call: 1, new: }"), LOOKS_LIKE),
+        (entry("2027Q1", delay="{in_call:yes, new:no}"), LOOKS_LIKE),
+        (entry("2027Q1", delay="yes"), LOOKS_LIKE),
+        (entry("2027Q1", delay="{in_call: no, new: yes}"), LOOKS_LIKE),
+        (
+            entry("2027Q1").replace("customer_delay", "bad_mood"),
+            "entry 1 (NVDA 2027Q1): answers must have one line for each of guidance_cut, ",
+        ),
+        (
+            entry("2027Q1").replace("    customer_delay: " + NEW + "\n", ""),
+            "entry 1 (NVDA 2027Q1): answers must have one line for each of guidance_cut, ",
+        ),
+        (entry("2027Q1", note="x"), "entry 1 (NVDA 2027Q1): note: Extra inputs"),
+        (entry("next"), "call must be a ticker and a fiscal quarter, like NVDA 2027Q3"),
+        (
+            entry("2027Q1") + "\n" + entry("2027Q1"),
+            "NVDA 2027Q1 is there more than once; keep one",
+        ),
+        ("- just text", "entry 1: "),
+        ("", "it is not a list of calls"),
+        ("- call: [broken\n- x", "is not valid YAML (line "),
+        (None, "cannot read "),
+    ],
+)
+def test_a_bad_value_is_one_line(content, expected, sheet, capfd):
+    if content is not None:
+        write(sheet, content)
+
+    assert main(["score"], labels=sheet) == 2
+
+    assert expected in error_line(capfd)
+
+
+def test_a_bad_answer_about_a_quote_stops_the_score_before_it_locks(three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    fill_in(sheet, "2027Q3", customer_delay=NEW)
+    main(["score"], labels=sheet)
+    quotes = sheet.with_name("quotes.yaml")
+    quotes.write_text(quotes.read_text().replace("right:\n", "right: maybe\n"))
+    fill_in(sheet, "2027Q2")
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 2
+
+    line = error_line(capfd)
+    assert "entry 1 (NVDA 2027Q3), signal 1: right must be yes or no, or empty" in line
+    assert DELAY_QUOTE not in line
+    assert locked_quarters(three_calls) == ["2027Q3"]

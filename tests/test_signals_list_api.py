@@ -10,6 +10,7 @@ from signals_api_fixtures import READ_AT, get
 from signals_fixtures import as_before_the_logs, change_log
 
 from earnings_signals import store
+from earnings_signals.hand_check import HandCheck
 from earnings_signals.readings import instructions_hash
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_reading import (
@@ -277,7 +278,15 @@ def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_databas
     ]
     assert body["hand_check"] is None
 
-    check = store.HandCheck(calls=20, missed=3, checked_at=READ_AT)
+    check = HandCheck(
+        calls=20,
+        agreed=19,
+        flagged=4,
+        flagged_agreed=3,
+        missed=3,
+        added=2,
+        checked_at=READ_AT,
+    )
     with psycopg.connect(earnings_database) as conn:
         store.save_hand_check(conn, VALIDATED_MODEL, "other", check)
     # It is about readings made under other instructions.
@@ -286,7 +295,8 @@ def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_databas
     with psycopg.connect(earnings_database) as conn:
         store.save_hand_check(conn, VALIDATED_MODEL, instructions_hash(), check)
     found = listed("newest")["hand_check"]
-    assert (found["calls"], found["missed"]) == (20, 3)
+    assert (found["calls"], found["agreed"], found["missed"]) == (20, 19, 3)
+    assert (round(found["agreed_low"], 3), round(found["agreed_high"], 3)) == (0.751, 0.999)
 
 
 def test_a_database_from_before_release_readings_still_serves_its_calls(stored_call):
