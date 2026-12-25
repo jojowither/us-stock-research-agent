@@ -18,6 +18,9 @@ export type ComingCalls = Schemas["ComingCalls"];
 export type ComingCall = Schemas["ComingCall"];
 export type ComingCompany = Schemas["ComingCompany"];
 export type PastReaction = Schemas["PastReaction"];
+export type ExpectedCall = Schemas["ExpectedCall"];
+export type NewExpectation = Schemas["NewExpectation"];
+export type JudgedExpectation = Schemas["JudgedExpectation"];
 export type HandCheck = Schemas["HandCheck"];
 export type CallState = Schemas["CallState"];
 export type SignalKind = Schemas["SignalKind"];
@@ -108,10 +111,11 @@ export async function ask(
   url: string,
   cancelled: AbortSignal,
   limitMs = TIME_LIMIT_MS,
+  sent: RequestInit = {},
 ): Promise<Reply> {
   const limit = AbortSignal.timeout(limitMs);
   try {
-    const response = await fetch(url, { signal: AbortSignal.any([cancelled, limit]) });
+    const response = await fetch(url, { ...sent, signal: AbortSignal.any([cancelled, limit]) });
     const text = await response.text();
     let body: unknown;
     try {
@@ -125,6 +129,18 @@ export async function ask(
       ? failed("unreachable", `The API gave no answer within ${limitMs / 1000} seconds.`)
       : failed("unreachable", `The API cannot be reached. ${START}`);
   }
+}
+
+/** Adds an entry to the log of expectations, and gives back its call with every entry. */
+export async function writeExpectation(
+  entry: NewExpectation,
+): Promise<{ data: ExpectedCall } | { problem: Problem }> {
+  const reply = await ask("/signals/expectations", new AbortController().signal, TIME_LIMIT_MS, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(entry),
+  });
+  return "data" in reply ? { data: reply.data as ExpectedCall } : reply;
 }
 
 function addressOf(path: string, values: Record<string, unknown> = {}): string {

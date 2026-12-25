@@ -89,6 +89,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/signals/expectations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Expectations
+         * @description What the developer wrote down before each announcement, with every entry, and what
+         *     came.
+         */
+        get: operations["expectations_signals_expectations_get"];
+        put?: never;
+        /**
+         * Write Expectation
+         * @description Add an entry for a coming call, at the server's time. None is ever changed or removed:
+         *     a changed mind is another entry.
+         */
+        post: operations["write_expectation_signals_expectations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/signals/validation": {
         parameters: {
             query?: never;
@@ -458,6 +484,11 @@ export interface components {
             release: components["schemas"]["ReleaseNumbers"];
         };
         /**
+         * Confidence
+         * @enum {string}
+         */
+        Confidence: "low" | "medium" | "high";
+        /**
          * Coverage
          * @description How many of the calls announced in one week by one industry were read. Which transcripts are
          *     fetched first depends on dates, so an industry or a week can be over-represented.
@@ -487,6 +518,11 @@ export interface components {
          * @enum {string}
          */
         Decision: "not_yet" | "due" | "keep" | "retire" | "not_measured";
+        /**
+         * EntryStanding
+         * @enum {string}
+         */
+        EntryStanding: "counts" | "replaced" | "late" | "not_known";
         /** EpsAgainstEstimate */
         EpsAgainstEstimate: {
             /** Reported */
@@ -525,6 +561,34 @@ export interface components {
              * @description The words that show it, copied exactly from the source, one or two sentences.
              */
             quote: string;
+        };
+        /** ExpectationLog */
+        ExpectationLog: {
+            /**
+             * Calls
+             * @description Those not announced yet first, then the newest announcement first.
+             */
+            calls: components["schemas"]["ExpectedCall"][];
+        };
+        /**
+         * ExpectedCall
+         * @description One call that something was expected of.
+         */
+        ExpectedCall: {
+            /** Ticker */
+            ticker: string;
+            /** Name */
+            name: string;
+            group: components["schemas"]["Group"];
+            /** Fiscal Quarter */
+            fiscal_quarter: string;
+            /**
+             * Entries
+             * @description Every entry, the last written first.
+             */
+            entries: components["schemas"]["JudgedExpectation"][];
+            /** @description What came: the call with its release and the share's reaction. Null until its announcement is stored, which is often days after the event. */
+            call: components["schemas"]["ListedCall"] | null;
         };
         /**
          * FigureName
@@ -715,6 +779,28 @@ export interface components {
              */
             unannounced: string[];
         };
+        /** JudgedExpectation */
+        JudgedExpectation: {
+            /** @description The results against the Company's own outlook for the quarter; `no_outlook`: it gave none. */
+            results: components["schemas"]["ResultsExpected"];
+            /** @description The tone of the new outlook. */
+            next_outlook: components["schemas"]["NextOutlook"];
+            /** @description How sure the writer is. */
+            confidence: components["schemas"]["Confidence"];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Written At
+             * Format: date-time
+             * @description By the server's clock.
+             */
+            written_at: string;
+            /** @description `counts`: the last one written before the results were out, as far as is known now. `replaced`: a later one counts. `late`: the results may have been out. `not_known`: the call is dated only by its 10-Q or 10-K, which can come weeks after the results. */
+            standing: components["schemas"]["EntryStanding"];
+        };
         /** LatestCalls */
         LatestCalls: {
             group: components["schemas"]["Group"];
@@ -841,6 +927,33 @@ export interface components {
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
         };
+        /**
+         * NewExpectation
+         * @description An entry to add. It has no time: the server's clock gives it one.
+         */
+        NewExpectation: {
+            /** @description The results against the Company's own outlook for the quarter; `no_outlook`: it gave none. */
+            results: components["schemas"]["ResultsExpected"];
+            /** @description The tone of the new outlook. */
+            next_outlook: components["schemas"]["NextOutlook"];
+            /** @description How sure the writer is. */
+            confidence: components["schemas"]["Confidence"];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Ticker */
+            ticker: string;
+            /** Fiscal Quarter */
+            fiscal_quarter: string;
+        };
+        /**
+         * NextOutlook
+         * @description The tone of the outlook the Company will give for the time after.
+         * @enum {string}
+         */
+        NextOutlook: "better" | "same" | "worse";
         /**
          * NotCompared
          * @description Why an outlook with known figures is not compared with the quarter just reported.
@@ -1064,6 +1177,12 @@ export interface components {
              */
             gives_outlook?: boolean | null;
         };
+        /**
+         * ResultsExpected
+         * @description The coming results against the Company's own outlook for the quarter.
+         * @enum {string}
+         */
+        ResultsExpected: "above" | "within" | "below" | "no_outlook";
         /**
          * RevenueAmount
          * @description Whole US dollars, whatever unit the release uses.
@@ -1522,6 +1641,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComingCalls"];
+                };
+            };
+            /** @description The earnings data cannot be read; `detail` says why. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    expectations_signals_expectations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpectationLog"];
+                };
+            };
+            /** @description The earnings data cannot be read; `detail` says why. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    write_expectation_signals_expectations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewExpectation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpectedCall"];
+                };
+            };
+            /** @description Sent from another website, or not to this machine's own name. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The call is announced already, or not among the coming ones. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             /** @description The earnings data cannot be read; `detail` says why. */

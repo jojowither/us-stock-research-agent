@@ -332,14 +332,18 @@ def test_the_table_of_hand_checks_before_the_blind_sheet_is_brought_up_to_date(e
                 missed integer NOT NULL, checked_at timestamptz NOT NULL,
                 PRIMARY KEY (model, instructions_hash)
             );
-            INSERT INTO earnings.hand_checks VALUES ('test-model', 'not blind', 3, 1, now());
         """)
         # The page reads such a database until the next Ingestion.
         assert store.find_hand_check(conn, "test-model", "test") is None
         assert store.locked_answers(conn) == {}
 
+        # Refused rather than deleted.
+        old = "INSERT INTO earnings.hand_checks VALUES ('test-model', 'not blind', 3, 1, now())"
+        with pytest.raises(psycopg.errors.NotNullViolation), conn.transaction():
+            conn.execute(old)
+            store.apply_schema(conn)
+
         store.apply_schema(conn)
-        assert store.find_hand_check(conn, "test-model", "not blind") is None
         store.save_hand_check(conn, "test-model", "test", found_by_hand(20))
         store.apply_schema(conn)
 

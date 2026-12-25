@@ -109,16 +109,29 @@ CREATE TABLE IF NOT EXISTS earnings.release_reading_log (
     PRIMARY KEY (cik, fiscal_quarter, read_at)
 );
 
--- The logs prove when a signal existed, and the reports what was found and decided, so the
--- database itself refuses to change them, whoever asks. This stops a mistake, not an owner who
--- drops the trigger first.
+-- What the developer expected of a call, written down before it was announced. The server sets the
+-- time; expectations.py decides which entry counts.
+CREATE TABLE IF NOT EXISTS earnings.expectations (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cik bigint NOT NULL REFERENCES companies (cik),
+    fiscal_quarter text NOT NULL,
+    results text NOT NULL,
+    next_outlook text NOT NULL,
+    confidence text NOT NULL,
+    note text NOT NULL CHECK (char_length(note) <= 500),
+    written_at timestamptz NOT NULL
+);
+
+-- The logs prove when a signal or an expectation existed, and the reports what was found and
+-- decided, so the database itself refuses to change them, whoever asks. This stops a mistake, not
+-- an owner who drops the trigger first.
 DO $$
 DECLARE
     log regclass;
 BEGIN
     FOREACH log IN ARRAY ARRAY[
         'earnings.call_reading_log', 'earnings.release_reading_log',
-        'earnings.validation_reports'
+        'earnings.validation_reports', 'earnings.expectations'
     ]::regclass[] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_trigger WHERE tgrelid = log AND tgname = 'only_adds_rows'
@@ -215,8 +228,7 @@ BEGIN
             AND NOT attisdropped
     ) THEN
         -- Until 2026-12-26 the person saw the model's answers first. No such check was ever
-        -- stored; a row of one could not be told from a blind one.
-        DELETE FROM earnings.hand_checks;
+        -- stored. Were there one, NOT NULL would refuse the columns: better than deleting it.
         ALTER TABLE earnings.hand_checks
             ADD COLUMN agreed integer NOT NULL,
             ADD COLUMN flagged integer NOT NULL,

@@ -124,7 +124,7 @@ def published_numbers(
         # Once for all of its Companies: each is measured against all the others.
         prices = _industry_prices(conn, industry, announced)
         eps_results = {
-            ticker: _eps_results(conn, ticker) for ticker in {a.ticker for a in announced}
+            ticker: stored_eps_results(conn, ticker) for ticker in {a.ticker for a in announced}
         }
         for a in announced:
             numbers[a.ticker, a.fiscal_quarter] = _numbers(
@@ -163,7 +163,8 @@ def _compare_with_watch_group(
             pass
 
 
-def _eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
+def stored_eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
+    """Raises Failure when one is stored in an older format."""
     try:
         return store.find_eps_results(conn, ticker)
     except ValidationError:
