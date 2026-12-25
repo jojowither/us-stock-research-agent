@@ -1,5 +1,6 @@
-"""signals-update: one run of the three steps that turn a new Earnings Release into a Call Reading:
-store the announcements, fetch transcripts and EPS results, read the calls that are ready."""
+"""signals-update: the daily backup, then one run of the three steps that turn a new Earnings
+Release into a Call Reading: store the announcements, fetch transcripts and EPS results, read the
+calls that are ready."""
 
 import argparse
 import asyncio
@@ -38,7 +39,7 @@ from earnings_signals.readings import (
 )
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.trading_calendar import in_time_deadline, is_new_call
-from stock_agent import answering, db
+from stock_agent import answering, backup, db
 from stock_agent.error_text import first_line
 from stock_agent.ingestion import SEC_REQUEST_GAP
 from stock_agent.passing import Failure
@@ -67,8 +68,9 @@ def main(
     """Run every step. Tests replace the outside services and the clock."""
     parser = argparse.ArgumentParser(
         prog=COMMAND,
-        description="Store new earnings announcements, fetch missing transcripts and EPS results, "
-        "and read the calls that are ready, the calls that can still be read in time first. "
+        description="Back up the database when the newest backup is more than 20 hours old, store "
+        "new earnings announcements, fetch missing transcripts and EPS results, and read the calls "
+        "that are ready, the calls that can still be read in time first. "
         "Prices have a command of their own, stock-ingest-prices.",
     )
     parser.add_argument(
@@ -100,11 +102,13 @@ def main(
         return 2
     try:
         with db.connect(settings.database_url) as conn:
+            # Before the schema: a change to it is work a backup protects from too.
+            backed_up = backup.back_up_if_due(started, dry_run=dry_run, command=COMMAND)
             if not dry_run:
                 store.apply_schema(conn)
             elif not store.is_ready(conn):
                 print("Nothing is stored yet: a run would start with the announcements.")
-                return 0
+                return backed_up
     except db.DatabaseUnreachable as error:
         _complain(error)
         return 2
@@ -140,7 +144,8 @@ def main(
         clock=clock,
     )
     # 2, a setup problem, wins over 1, a failed run.
-    return max(announced, fetched, read, _print_new_calls(settings, started, clock()))
+    listed = _print_new_calls(settings, started, clock())
+    return max(backed_up, announced, fetched, read, listed)
 
 
 def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime) -> int:

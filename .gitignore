@@ -22,6 +22,7 @@ airflow/logs/
 
 # Labelling sheets quote transcripts, which never enter git (ADR 0008)
 /local/
+/local-restored/
 
 # The page in web/
 web/node_modules/

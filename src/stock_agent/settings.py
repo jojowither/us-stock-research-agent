@@ -60,6 +60,31 @@ class DatabaseSettings(BaseSettings):
         return value
 
 
+class BackupSettings(DatabaseSettings):
+    """What backups need: the database, and the folder they are kept in."""
+
+    backup_dir: Path = Field(default=Path(), validate_default=True)
+
+    @field_validator("backup_dir")
+    @classmethod
+    def must_be_a_folder_outside_git(cls, value: Path) -> Path:
+        if value == Path():
+            raise _missing("BACKUP_DIR")
+        try:
+            folder = value.expanduser().resolve()
+        except RuntimeError as error:
+            raise ValueError(f"BACKUP_DIR: {value} names a user without a home folder") from error
+        # Not created here: a missing folder can be a Drive that is not running.
+        if not folder.is_dir():
+            raise ValueError(f"BACKUP_DIR: there is no folder {folder}")
+        if any((parent / ".git").exists() for parent in (folder, *folder.parents)):
+            raise ValueError(
+                f"BACKUP_DIR: {folder} is inside a git repository, which real prices and "
+                "transcripts must never enter; choose a folder outside it"
+            )
+        return folder
+
+
 class LangfuseKeys(BaseSettings):
     """The Langfuse variables every command reads; a key left blank counts as unset."""
 
