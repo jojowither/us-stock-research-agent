@@ -171,6 +171,8 @@ It fetches calls that can still be read in time first, then the last two transcr
 uv run signals-ingest-announcements   # earnings releases and their times, from the SEC
 ```
 
+For a quarter without a release, dated by its 10-Q or 10-K, the line of the Company names the 8-Ks filed near it and why none was taken, so that a missed release is seen.
+
 ```bash
 uv run signals-ingest-calls           # transcripts and EPS results: at most 25 requests a day
 ```

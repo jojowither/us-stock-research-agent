@@ -77,7 +77,7 @@ _Avoid_: Sync, import, load, crawl
 ## Earnings signals
 
 **Earnings Release**:
-The press release in which a Company publishes a quarter's results, attached to an 8-K Filing.
+The press release in which a Company publishes a quarter's results, attached to an 8-K Filing. It counts under another Item than 2.02, or in an amendment (8-K/A), only when no 8-K under Item 2.02 holds it. The statements of a Company that was bought are none.
 _Avoid_: Earnings report, announcement text, press release (on its own)
 
 **Earnings Call**:
