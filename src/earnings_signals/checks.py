@@ -1,0 +1,83 @@
+"""What adding the Call Signals to a baseline changed, and the three Checks that ask it again with
+one thing changed. The Checks were chosen on 2026-12-25, after a first result had been seen
+(ADR 0008), so their definitions are fixed and none of them replaces the main result."""
+
+from collections.abc import Sequence
+
+from earnings_signals.calls import eastern_date
+from earnings_signals.returns import (
+    Outcome,
+    newly_avoided,
+    spread_change,
+    spread_change_interval,
+)
+from earnings_signals.validation_report import (
+    CallResult,
+    Check,
+    CheckResult,
+    Improvement,
+    Rule,
+    Weeks,
+)
+
+
+def improvement_between(
+    baseline: Sequence[Outcome], combined: Sequence[Outcome], weeks: Weeks, horizon: int
+) -> Improvement:
+    """`baseline` and `combined` list the same calls in the same order."""
+    new = newly_avoided(baseline, combined)
+    if new:
+        change = spread_change(baseline, combined)
+        low, high = spread_change_interval(baseline, combined) or (None, None)
+    else:
+        # The two rules are the same, even where neither has a spread; without a call there is
+        # nothing to say.
+        change, low, high = 0.0 if baseline else None, None, None
+    return Improvement(
+        weeks=weeks,
+        trading_days=horizon,
+        spread_change=change,
+        low=low,
+        high=high,
+        newly_avoided=len(new),
+    )
+
+
+def check_results(calls: Sequence[CallResult], horizon: int) -> list[CheckResult]:
+    """Every Check on the calls measured at the main horizon, `horizon` Trading Days."""
+    return [_check_result(check, calls, horizon) for check in Check]
+
+
+def _check_result(check: Check, calls: Sequence[CallResult], horizon: int) -> CheckResult:
+    baseline: list[Outcome] = []
+    combined: list[Outcome] = []
+    for call in calls:
+        value = _return_under(check, call)
+        if value is None:
+            continue
+        announced_on = eastern_date(call.announced_at)
+        avoids = _baseline_avoids(check, call)
+        flagged = Rule.SIGNALS_ONLY in call.avoided_by
+        baseline.append(Outcome(announced_on, avoids, value))
+        combined.append(Outcome(announced_on, avoids or flagged, value))
+    return CheckResult(
+        check=check,
+        calls=len(baseline),
+        improvement=improvement_between(baseline, combined, Weeks.ALL, horizon),
+    )
+
+
+def _return_under(check: Check, call: CallResult) -> float | None:
+    match check:
+        case Check.REACTION_ONLY:
+            return call.main.relative
+        case Check.WITHOUT_ANNOUNCING_PEERS:
+            return call.relative_without_announcing
+        case Check.BETA_ADJUSTED:
+            return call.relative_beta_adjusted
+
+
+def _baseline_avoids(check: Check, call: CallResult) -> bool:
+    if check is Check.REACTION_ONLY:
+        return call.reaction_vs_peers < 0
+    return Rule.BASELINE in call.avoided_by

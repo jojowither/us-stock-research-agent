@@ -1,5 +1,6 @@
 """signals-validate on made-up calls and prices, with results worked out by hand."""
 
+import random
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -25,6 +26,7 @@ from earnings_signals.validation import (
 )
 from earnings_signals.validation_report import (
     CallResult,
+    Check,
     Improvement,
     Rule,
     RuleResult,
@@ -50,9 +52,11 @@ def weekdays(first: date, last: date) -> list[date]:
 class Market:
     """Writes made-up rows: every share stays at 100 except for the steps a test adds."""
 
-    def __init__(self, conn: psycopg.Connection, last: date) -> None:
+    def __init__(
+        self, conn: psycopg.Connection, last: date, first: date = date(2026, 2, 16)
+    ) -> None:
         self.conn = conn
-        self.days = weekdays(date(2026, 2, 16), last)
+        self.days = weekdays(first, last)
         self.steps: dict[str, list[tuple[date, str]]] = {}
         self.missing: set[tuple[str, date]] = set()
         # Adjusted opens; a day not listed has none.
@@ -751,6 +755,155 @@ def test_a_kept_call_without_a_cost_leaves_the_mean_after_costs_unknown(conn):
     assert "does not include the fee for borrowing the shares" in notes
     assert "The avoided mean, the spread and the improvement are before costs" in notes
     assert "Hedging is assumed to cost twice the share's own Trading Cost" in notes
+
+
+# Early enough for the 121 closes a Beta needs.
+BETA_FROM = date(2025, 9, 1)
+
+
+def test_the_adjusted_returns_change_only_what_the_share_is_compared_with(conn):
+    market = Market(conn, last=date(2026, 4, 14), first=BETA_FROM)
+    market.announce("NVDA", MONDAYS[0])
+    market.announce("AMD", date(2026, 4, 14), guidance=None)  # the exit day
+    # One day on which the Peers' mean rises 24 / 24 = 1 and the share 2, and none besides.
+    market.step("AMD", date(2026, 3, 30), "1.24")
+    market.step("NVDA", date(2026, 3, 30), "1.02")
+    # After entry the share rises 10, AMD 24 and QCOM 23, so the Peers' mean 47 / 24.
+    market.step("NVDA", date(2026, 4, 8), "1.10")
+    market.step("AMD", date(2026, 4, 8), "1.24")
+    market.step("QCOM", date(2026, 4, 8), "1.23")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    call = only_call(conn)
+    assert call.main.relative == pytest.approx(10 - 47 / 24)
+    assert call.relative_without_announcing == pytest.approx(10 - 23 / 23)
+    assert call.beta == pytest.approx(2)
+    assert call.relative_beta_adjusted == pytest.approx(10 - 2 * 47 / 24)
+    checks = latest_report(conn).checks
+    assert [(found.check, found.calls) for found in checks] == [(check, 1) for check in Check]
+
+
+@pytest.mark.parametrize(("announcing", "relative"), [(19, 10), (20, None)])
+def test_without_announcing_peers_needs_five_that_are_left(conn, announcing, relative):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    market.step("NVDA", date(2026, 4, 8), "1.10")
+    for ticker in CHIPS[1 : announcing + 1]:
+        market.announce(ticker, MONDAYS[0], guidance=None)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    call = only_call(conn)
+    assert call.relative_without_announcing == (
+        None if relative is None else pytest.approx(relative)
+    )
+    # Too few prices for a Beta.
+    assert (call.beta, call.relative_beta_adjusted) == (None, None)
+    assert [found.calls for found in latest_report(conn).checks] == [1, int(announcing == 19), 0]
+
+
+@pytest.mark.parametrize(
+    ("moved_on", "pre_market", "days_late", "beta"),
+    [
+        # Two days on which the Peers' mean rises 1: the share rises 2 on the one, 10 on the
+        # other, and stands still with them on the rest. The slope is (2 + 10) / 2 = 6, or 2
+        # without the second day.
+        pytest.param(date(2026, 4, 7), False, 0, 6, id="the last close before the release"),
+        pytest.param(date(2026, 4, 8), False, 0, 2, id="the entry day"),
+        pytest.param(date(2026, 4, 6), True, 0, 6, id="the day before a pre-market release"),
+        pytest.param(date(2026, 4, 7), True, 0, 2, id="the day of a pre-market release"),
+        pytest.param(date(2026, 4, 6), False, 1, 2, id="the day it was reported, a day earlier"),
+        pytest.param(date(2026, 4, 2), False, 1, 6, id="the day before it was reported"),
+    ],
+)
+def test_nothing_after_the_news_reaches_beta(conn, moved_on, pre_market, days_late, beta):
+    market = Market(conn, last=date(2026, 4, 15), first=BETA_FROM)
+    market.announce("NVDA", date(2026, 4, 7), pre_market=pre_market)
+    conn.execute("UPDATE earnings.eps_results SET reported_on = reported_on - %s::int", [days_late])
+    for day, factor in ((date(2026, 3, 30), "1.02"), (moved_on, "1.10")):
+        market.step("NVDA", day, factor)
+        market.step("AMD", day, "1.24")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).beta == pytest.approx(beta)
+
+
+def test_the_first_announcement_has_the_prices_its_beta_needs(conn, monkeypatch):
+    # The exchange's other holidays in the window, so that it reaches as far back as it can.
+    closed = {date(2025, 11, 27), date(2025, 12, 25), date(2026, 1, 1), date(2026, 1, 19)}
+    monkeypatch.setitem(globals(), "HOLIDAYS", HOLIDAYS | closed | {date(2026, 2, 16)})
+    market = Market(conn, last=date(2026, 4, 10), first=BETA_FROM)
+    market.announce("NVDA", date(2026, 4, 1))
+    # As early as a result can be and still match.
+    conn.execute("UPDATE earnings.eps_results SET reported_on = reported_on - 3")
+    market.step("AMD", date(2026, 3, 2), "1.24")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert only_call(conn).beta == pytest.approx(0)
+
+
+def test_the_main_result_is_the_same_with_and_without_the_checks(conn, monkeypatch):
+    market = Market(conn, last=date(2026, 5, 12), first=BETA_FROM)
+    newly_avoided_weeks(market, ["0.98", "1.10", "0.97", "1.03", "0.95"])
+    # Uneven moves of every share, before and after the calls, so no figure is a round number.
+    rng = random.Random(1)
+    for ticker in CIKS:
+        for day in market.days:
+            market.step(ticker, day, str(1 + rng.randint(-300, 300) / 10_000))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+    with_checks = latest_report(conn)
+    assert [found.calls for found in with_checks.checks] == [20, 20, 20]
+    # As before the Checks: prices from 45 days before the first announcement, and no Check.
+    monkeypatch.setattr(validation, "PRICES_FROM", date(2026, 2, 15))
+    monkeypatch.setattr(validation, "check_results", lambda calls, horizon: [])
+    assert validation.main([]) == 0
+    without = latest_report(conn)
+
+    assert improvement(without).low is not None
+    assert {call.beta for call in without.measured} == {None}
+    # Exactly equal, every float included.
+    only_for_checks = {"relative_without_announcing", "beta", "relative_beta_adjusted"}
+    left_out = {"created_at": True, "checks": True, "measured": {"__all__": only_for_checks}}
+    assert with_checks.model_dump(exclude=left_out) == without.model_dump(exclude=left_out)
+
+
+def test_the_summary_shows_the_checks_after_the_main_answer(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 12))
+    newly_avoided_weeks(market, ["0.98"] * 5)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    start = lines.index(
+        "Checks: the same question with one thing changed. Added on 2026-12-25, after a first "
+        "result had been seen; none replaces the answer above."
+    )
+    assert start == 9
+    # No share moved up to its entry day's close in the first week, but later calls react to
+    # what the week before did to their Peers.
+    assert lines[start + 1].startswith("- Reaction-only baseline (20 calls, ")
+    assert lines[start + 3].startswith(
+        "- Without announcing Peers (20 calls, 10 avoided by the signals alone): the signals "
+        "change the spread by +"
+    )
+    assert lines[start + 4] == (
+        "  In this sample the signals improved on the numbers; an early indication only."
+    )
+    # No average under the minimum sample.
+    assert lines[start + 5 : start + 7] == [
+        "- Adjusted for Beta (0 calls, 0 avoided by the signals alone)",
+        f"  {validation.TOO_SMALL}",
+    ]
 
 
 GOOD, BAD = (Decimal("1.1"), Decimal(1)), (Decimal("0.9"), Decimal(1))

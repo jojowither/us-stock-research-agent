@@ -21,6 +21,7 @@ from earnings_signals.calls import (
     matching_result,
     reported_earlier,
 )
+from earnings_signals.checks import check_results, improvement_between
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.published import EpsAgainstEstimate
 from earnings_signals.readings import instructions_hash, require_tables
@@ -28,22 +29,21 @@ from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
     MIN_NEWLY_AVOIDED_WEEKS,
+    MIN_PEERS,
     MIN_WEEKS,
     Closes,
     Outcome,
     PeerComparison,
     Unmeasurable,
+    beta,
     compare_with_peers,
     day_after_announcement,
     first_open_after,
     is_in_time,
     last_day_before,
     mean,
-    newly_avoided,
     reaction_start,
     spread,
-    spread_change,
-    spread_change_interval,
     spread_interval,
 )
 from earnings_signals.signals import (
@@ -57,6 +57,8 @@ from earnings_signals.signals import (
 from earnings_signals.trading_cost import POSITION_USD, trading_cost
 from earnings_signals.validation_report import (
     CallResult,
+    Check,
+    CheckResult,
     HorizonReturn,
     Improvement,
     PeerReturn,
@@ -75,11 +77,11 @@ from stock_agent.settings import DatabaseSettings, explain
 # None of these is an option of the command: trying values until one looks good would fit the
 # test to the past (ADR 0008). All were set on 2026-12-24, before any result existed, except
 # PRICES_FROM and HEDGED_COST_FACTOR: they came with the Trading Cost, after a first result on
-# 8 calls had been seen and before any cost was computed.
+# 8 calls had been seen and before any cost was computed. The Checks came last, on 2026-12-25.
 
-# Long enough before the first announcement to hold the 21 closes its Trading Cost needs, the
-# last of which its reaction starts from.
-PRICES_FROM = VALIDATED_FROM - timedelta(days=45)
+# Long enough before the first announcement to hold the 121 closes its Beta needs, even when it
+# was reported a few days earlier than the SEC accepted it. The Trading Cost needs only 21.
+PRICES_FROM = VALIDATED_FROM - timedelta(days=200)
 # A week is the main measure: soon enough after the call to be about it. A month is secondary.
 MAIN_HORIZON = 5
 SECONDARY_HORIZON = 20
@@ -296,12 +298,16 @@ def _measure_call(
     read_at = stored.reading_times[ticker][reading.fiscal_quarter]
     opening = first_open_after(days, announcement.announced_at, eps_result)
     opening_gap = _opening_gap(stored.prices[ticker], before, opening)
-    cost_until: date | None = before
+    # The last close before the news: neither the Trading Cost nor Beta may see a later one.
+    quiet_until: date | None = before
     accepted_later = reported_earlier(eps_result, announced_on)
     if eps_result is not None and accepted_later:
         # The close the reaction starts from may already hold the news.
         opening_gap = None
-        cost_until = last_day_before(days, eps_result.reported_on)
+        quiet_until = last_day_before(days, eps_result.reported_on)
+    own_beta = (
+        None if quiet_until is None else beta(days, stored.closes, ticker, industry, quiet_until)
+    )
     result = CallResult(
         ticker=ticker,
         fiscal_quarter=announcement.fiscal_quarter,
@@ -313,9 +319,9 @@ def _measure_call(
             PeerReturn(ticker=peer, percent=percent, announced=peer in announced_peers)
             for peer, percent in main.peers.items()
         ],
-        relative_without_announcing=None,
-        beta=None,
-        relative_beta_adjusted=None,
+        relative_without_announcing=_relative_without(main, announced_peers),
+        beta=own_beta,
+        relative_beta_adjusted=None if own_beta is None else main.own - own_beta * main.peers_mean,
         signals=[
             SignalSeen(kind=signal.kind, new_in_call=signal.new_in_call)
             for signal in reading.signals
@@ -330,8 +336,8 @@ def _measure_call(
         in_time=is_in_time(read_at, announcement.announced_at, entry),
         opening_gap=opening_gap,
         cost_percent=None
-        if cost_until is None
-        else trading_cost(days, stored.prices[ticker], cost_until),
+        if quiet_until is None
+        else trading_cost(days, stored.prices[ticker], quiet_until),
     )
     return MeasuredCall(
         result=result,
@@ -356,6 +362,12 @@ def _opening_gap(
     if start is None or not start.adjusted_close or end is None or not end.adjusted_open:
         return None
     return float((end.adjusted_open / start.adjusted_close - 1) * 100)
+
+
+def _relative_without(comparison: PeerComparison, left_out: set[str]) -> float | None:
+    """The return against the other Peers, or None when too few of them are left."""
+    others = {peer: change for peer, change in comparison.peers.items() if peer not in left_out}
+    return PeerComparison(comparison.own, others).relative if len(others) >= MIN_PEERS else None
 
 
 def _horizon_return(comparison: PeerComparison, horizon: int, exit_day: date) -> HorizonReturn:
@@ -450,7 +462,7 @@ def build_report(
         improvements=[_improvement(calls, weeks, horizon) for horizon, weeks in REPORTED],
         in_time_results=[_rule_result(in_time, rule, Weeks.ALL, MAIN_HORIZON) for rule in Rule],
         in_time_improvement=_improvement(in_time, Weeks.ALL, MAIN_HORIZON),
-        checks=[],
+        checks=check_results([call.result for call in calls], MAIN_HORIZON),
         measured=sorted(
             (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
         ),
@@ -484,22 +496,7 @@ def _mean_after_costs(kept: list[tuple[float, float | None]], factor: int) -> fl
 def _improvement(calls: list[MeasuredCall], weeks: Weeks, horizon: int) -> Improvement:
     baseline = _outcomes(calls, Rule.BASELINE, weeks, horizon)
     combined = _outcomes(calls, Rule.BASELINE_PLUS_SIGNALS, weeks, horizon)
-    new = newly_avoided(baseline, combined)
-    if new:
-        change = spread_change(baseline, combined)
-        low, high = spread_change_interval(baseline, combined) or (None, None)
-    else:
-        # The two rules are the same, even where neither has a spread; without a call there is
-        # nothing to say.
-        change, low, high = 0.0 if baseline else None, None, None
-    return Improvement(
-        weeks=weeks,
-        trading_days=horizon,
-        spread_change=change,
-        low=low,
-        high=high,
-        newly_avoided=len(new),
-    )
+    return improvement_between(baseline, combined, weeks, horizon)
 
 
 def _rule_result(calls: list[MeasuredCall], rule: Rule, weeks: Weeks, horizon: int) -> RuleResult:
@@ -535,9 +532,14 @@ RULE_NAMES = {
     Rule.BASELINE_PLUS_SIGNALS: "numbers + signals",
     Rule.SIGNALS_ONLY: "signals only",
 }
+CHECK_NAMES = {
+    Check.REACTION_ONLY: "Reaction-only baseline",
+    Check.WITHOUT_ANNOUNCING_PEERS: "Without announcing Peers",
+    Check.BETA_ADJUSTED: "Adjusted for Beta",
+}
 NOT_CORRECTED_FOR = [
     "Not corrected for: a Peer that announces in the same days moves the peer mean with its own "
-    "news.",
+    "news. Only the Check without announcing Peers leaves such Peers out.",
     "Not corrected for: calls announced in neighbouring weeks share Trading Days, most of all at "
     f"{SECONDARY_HORIZON} days. Only calls of the same week are treated as related, so the "
     "intervals may be too narrow.",
@@ -549,8 +551,8 @@ NOT_CORRECTED_FOR = [
     "the announcement, so a call held later than that would let later information in.",
     "Not corrected for: the reaction ends at the close the entry is made at, so whoever follows "
     "the baseline decides at the same moment as they buy.",
-    "Not corrected for: Peers are weighted equally, whatever their size or how strongly they move "
-    "with the market.",
+    "Not corrected for: Peers are weighted equally, whatever their size, and the share is taken "
+    "to move as strongly as they do. Only the Check adjusted for Beta drops the second assumption.",
     "Not corrected for: the Companies were chosen in December 2026, after these calls, so ones "
     "that had shrunk or been delisted by then may be missing.",
 ]
@@ -574,7 +576,8 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "miss the first move and no Opening Gap is given: "
         f"{sum(call.accepted_later for call in calls)} of {len(calls)}.",
         f"With no guidance in the release (`none`), so the baseline is weaker there: "
-        f"{sum(call.guidance_missing for call in calls)} of {len(calls)}.",
+        f"{sum(call.guidance_missing for call in calls)} of {len(calls)}. The Check with the "
+        "reaction-only baseline does not use guidance.",
         "Not In Time, so a backtest (the reading was not stored between the announcement and the "
         "close the validation enters at, so nobody could have acted on it): "
         f"{sum(not call.result.in_time for call in calls)} of {len(calls)}.",
@@ -612,6 +615,10 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
         *_answer(main_results[Rule.BASELINE]),
         *_answer(main_results[Rule.BASELINE_PLUS_SIGNALS]),
         "",
+        "Checks: the same question with one thing changed. Added on 2026-12-25, after a first "
+        "result had been seen; none replaces the answer above.",
+        *(line for check in report.checks for line in _check_answer(check)),
+        "",
         "What adding the signals changes, in points:",
         f"{'days':>4} {'weeks':<6} {'newly avoided':>13} {'change':>7} {'95% interval':>16}",
         *(
@@ -647,6 +654,21 @@ def _answer(result: RuleResult) -> list[str]:
         f"({result.avoided} avoided, {result.kept} kept)",
         f"  {_in_words(result)}",
     ]
+
+
+def _check_answer(result: CheckResult) -> list[str]:
+    """Under the minimum sample a Check shows its counts and no change."""
+    improvement = result.improvement
+    line = (
+        f"- {CHECK_NAMES[result.check]} ({result.calls} calls, {improvement.newly_avoided} "
+        "avoided by the signals alone)"
+    )
+    if improvement.low is not None:
+        line += (
+            f": the signals change the spread by {_number(improvement.spread_change)}, 95% "
+            f"interval {_interval(improvement.low, improvement.high)}"
+        )
+    return [line, f"  {_improvement_in_words(improvement)}"]
 
 
 TOO_SMALL = (
