@@ -18,6 +18,11 @@ function luminance(name: string): number {
   return 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
 }
 
+function contrast(one: string, other: string): number {
+  const [a, b] = [luminance(one) + 0.05, luminance(other) + 0.05];
+  return Math.max(a, b) / Math.min(a, b);
+}
+
 test.each([
   ["text", "ground"],
   ["soft", "ground"],
@@ -28,11 +33,18 @@ test.each([
   ["light-warning", "light-ground"],
   ["last-text", "last-ground"],
 ])("%s on %s has a contrast of at least 4.5 to 1", (text, ground) => {
-  const [dark, light] = [luminance(text), luminance(ground)].sort((a, b) => a - b) as [
-    number,
-    number,
-  ];
-  expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(text, ground)).toBeGreaterThanOrEqual(4.5);
+});
+
+// Exchange and warning are missing: they differ in hue, and a marked slice has a second cue.
+test.each([
+  ["wave-speech", "light-ground"],
+  ["wave-exchange", "light-ground"],
+  ["wave-warning", "light-ground"],
+  ["wave-speech", "wave-exchange"],
+  ["wave-speech", "wave-warning"],
+])("%s beside %s has a contrast of at least 3 to 1", (shade, other) => {
+  expect(contrast(shade, other)).toBeGreaterThanOrEqual(3);
 });
 
 test("neither the page nor its styles name an outside address", () => {

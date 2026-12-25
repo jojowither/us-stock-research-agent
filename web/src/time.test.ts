@@ -30,6 +30,13 @@ test.each([
   expect(timeLeft("2027-01-28T16:00:00-05:00", new Date(now))).toBe(left);
 });
 
+test("in summer time the close is an hour earlier in UTC", () => {
+  const close = "2026-07-28T16:00:00-04:00";
+  expect(timeLeft(close, new Date("2026-07-28T12:00:00Z"))).toBe("8 h left");
+  expect(timeLeft(close, new Date("2026-07-28T19:59:00Z"))).toBe("1 min left");
+  expect(timeLeft(close, new Date("2026-07-28T20:00:00Z"))).toBeNull();
+});
+
 test("the time moves on when the minute does", () => {
   vi.useFakeTimers({ now: new Date("2027-01-28T13:00:50Z") });
   try {
