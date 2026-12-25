@@ -4,17 +4,19 @@ from Postgres without calling a model."""
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime
+from typing import Annotated, Any
 
 import psycopg
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationError
 
 from earnings_signals import store
+from earnings_signals.call_state import CallState, unread_state
 from earnings_signals.calls import FiscalQuarter, previous_quarter
 from earnings_signals.groups import Group, companies, group_of, industry_of
 from earnings_signals.published import PublishedNumbers, published_numbers
+from earnings_signals.readings import find_announcements
 from earnings_signals.signals import (
     FLAG_SCORE,
     WEIGHTS,
@@ -25,6 +27,7 @@ from earnings_signals.signals import (
     caution_score,
     is_flagged,
 )
+from earnings_signals.trading_cost import POSITION_USD
 from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
 from stock_agent.error_text import first_line
@@ -43,6 +46,10 @@ OLD_REPORT = "the latest validation was computed in an older format; run `uv run
 UNAVAILABLE: dict[int | str, dict[str, Any]] = {
     503: {"description": "The earnings data cannot be read; `detail` says why."}
 }
+
+PositionUsd = Annotated[
+    int, Query(ge=10_000, le=10_000_000, description="The position the Trading Cost is for.")
+]
 
 
 class ReadCall(BaseModel):
@@ -77,28 +84,37 @@ class CompanyCall(ReadCall):
     published: PublishedNumbers
 
 
-class AnnouncedQuarter(BaseModel):
+class ListedCall(BaseModel):
+    """A Company's newest call, read or not."""
+
+    ticker: Ticker
+    name: str
+    industry: str
+    group: Group
     fiscal_quarter: FiscalQuarter
-    announced_at: datetime
-
-
-class LatestCall(ReadCall):
-    """A Company's latest read call, and whether a newer one is waiting to be read."""
-
-    newer_unread: AnnouncedQuarter | None = Field(
-        description="The Company's newest announced quarter when it has no Call Reading yet, so "
-        "this call is of an older one; null otherwise."
+    announced_at: datetime | None = Field(
+        description="When the Earnings Release was public; null when none is stored, which only "
+        "a read call can lack."
     )
+    state: CallState = Field(
+        description="Whether the call is read, and otherwise what it waits for. `older_format`: "
+        "its reading must be made again. `left_out`: it is read only when its quarter is named."
+    )
+    caution_score: int | None = Field(description="Null, never 0, unless `state` is `read`.")
+    flagged: bool | None = Field(description="Null unless `state` is `read`.")
+    signals: list[CallSignal] | None = Field(description="Null unless `state` is `read`.")
     previous_score: int | None = Field(
         description="The previous fiscal quarter's Caution Score; null when that quarter has no "
         "readable Call Reading."
     )
+    published: PublishedNumbers
 
 
 class IndustryProgress(BaseModel):
     industry: str
     companies: int
-    unread: int = Field(description="Companies with no Call Reading yet.")
+    unread: int = Field(description="Companies whose newest call has no Call Reading yet.")
+    unannounced: list[Ticker] = Field(description="Companies without any stored announcement.")
 
 
 class LatestCalls(BaseModel):
@@ -107,13 +123,9 @@ class LatestCalls(BaseModel):
     flag_score: int = Field(description="The Caution Score from which a Company is flagged.")
     weights: dict[SignalKind, int]
     unreadable: int = Field(description="Readings left out: made in an older format.")
-    newest_unreadable: list[Ticker] = Field(
-        description="Companies whose newest reading was left out: an older quarter, or none, "
-        "is listed for them."
-    )
-    calls: list[LatestCall] = Field(
-        description="Each Company's latest read call, newest announcement first; one without an "
-        "announcement comes last."
+    calls: list[ListedCall] = Field(
+        description="Each Company's newest call, read or not, newest announcement first; one "
+        "without an announcement comes last."
     )
 
 
@@ -140,37 +152,76 @@ class StoredReadings:
     calls: list[ReadCall]
     # The Company of each reading whose stored shape is not this version's.
     unreadable: list[Ticker]
-    # Those whose newest reading is one of them, so that no older quarter passes for the latest.
-    newest_unreadable: list[Ticker]
-    # Each Company's newest announced quarter, when that one has no reading at all.
-    newer_unread: dict[Ticker, AnnouncedQuarter]
+    # Each Company's newest quarter, read or not, so that no older one passes for it.
+    newest: dict[Ticker, store.QuarterRow]
+    # The Companies with at least one stored announcement.
+    announced: set[Ticker]
 
 
 def _find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadings:
     """Every read call of `tickers`, by ticker, newest quarter first."""
-    found = StoredReadings([], [], [], {})
-    # Newest first, so the first row of a Company is its newest quarter.
-    seen: set[Ticker] = set()
-    read: set[Ticker] = set()
+    found = StoredReadings([], [], {}, set())
     for row in store.announced_or_read_quarters(conn, tickers):
-        newest, newest_read = row.ticker not in seen, row.ticker not in read
-        seen.add(row.ticker)
+        found.newest.setdefault(row.ticker, row)
+        if row.announced_at is not None:
+            found.announced.add(row.ticker)
         if row.reading is None:
-            if newest and row.announced_at is not None:
-                found.newer_unread[row.ticker] = AnnouncedQuarter(
-                    fiscal_quarter=row.fiscal_quarter, announced_at=row.announced_at
-                )
             continue
-        read.add(row.ticker)
         try:
             reading = CallReading.model_validate(row.reading)
         except ValidationError:
             found.unreadable.append(row.ticker)
-            if newest_read:
-                found.newest_unreadable.append(row.ticker)
         else:
             found.calls.append(_read_call(row.ticker, row.name, row.announced_at, reading))
     return found
+
+
+def _listed_calls(
+    conn: psycopg.Connection, found: StoredReadings, group: Group, position_usd: int
+) -> list[ListedCall]:
+    read = {(call.ticker, call.fiscal_quarter): call for call in found.calls}
+    announcements = {ticker: find_announcements(conn, ticker) for ticker in found.newest}
+    newest = {
+        ticker: announcement
+        for ticker, row in found.newest.items()
+        for announcement in announcements[ticker]
+        if announcement.fiscal_quarter == row.fiscal_quarter
+    }
+    numbers = published_numbers(conn, newest.values(), position_usd)
+    now = datetime.now(UTC)
+    listed = []
+    for ticker, row in found.newest.items():
+        call = read.get((ticker, row.fiscal_quarter))
+        if call is not None:
+            state = CallState.READ
+        elif row.reading is not None:
+            state = CallState.OLDER_FORMAT
+        else:
+            state = unread_state(
+                newest[ticker],
+                [a.fiscal_quarter for a in announcements[ticker]],
+                store.transcript_checks(conn, ticker),
+                group,
+                now,
+            )
+        previous = read.get((ticker, previous_quarter(row.fiscal_quarter)))
+        listed.append(
+            ListedCall(
+                ticker=ticker,
+                name=row.name,
+                industry=industry_of(ticker) or "",
+                group=group,
+                fiscal_quarter=row.fiscal_quarter,
+                announced_at=row.announced_at,
+                state=state,
+                caution_score=None if call is None else call.caution_score,
+                flagged=None if call is None else call.flagged,
+                signals=None if call is None else call.signals,
+                previous_score=None if previous is None else previous.caution_score,
+                published=numbers.get((ticker, row.fiscal_quarter), PublishedNumbers()),
+            )
+        )
+    return sorted(listed, key=_rank)
 
 
 def _read_call(
@@ -199,18 +250,25 @@ def _read_call(
     )
 
 
-def _rank(call: ReadCall) -> tuple[float, int, str]:
-    """Newest announcement first, then highest score; a call with no announcement comes last."""
+def _rank(call: ListedCall) -> tuple[float, float, str]:
+    """Newest announcement first, then highest score and the unread after the read; a call with
+    no announcement comes last."""
     announced = float("-inf") if call.announced_at is None else call.announced_at.timestamp()
-    return -announced, -call.caution_score, call.ticker
+    score = float("-inf") if call.caution_score is None else call.caution_score
+    return -announced, -score, call.ticker
 
 
-def _progress(tickers: list[str], read: set[str]) -> list[IndustryProgress]:
+def _progress(tickers: list[str], read: set[str], announced: set[str]) -> list[IndustryProgress]:
     by_industry: dict[str, list[str]] = {}
     for ticker in tickers:
         by_industry.setdefault(industry_of(ticker) or "", []).append(ticker)
     return [
-        IndustryProgress(industry=industry, companies=len(members), unread=len(set(members) - read))
+        IndustryProgress(
+            industry=industry,
+            companies=len(members),
+            unread=len(set(members) - read),
+            unannounced=[ticker for ticker in members if ticker not in announced],
+        )
         for industry, members in by_industry.items()
     ]
 
@@ -219,34 +277,27 @@ def signals_router(database_url: str) -> APIRouter:
     router = APIRouter(prefix="/signals", tags=["earnings signals"], responses=UNAVAILABLE)
 
     @router.get("/calls")
-    def latest_calls(group: Group) -> LatestCalls:
-        """The latest read call of each Company in the group, and how many have none yet."""
+    def latest_calls(group: Group, position_usd: PositionUsd = POSITION_USD) -> LatestCalls:
+        """The newest call of each Company in the group, read or not, with the published numbers
+        around it."""
         tickers = companies(group)
         with _earnings_tables(database_url) as conn:
             found = _find_readings(conn, tickers)
-        scores = {(call.ticker, call.fiscal_quarter): call.caution_score for call in found.calls}
-        latest: dict[str, LatestCall] = {}
-        for call in found.calls:
-            if call.ticker not in latest:
-                latest[call.ticker] = LatestCall(
-                    **call.model_dump(),
-                    newer_unread=found.newer_unread.get(call.ticker),
-                    previous_score=scores.get((call.ticker, previous_quarter(call.fiscal_quarter))),
-                )
+            calls = _listed_calls(conn, found, group, position_usd)
+        read = {c.ticker for c in calls if c.state in (CallState.READ, CallState.OLDER_FORMAT)}
         return LatestCalls(
             group=group,
-            industries=_progress(tickers, {*latest, *found.unreadable}),
+            industries=_progress(tickers, read, found.announced),
             flag_score=FLAG_SCORE,
             weights=WEIGHTS,
             unreadable=len(found.unreadable),
-            newest_unreadable=found.newest_unreadable,
-            calls=sorted(latest.values(), key=_rank),
+            calls=calls,
         )
 
     @router.get(
         "/calls/{ticker}", responses={404: {"description": "The Company's calls are not read."}}
     )
-    def company_calls(ticker: str) -> list[CompanyCall]:
+    def company_calls(ticker: str, position_usd: PositionUsd = POSITION_USD) -> list[CompanyCall]:
         """One Company's read calls with the published numbers around each, newest first; empty
         when none has been read yet."""
         ticker = ticker.upper()
@@ -254,13 +305,13 @@ def signals_router(database_url: str) -> APIRouter:
             raise HTTPException(404, "this Company is in neither group, so its calls are not read")
         with _earnings_tables(database_url) as conn:
             found = _find_readings(conn, [ticker])
-            numbers = published_numbers(conn, ticker)
+            numbers = published_numbers(conn, find_announcements(conn, ticker), position_usd)
         if found.unreadable and not found.calls:
             raise HTTPException(503, OLD_READINGS)
         return [
             CompanyCall(
                 **call.model_dump(),
-                published=numbers.get(call.fiscal_quarter, PublishedNumbers()),
+                published=numbers.get((ticker, call.fiscal_quarter), PublishedNumbers()),
             )
             for call in found.calls
         ]

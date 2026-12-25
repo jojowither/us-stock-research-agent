@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from earnings_signals.trading_cost import trading_cost
+from earnings_signals.trading_cost import cost_of, trading_cost
 from stock_agent.db import DailyPrice
 
 # The 20 days of the window, the close before them, and one more day on each side.
@@ -35,6 +35,15 @@ COST = 0.2551957
 
 def test_the_cost_grows_with_volatility_and_the_share_of_the_volume():
     assert trading_cost(DAYS, share(), LAST_CLOSE) == pytest.approx(COST)
+
+
+def test_a_position_costs_by_its_share_of_the_volume():
+    # Four hundredths of the daily volume, root 0.2: 0.05 + 2 * 1.0259784 * 0.2.
+    cost = cost_of(4_000_000, DAYS, share(), LAST_CLOSE)
+
+    assert cost is not None
+    assert cost.percent == pytest.approx(0.4603914)
+    assert cost.share_of_volume == pytest.approx(4)
 
 
 def test_only_the_twenty_days_up_to_the_last_close_count():

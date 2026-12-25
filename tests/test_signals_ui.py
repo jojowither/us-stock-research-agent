@@ -35,8 +35,11 @@ def published(**changes) -> dict:
         "eps": {"reported": "1.10", "estimated": "1.00"},
         "reaction_from": "2026-11-17",
         "entry_day": "2026-11-18",
+        "deadline": "2026-11-18T16:00:00-05:00",
         "reaction": -10.0,
         "reaction_vs_peers": -12.0,
+        "reported_earlier": False,
+        "trading_cost": {"percent": 0.2551957, "share_of_volume": 1.0},
         **changes,
     }
 
@@ -57,24 +60,23 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
         "had_release": True,
         "release_guidance": "maintained",
         "earlier_outlook_asked": True,
-        "newer_unread": None,
+        "state": "read",
         "previous_score": None,
         "published": published(),
         **changes,
     }
 
 
-def listing(*calls: dict, unreadable: int = 0, newest_unreadable: tuple[str, ...] = ()) -> dict:
+def listing(*calls: dict, unreadable: int = 0) -> dict:
     return {
         "group": "validation",
         "industries": [
-            {"industry": "semiconductors", "companies": 25, "unread": 24},
-            {"industry": "software", "companies": 25, "unread": 25},
+            {"industry": "semiconductors", "companies": 25, "unread": 24, "unannounced": []},
+            {"industry": "software", "companies": 25, "unread": 25, "unannounced": []},
         ],
         "flag_score": 2,
         "weights": {"guidance_cut": 3, "customer_delay": 2},
         "unreadable": unreadable,
-        "newest_unreadable": list(newest_unreadable),
         "calls": list(calls),
     }
 
@@ -219,7 +221,7 @@ def test_the_calls_are_listed_and_the_first_company_is_shown_with_its_quotes(api
     assert "not a price forecast" in shown
     assert "a guidance cut counts most" in shown
     assert "guidance cut 3, customer delay 2" in shown
-    assert "1 of 50 companies have a read call" in shown
+    assert "1 of 50 companies have their newest call read" in shown
     assert not page.warning
     assert "2027Q2 · Announced 2026-11-17 · Caution score 0" in [e.label for e in page.expander]
 
@@ -255,11 +257,17 @@ def test_earnings_per_share_are_compared_with_the_estimate(api, reported, expect
 
 
 def test_published_numbers_that_are_missing_are_not_known(api):
-    nothing = dict.fromkeys(published())
+    nothing = dict.fromkeys(published()) | {"reported_earlier": False}
     page = show_own(api, had_release=False, release_guidance="none", published=nothing)
 
     shown = words(page)
-    for name in ("Earnings per share", "Outlook in the release", "Share's reaction", "Entry day"):
+    for name in (
+        "Earnings per share",
+        "Outlook in the release",
+        "Share's reaction",
+        "Entry day",
+        "Trading cost",
+    ):
         assert f"**{name}:** not known" in shown
 
 
@@ -334,40 +342,6 @@ def test_the_list_shows_the_previous_score_and_the_signals_not_counted(api):
     assert list(table["Known, not counted"]) == ["Cautious tone", "None"]
 
 
-def test_the_list_can_be_limited_to_recent_announcements(api):
-    newer = {"fiscal_quarter": "2026Q3", "announced_at": "2026-11-18T22:00:00Z"}
-    waiting = call("INTC", "2026Q2", announced_at="2026-08-04T21:00:00Z", newer_unread=newer)
-    # 2026-11-17 in US Eastern time.
-    calls = [call("AMD", "2026Q3"), waiting, call("TXN", announced_at=None), call()]
-    calls[3]["announced_at"] = "2026-11-16T21:00:00Z"
-    api.serve("/signals/calls", listing(*calls))
-    api.serve("/signals/calls/AMD", calls[:1])
-
-    page = open_page(SIGNALS)
-    assert len(page.dataframe[0].value) == 4
-    page.date_input[0].set_value(date(2026, 11, 17)).run()
-
-    assert list(page.dataframe[0].value["Company"]) == ["AMD · AMD (made up)"]
-    assert page.subheader[0].value == "AMD (made up) (AMD)"
-    assert "Announced since 2026-11-17 but not read yet: INTC." in words(page)
-
-    page.date_input[0].set_value(date(2026, 12, 1)).run()
-    assert not page.dataframe
-    assert "No call listed here was announced on or after 2026-12-01" in page.info[0].value
-
-
-def test_a_company_without_a_date_is_named_when_its_newer_call_is_not_read(api):
-    newer = {"fiscal_quarter": "2026Q3", "announced_at": "2026-12-01T22:00:00Z"}
-    undated = call("INTC", "2026Q2", announced_at=None, newer_unread=newer)
-    api.serve("/signals/calls", listing(call(), undated))
-    api.serve("/signals/calls/NVDA", [call()])
-
-    page = open_page(SIGNALS)
-    page.date_input[0].set_value(date(2026, 11, 1)).run()
-
-    assert "Announced since 2026-11-01 but not read yet: INTC." in words(page)
-
-
 def test_the_chosen_company_stays_while_it_is_listed(api):
     recent = "2026-12-02T01:20:00Z"
     calls = [call("AMD", announced_at=recent), call("TXN", announced_at=recent), call()]
@@ -410,22 +384,18 @@ def test_an_industry_filters_the_list_and_an_empty_one_says_so(api):
     page.selectbox[0].set_value("software").run()
 
     assert not page.dataframe
-    assert "No call has been read here yet" in page.info[0].value
+    assert "No call is stored here yet" in page.info[0].value
     assert "0 of 25 companies" in words(page)
-    assert "signals-read" in words(page)
+    assert "signals-update" in words(page)
 
 
 def test_readings_in_an_older_format_are_counted_with_the_command_to_run(api):
-    api.serve("/signals/calls", listing(call(), unreadable=3, newest_unreadable=("AMD", "NVDA")))
+    api.serve("/signals/calls", listing(call(), unreadable=3))
     api.serve("/signals/calls/NVDA", [call()])
 
     shown = words(open_page(SIGNALS))
 
     assert "3 readings were made in an older format; run `signals-read --redo`" in shown
-    assert (
-        "newest reading is one of them, so the latest fiscal quarter is missing here: AMD, NVDA"
-        in shown
-    )
 
 
 def test_older_readings_behind_a_newer_one_name_no_company(api):
@@ -439,24 +409,6 @@ def test_older_readings_behind_a_newer_one_name_no_company(api):
     )
 
 
-def test_a_reading_of_an_older_quarter_says_which_newer_one_is_not_read(api):
-    newer = {"fiscal_quarter": "2026Q3", "announced_at": "2026-11-04T01:20:00Z"}
-    old = call("AMD", "2026Q2", newer_unread=newer)
-    api.serve("/signals/calls", listing(old, call()))
-    # The Company's own calls do not repeat it.
-    api.serve("/signals/calls/AMD", [{k: v for k, v in old.items() if k != "newer_unread"}])
-    api.serve("/signals/calls/NVDA", [call()])
-
-    page = open_page(SIGNALS)
-
-    assert not page.exception
-    assert list(page.dataframe[0].value["Not read yet"]) == ["2026Q3", ""]
-    assert "1 of the companies below has a newer announced fiscal quarter" in words(page)
-    notice = "2026Q3 was announced on 2026-11-03 and is not read yet"
-    assert notice in page.warning[0].value
-    assert not page.selectbox[1].set_value("NVDA").run().warning
-
-
 def test_the_watch_group_is_marked_as_not_validated(api):
     api.serve("/signals/calls", listing(call()))
     api.serve("/signals/calls/NVDA", [call()])
@@ -468,7 +420,7 @@ def test_the_watch_group_is_marked_as_not_validated(api):
     assert "not validated" in page.warning[0].value
     # A share's reaction is shown below it, so it must not say that no price was looked at.
     assert "have not been tested against later share prices" in page.warning[0].value
-    assert "/signals/calls?group=watch" in api.requests
+    assert "/signals/calls?group=watch&position_usd=1000000" in api.requests
 
 
 def test_a_long_quote_is_cut(api):

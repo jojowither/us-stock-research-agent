@@ -1,14 +1,18 @@
 """The published numbers around an Earnings Call, for a reader to hold against its Call Signals.
 The model that reads the calls never sees them."""
 
-from datetime import date, timedelta
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
 from pydantic import BaseModel, Field
 
-from earnings_signals import store
+from earnings_signals import store, trading_calendar
 from earnings_signals.calls import (
+    EASTERN,
     Announcement,
     EpsResult,
     FiscalQuarter,
@@ -18,16 +22,22 @@ from earnings_signals.calls import (
 )
 from earnings_signals.groups import VALIDATION_GROUP, WATCH_GROUP, industry_of
 from earnings_signals.returns import (
+    MARKET_CLOSE,
     Closes,
     Unmeasurable,
+    close_before,
     day_after_announcement,
+    last_day_before,
     peer_relative_return,
     price_change,
     reaction_start,
 )
+from earnings_signals.trading_cost import TradingCost, cost_of
+from stock_agent.db import DailyPrice
 
-# Long enough before an announcement to hold the close its reaction starts from.
-DAYS_BEFORE = timedelta(days=14)
+# Long enough before an announcement to hold the 21 closes its Trading Cost needs, the last of
+# which its reaction starts from.
+DAYS_BEFORE = timedelta(days=45)
 
 
 class EpsAgainstEstimate(BaseModel):
@@ -45,7 +55,11 @@ class PublishedNumbers(BaseModel):
     entry_day: date | None = Field(
         default=None,
         description="The first Trading Day after the announcement's date, whose close the "
-        "validation enters at and the reaction ends at.",
+        "validation enters at and the reaction ends at. Known before that day has a price.",
+    )
+    deadline: datetime | None = Field(
+        default=None,
+        description="The entry day's close, before which a reading must be stored to be In Time.",
     )
     reaction: float | None = Field(
         default=None, description="The share's own Price Change over the reaction, in percent."
@@ -59,55 +73,120 @@ class PublishedNumbers(BaseModel):
         description="Whether the results were reported on an earlier day than the SEC accepted "
         "the release, so that the reaction may miss the first move.",
     )
+    trading_cost: TradingCost | None = Field(
+        default=None,
+        description="For the position asked about, from the 20 Trading Days before the news; "
+        "null when a price or a volume is missing on any of them.",
+    )
+
+
+@dataclass(frozen=True)
+class _IndustryPrices:
+    """The stored prices of one industry's Companies, by ticker."""
+
+    prices: Mapping[str, Mapping[date, DailyPrice]]
+    closes: Closes
+    trading_days: Sequence[date]
 
 
 def published_numbers(
-    conn: psycopg.Connection, ticker: str
-) -> dict[FiscalQuarter, PublishedNumbers]:
-    """The numbers of each of the Company's announced quarters."""
-    announcements = store.find_announcements(conn, ticker)
-    if not announcements:
-        return {}
-    eps_results = store.find_eps_results(conn, ticker)
-    since = eastern_date(announcements[0].announced_at) - DAYS_BEFORE
-    industry = {**VALIDATION_GROUP, **WATCH_GROUP}.get(industry_of(ticker) or "", ())
-    closes = {
-        peer: {p.trading_day: p.adjusted_close for p in store.daily_prices(conn, peer, since)}
-        for peer in {ticker, *industry}
+    conn: psycopg.Connection, announcements: Iterable[Announcement], position_usd: int
+) -> dict[tuple[str, FiscalQuarter], PublishedNumbers]:
+    """The numbers around each announcement, by ticker and Fiscal Quarter. Raises Failure when
+    the calendar does not reach an entry day."""
+    by_industry: defaultdict[str, list[Announcement]] = defaultdict(list)
+    for announcement in announcements:
+        by_industry[industry_of(announcement.ticker) or ""].append(announcement)
+    numbers: dict[tuple[str, FiscalQuarter], PublishedNumbers] = {}
+    for industry, announced in by_industry.items():
+        # Once for all of its Companies: each is measured against all the others.
+        prices = _industry_prices(conn, industry, announced)
+        eps_results = {
+            ticker: store.find_eps_results(conn, ticker) for ticker in {a.ticker for a in announced}
+        }
+        for a in announced:
+            numbers[a.ticker, a.fiscal_quarter] = _numbers(
+                a, eps_results[a.ticker], prices, position_usd
+            )
+    return numbers
+
+
+def _industry_prices(
+    conn: psycopg.Connection, industry: str, announced: Sequence[Announcement]
+) -> _IndustryPrices:
+    since = min(eastern_date(a.announced_at) for a in announced) - DAYS_BEFORE
+    peers = {**VALIDATION_GROUP, **WATCH_GROUP}.get(industry, ())
+    prices = {
+        ticker: {p.trading_day: p for p in store.daily_prices(conn, ticker, since)}
+        for ticker in {*peers, *(a.ticker for a in announced)}
     }
-    return {a.fiscal_quarter: _numbers(a, eps_results, closes) for a in announcements}
+    return _IndustryPrices(
+        prices=prices,
+        closes={
+            ticker: {day: price.adjusted_close for day, price in days.items()}
+            for ticker, days in prices.items()
+        },
+        trading_days=sorted({day for days in prices.values() for day in days}),
+    )
 
 
 def _numbers(
-    announcement: Announcement, eps_results: list[EpsResult], closes: Closes
+    announcement: Announcement,
+    eps_results: list[EpsResult],
+    stored: _IndustryPrices,
+    position_usd: int,
 ) -> PublishedNumbers:
     announced_on = eastern_date(announcement.announced_at)
     result = matching_result(eps_results, announced_on)
-    eps = None
+    numbers = PublishedNumbers()
     if result is not None and result.numbers is not None:
         reported, estimated = result.numbers
-        eps = EpsAgainstEstimate(reported=reported, estimated=estimated)
+        numbers.eps = EpsAgainstEstimate(reported=reported, estimated=estimated)
     # Without a release the quarter is dated by its 10-Q or 10-K, which can come weeks after
     # the news.
     if not announcement.release_text.strip():
-        return PublishedNumbers(eps=eps)
+        return numbers
 
-    days = sorted({day for prices in closes.values() for day in prices})
-    start, _ = reaction_start(days, announcement.announced_at, result)
+    ticker, closes, days = announcement.ticker, stored.closes, stored.trading_days
     entry = day_after_announcement(days, announcement.announced_at)
+    start, _ = reaction_start(days, announcement.announced_at, result)
+    numbers.entry_day = entry or _entry_day_ahead(announcement.announced_at)
+    if numbers.entry_day is not None:
+        numbers.deadline = datetime.combine(numbers.entry_day, MARKET_CLOSE, EASTERN)
+    numbers.reported_earlier = reported_earlier(result, announced_on)
+
+    # The same last close as the validation's: the one before the news was out.
+    cost_until = start
+    if result is not None and numbers.reported_earlier:
+        cost_until = last_day_before(days, result.reported_on)
+    if cost_until is not None and _reach_the_announcement(days, announcement.announced_at):
+        numbers.trading_cost = cost_of(position_usd, days, stored.prices[ticker], cost_until)
+
     if start is None or entry is None:
-        return PublishedNumbers(eps=eps, entry_day=entry)
+        return numbers
+    numbers.reaction_from = start
+    numbers.reaction = price_change(closes, ticker, start, entry)
     try:
-        against_peers = peer_relative_return(
-            closes, announcement.ticker, list(closes), start, entry
-        )
+        numbers.reaction_vs_peers = peer_relative_return(closes, ticker, list(closes), start, entry)
     except Unmeasurable:
-        against_peers = None
-    return PublishedNumbers(
-        eps=eps,
-        reaction_from=start,
-        entry_day=entry,
-        reaction=price_change(closes, announcement.ticker, start, entry),
-        reaction_vs_peers=against_peers,
-        reported_earlier=reported_earlier(result, announced_on),
-    )
+        pass
+    return numbers
+
+
+def _entry_day_ahead(announced_at: datetime) -> date | None:
+    """The entry day by the calendar, for an announcement the stored prices do not go beyond."""
+    if eastern_date(announced_at) < trading_calendar.LISTED_FROM:
+        return None
+    return trading_calendar.entry_day(announced_at)
+
+
+def _reach_the_announcement(trading_days: Sequence[date], announced_at: datetime) -> bool:
+    """Whether the last stored close before the announcement is the last there was. Prices that
+    end weeks earlier would give the cost of another time."""
+    if day_after_announcement(trading_days, announced_at) is not None:
+        return True
+    last = close_before(trading_days, announced_at)
+    if last is None or last < trading_calendar.LISTED_FROM:
+        return False
+    next_close = trading_calendar.in_time_deadline(datetime.combine(last, MARKET_CLOSE, EASTERN))
+    return next_close >= announced_at
