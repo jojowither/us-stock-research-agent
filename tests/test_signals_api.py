@@ -52,6 +52,7 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
         "group": "validation",
         "fiscal_quarter": "2027Q3",
         "state": "read",
+        "hold": None,
         "caution_score": 2,
         "flagged": True,
         "signals": [
@@ -165,6 +166,7 @@ def test_a_companys_call_comes_with_the_published_numbers(announced_call):
         "entry_day": "2026-11-18",
         "deadline": "2026-11-18T16:00:00-05:00",
         "reaction": pytest.approx(-10),
+        "doubtful_price_on": None,
         "reaction_vs_peers": pytest.approx(-12),
         "reaction_vs_watch_group": None,
         "reaction_days": 1,
@@ -220,6 +222,35 @@ def test_too_few_peers_leave_the_shares_own_reaction(announced_call):
     assert numbers["reaction_vs_peers"] is None
 
 
+def test_a_reaction_over_a_doubtful_price_is_not_known_and_says_which_day(announced_call):
+    store_peer_prices(PEERS)
+    # Ten times too high on the entry day.
+    thursday = date(2026, 11, 19)
+    store_prices("NVDA", 1, {MONDAY: "98", TUESDAY: "100", WEDNESDAY: "900", thursday: "91"})
+
+    numbers = published()
+
+    assert numbers["doubtful_price_on"] == "2026-11-18"
+    assert (numbers["reaction"], numbers["reaction_vs_peers"]) == (None, None)
+    assert numbers["entry_day"] == "2026-11-18"
+
+
+def test_an_opening_gap_from_a_doubtful_close_is_not_known(announced_call):
+    store_prices("NVDA", 1, {MONDAY: "98", TUESDAY: "1000", WEDNESDAY: "90"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("UPDATE share_prices SET adjusted_open = 95 WHERE cik = 1")
+
+    assert published()["opening_gap"] is None
+
+
+def test_a_peer_with_a_doubtful_price_is_left_out_of_the_mean(announced_call):
+    store_peer_prices((*PEERS, "MU"))
+    # The error is in the close the reaction starts from.
+    store_prices("AMD", 10, {MONDAY: "100", TUESDAY: "1100", WEDNESDAY: "112.2"})
+
+    assert published()["reaction_vs_peers"] == pytest.approx(-12)
+
+
 def test_numbers_that_are_not_stored_yet_are_null(earnings_database, reading, announcement):
     with psycopg.connect(earnings_database) as conn:
         store.save_reading(conn, 1, reading, READ_AT)
@@ -230,6 +261,7 @@ def test_numbers_that_are_not_stored_yet_are_null(earnings_database, reading, an
             "entry_day",
             "deadline",
             "reaction",
+            "doubtful_price_on",
             "reaction_vs_peers",
             "reaction_vs_watch_group",
             "reaction_days",
@@ -425,6 +457,18 @@ def test_without_enough_peers_a_watch_group_call_is_against_the_rest_of_the_grou
     assert listed["published"] == numbers
 
 
+def test_the_first_day_compared_with_the_watch_group_is_checked_too(announced_call, save):
+    watch_group_call(save)
+    store_others(OTHERS)
+    # Monday is the first day the comparison needs: only the Friday before shows its error.
+    friday = date(2026, 11, 13)
+    store_prices("LEU", 40, {friday: "100", MONDAY: "1000", TUESDAY: "101", WEDNESDAY: "102"})
+
+    (call,) = get("/signals/calls?group=watch").json()["calls"]
+
+    assert call["published"]["reaction_vs_watch_group"] == pytest.approx(7)
+
+
 def test_each_watch_group_call_is_compared_over_its_own_days(announced_call, save):
     watch_group_call(save)
     # Announced on Wednesday at 16:00, so from Tuesday's 10 to Thursday's 12.
@@ -432,12 +476,12 @@ def test_each_watch_group_call_is_compared_over_its_own_days(announced_call, sav
     thursday = date(2026, 11, 19)
     store_prices("RGTI", 6, {TUESDAY: "10", WEDNESDAY: "11", thursday: "12"})
     for cik, (ticker, close) in enumerate(OTHERS.items(), 20):
-        days = {MONDAY: "100", TUESDAY: "500", WEDNESDAY: close, thursday: "550"}
+        days = {MONDAY: "100", TUESDAY: "120", WEDNESDAY: close, thursday: "132"}
         store_prices(ticker, cik, days)
 
     calls = get("/signals/calls?group=watch").json()["calls"]
 
-    # 20 minus 10, as every other share rose from 500 to 550; OKLO has no price on Thursday.
+    # 20 minus 10, as every other share rose from 120 to 132; OKLO has no price on Thursday.
     assert {c["ticker"]: c["published"]["reaction_vs_watch_group"] for c in calls} == {
         "OKLO": pytest.approx(7),
         "RGTI": pytest.approx(10),
@@ -895,6 +939,7 @@ def test_a_transcript_in_an_older_format_is_a_503_naming_the_command(earnings_da
             "VALUES (1, '2027Q3', %s, now())",
             (Jsonb([{"old": 1}]),),
         )
+        store.judge_transcripts(conn)
 
     response = get(SHAPE_PATH)
 

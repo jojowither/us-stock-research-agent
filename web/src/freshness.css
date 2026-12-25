@@ -1,0 +1,18 @@
+.freshness {
+  max-width: none;
+  min-height: 1.5em;
+  margin-bottom: 20px;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+/* Not in the accent: that one marks what a company warned of. */
+.freshness strong {
+  display: block;
+  width: fit-content;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--text);
+  color: var(--text);
+  font-weight: 600;
+}

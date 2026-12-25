@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { CallState } from "./api/api";
 import { headline } from "./lead/headline";
-import { listedCall, unread } from "./testing/invented";
+import { HOLD, listedCall, unread } from "./testing/invented";
 import { askedInWords, change, nextStep, readable } from "./words";
 
 test("names from the API are readable", () => {
@@ -63,6 +63,32 @@ test("a call that waits or is given up says how often it was asked for, and the 
   );
   // Its own transcript is there: only the one before it is missing.
   expect(step("waiting_for_previous_transcript")).not.toContain("Asked");
+});
+
+test("a call whose transcript is of another call says so, and whether the source is asked again", () => {
+  const call = (state: Exclude<CallState, "read">) => listedCall({ ...unread(state), hold: HOLD });
+  const held = "Held: the source sent another call's transcript";
+  const why =
+    "The transcript of 2026Q4 is held: the source sent another call's transcript, as it has few words before the questions.";
+  expect(headline(call("held_transcript"), {})).toBe(held);
+  expect(nextStep(call("held_transcript"))).toBe(
+    `${why} \`uv run signals-update\` asks the source for the right one.`,
+  );
+  expect(headline(call("held_for_good"), {})).toBe(held);
+  expect(nextStep(call("held_for_good"))).toContain(`${why} The source kept sending`);
+});
+
+test("a call read with a held transcript as the previous one says why it has no score", () => {
+  const call = listedCall({ ...unread("held_previous_transcript"), hold: HOLD });
+  expect(headline(call, {})).toBe("Score not shown: the previous call's transcript is held");
+  expect(nextStep(call)).toContain("The transcript of 2026Q4 is held: the source sent another");
+  expect(nextStep(call)).toContain("`uv run signals-update` reads the call again.");
+});
+
+test("a transcript that is not checked yet names the command that checks it", () => {
+  const call = listedCall(unread("transcript_not_checked"));
+  expect(headline(call, {})).toBe("Transcript not checked yet");
+  expect(nextStep(call)).toContain("`uv run signals-update` checks it.");
 });
 
 test("a state this page does not know is not taken for a read call", () => {

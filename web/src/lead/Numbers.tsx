@@ -104,6 +104,12 @@ function deadline({ deadline: moment }: PublishedNumbers, now: Date): string[] {
 
 function reaction(published: PublishedNumbers, group: Group): Line[] {
   const { reaction: own, reaction_from, reaction_days, entry_day } = published;
+  if (published.doubtful_price_on) {
+    return [
+      `not known: the stored price of ${day(published.doubtful_price_on)} looks wrong`,
+      ...(published.opening_gap == null ? [] : [openingGap(published)]),
+    ];
+  }
   if (own == null) {
     // Without an entry day there is no close to wait for.
     return [

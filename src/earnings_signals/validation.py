@@ -4,8 +4,8 @@ shares that then lagged their Peers (ADR 0008). It reads Postgres only."""
 import argparse
 import sys
 from collections import Counter
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -20,20 +20,25 @@ from earnings_signals.calls import (
     EpsResult,
     eastern_date,
     matching_result,
+    previous_quarter,
     reported_earlier,
 )
 from earnings_signals.checks import check_results, improvement_between, increment_of
 from earnings_signals.groups import VALIDATION_GROUP
+from earnings_signals.held_transcript import HoldReason, in_words
 from earnings_signals.reading_log import ChosenReading, Standing
 from earnings_signals.readings import (
     chosen_call_readings,
     chosen_release_readings,
     require_tables,
+    require_verdicts,
 )
 from earnings_signals.release_numbers import (
     COMPARED_WITHIN,
     EpsBasis,
     OutlookState,
+    eps_basis,
+    eps_basis_not_stated,
     next_quarter_change,
     next_quarter_not_compared,
     outlook_state,
@@ -67,6 +72,7 @@ from earnings_signals.signals import (
     caution_score,
     is_flagged,
 )
+from earnings_signals.source_changes import SourceChange, find_changes
 from earnings_signals.stopping_rule import (
     DecisionMade,
     KnownCall,
@@ -96,6 +102,7 @@ from stock_agent import db
 from stock_agent.db import DailyPrice
 from stock_agent.error_text import first_line
 from stock_agent.passing import Failure
+from stock_agent.price_checks import ByDay, by_day, closes_of
 from stock_agent.settings import DatabaseSettings, explain
 
 # None of these is an option of the command: trying values until one looks good would fit the
@@ -142,6 +149,15 @@ class MeasuredCall:
     # The SEC accepted the release on a later day than the EPS source says it was reported, so
     # the reaction may start after the news.
     accepted_later: bool
+    # The source's EPS is neither of the Company's own two figures; None without a Release Reading
+    # that counts.
+    eps_is_neither: bool | None
+    # The release does not say whether one of the two is GAAP; None as above.
+    has_unstated_eps: bool | None
+    # The source has since given another EPS, or another time of the announcement, than when the
+    # call was read.
+    eps_changed: bool
+    announcement_changed: bool
     model: str
 
     def return_at(self, horizon: int) -> float | None:
@@ -174,13 +190,27 @@ class Stored:
     eps_complete_since: dict[str, dict[date, datetime]]
     # When the source answered a request for the EPS results.
     eps_answers: dict[str, list[datetime]]
-    prices: dict[str, dict[date, DailyPrice]]
+    prices: dict[str, ByDay[DailyPrice]]
     # The Adjusted Closes among them.
     closes: Closes
     # Days on which any of the Companies has a price; oldest first.
     trading_days: list[date]
     # Readings without an announcement of any date, so nobody knows when the call was.
     undated_readings: int
+    # The calls whose transcript is held, and why.
+    held: Mapping[store.CallKey, HoldReason] = field(default_factory=dict)
+    # Those whose transcript is used although something speaks against it.
+    doubted: Mapping[store.CallKey, HoldReason] = field(default_factory=dict)
+    # Every version the sources gave, by ticker.
+    source_versions: Mapping[store.Source, Mapping[str, list[store.SourceVersion]]] = field(
+        default_factory=dict
+    )
+
+    def changes_after(
+        self, read_at: datetime, source: store.Source, ticker: str
+    ) -> list[SourceChange]:
+        versions = self.source_versions.get(source, {}).get(ticker, [])
+        return find_changes(versions, lambda version: version.recorded_at <= read_at)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -222,6 +252,7 @@ def _now() -> datetime:
 def _validate(conn: psycopg.Connection) -> str:
     """Store a new Validation Report. Returns its summary; raises Failure."""
     require_tables(conn)
+    require_verdicts(conn)
     try:
         stored = _load(conn)
         made = _decision_made(conn)
@@ -241,7 +272,15 @@ def _validate(conn: psycopg.Connection) -> str:
         )
     calls, excluded = measure(stored)
     known = known_calls(stored, calls)
-    report = build_report(calls, excluded, _now(), announced_calls(stored), known, made)
+    report = build_report(
+        calls,
+        excluded,
+        _now(),
+        announced_calls(stored),
+        known,
+        made,
+        _transcript_notes(stored),
+    )
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
 
@@ -270,12 +309,7 @@ def _decision_made(conn: psycopg.Connection) -> DecisionMade | None:
 
 def _load(conn: psycopg.Connection) -> Stored:
     tickers = [ticker for industry in VALIDATION_GROUP.values() for ticker in industry]
-    prices = {
-        ticker: {
-            price.trading_day: price for price in store.daily_prices(conn, ticker, PRICES_FROM)
-        }
-        for ticker in tickers
-    }
+    prices = {ticker: by_day(store.daily_prices(conn, ticker, PRICES_FROM)) for ticker in tickers}
     announcements = {ticker: store.find_announcements(conn, ticker) for ticker in tickers}
     readings = chosen_call_readings(conn, tickers)
     dated = {(a.ticker, a.fiscal_quarter) for found in announcements.values() for a in found}
@@ -294,12 +328,12 @@ def _load(conn: psycopg.Connection) -> Stored:
         eps_complete_since={ticker: store.eps_complete_since(conn, ticker) for ticker in tickers},
         eps_answers={ticker: store.eps_answers(conn, ticker) for ticker in tickers},
         prices=prices,
-        closes={
-            ticker: {day: price.adjusted_close for day, price in days.items()}
-            for ticker, days in prices.items()
-        },
+        closes={ticker: closes_of(days) for ticker, days in prices.items()},
         trading_days=sorted({day for days in prices.values() for day in days}),
         undated_readings=len(readings.keys() - dated),
+        held=store.held_transcripts(conn, tickers),
+        doubted=store.doubted_transcripts(conn),
+        source_versions={source: store.source_versions(conn, source) for source in store.Source},
     )
 
 
@@ -528,7 +562,29 @@ def _measure_call(
         peer_announced=bool(announced_peers),
         pre_market_start=pre_market_start,
         accepted_later=accepted_later,
+        eps_is_neither=None
+        if release is None
+        else eps_basis(None if eps is None else eps[0], release) is EpsBasis.NEITHER,
+        has_unstated_eps=None
+        if release is None
+        else bool(eps_basis_not_stated(release, announcement)),
+        eps_changed=_eps_changed(stored, announcement, chosen.read_at),
+        announcement_changed=any(
+            change.item == announcement.fiscal_quarter
+            for change in stored.changes_after(chosen.read_at, store.Source.ANNOUNCEMENTS, ticker)
+        ),
         model=reading.model,
+    )
+
+
+def _eps_changed(stored: Stored, announcement: Announcement, read_at: datetime) -> bool:
+    announced_on = eastern_date(announcement.announced_at)
+    return any(
+        abs(date.fromisoformat(str(value["reported_on"])) - announced_on)
+        <= timedelta(days=EPS_MATCH_DAYS)
+        for change in stored.changes_after(read_at, store.Source.EPS_RESULTS, announcement.ticker)
+        for value in (change.old, change.new)
+        if value is not None
     )
 
 
@@ -554,6 +610,8 @@ NOT_COUNTED = {
     Standing.OTHER_INSTRUCTIONS: "read under other instructions",
     Standing.RELEASE_REPLACED: "read with a release replaced since",
     Standing.MISSED_A_TEXT: "read without a text that is stored by now",
+    Standing.HELD_TRANSCRIPT: "read from a held transcript",
+    Standing.HELD_PREVIOUS_TRANSCRIPT: "read with a held transcript as the previous call",
 }
 
 
@@ -562,7 +620,11 @@ def _usable_reading(
 ) -> tuple[CallReading, ChosenReading[CallReading]]:
     """The call's reading that counts, alone and as it was chosen; raises Unmeasurable when
     there is none the validation may use."""
-    chosen = stored.readings.get((announcement.ticker, announcement.fiscal_quarter))
+    ticker, quarter = announcement.ticker, announcement.fiscal_quarter
+    chosen = stored.readings.get((ticker, quarter))
+    # One made from a good version still counts.
+    if (ticker, quarter) in stored.held and not (chosen is not None and chosen.counts):
+        raise Unmeasurable("the transcript is held")
     if chosen is None:
         raise Unmeasurable("no reading")
     if chosen.reading is None:
@@ -575,6 +637,8 @@ def _usable_reading(
     if not chosen.reading.had_release:
         raise Unmeasurable("no earnings release to compare with")
     if not chosen.reading.had_previous_call:
+        if (ticker, previous_quarter(quarter)) in stored.held:
+            raise Unmeasurable("the previous call's transcript is held")
         raise Unmeasurable("no previous call to compare with")
     return chosen.reading, chosen
 
@@ -684,6 +748,7 @@ def build_report(
     announced: Sequence[AnnouncedCall],
     known: Sequence[KnownCall],
     made: DecisionMade | None,
+    transcript_notes: Sequence[str] = (),
 ) -> ValidationReport:
     """`known` says since when the stopping rule may use each call; `made` is the decision an
     earlier report holds."""
@@ -725,7 +790,12 @@ def build_report(
         measured=sorted(
             (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
         ),
-        notes=[*_notes(calls), *_check_notes(checks, results), *NOT_CORRECTED_FOR],
+        notes=[
+            *_notes(calls),
+            *transcript_notes,
+            *_check_notes(checks, results),
+            *NOT_CORRECTED_FOR,
+        ],
         increment=increment_of(results),
         card=card(comparisons=0),
         coverage=coverage_of(announced),
@@ -863,6 +933,16 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"{_counts(not_at_secondary)}.",
         f"Without a matching EPS result, counted as not negative: "
         f"{sum(call.eps_missing for call in calls)} of {len(calls)}.",
+        "Uncertain EPS: the source's reported figure is neither the GAAP nor the non-GAAP figure "
+        "of the Company's own release, so it may not compare with the estimate. The baseline uses "
+        f"it as it is: {_known_calls_with(calls, lambda call: call.eps_is_neither)}.",
+        "Uncertain EPS: the release does not say whether a figure of its own is GAAP or non-GAAP, "
+        "so that is the model's word alone: "
+        f"{_known_calls_with(calls, lambda call: call.has_unstated_eps)}.",
+        "The source changed its EPS result after the call was read; the baseline uses the new one: "
+        f"{_calls_with(calls, lambda call: call.eps_changed)}.",
+        "The time of the announcement changed after the call was read; the reaction is measured "
+        f"from the new one: {_calls_with(calls, lambda call: call.announcement_changed)}.",
         f"With a Peer announcing between the announcement and the {MAIN_HORIZON}-day exit: "
         f"{sum(call.peer_announced for call in calls)} of {len(calls)}.",
         f"Published before the open but accepted by the SEC later, so the reaction starts from "
@@ -890,6 +970,47 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "A Check that measures fewer calls than the main result differs from it in its calls too, "
         "not only in its rule.",
     ]
+
+
+def _transcript_notes(stored: Stored) -> list[str]:
+    def named(reasons: Mapping[store.CallKey, HoldReason]) -> str:
+        return "; ".join(
+            f"{ticker} {quarter} ({in_words(reason)})"
+            for (ticker, quarter), reason in sorted(reasons.items())
+            if ticker in stored.announcements
+        )
+
+    notes = [f"Held Transcripts, which are never used: {named(stored.held) or 'none'}."]
+    if doubted := named(stored.doubted):
+        notes.append(
+            "Used although something speaks against the transcript, too little to hold it or found "
+            f"only after its verdict, which stands: {doubted}."
+        )
+    return notes
+
+
+# A note names the calls it counts up to this many.
+NAMED_CALLS = 10
+
+
+def _calls_with(calls: Sequence[MeasuredCall], holds: Callable[[MeasuredCall], bool]) -> str:
+    """ "2 of 9 (NVDA 2027Q3, AMD 2026Q4)"."""
+    names = [f"{call.result.ticker} {call.result.fiscal_quarter}" for call in calls if holds(call)]
+    named = f" ({', '.join(sorted(names))})" if 0 < len(names) <= NAMED_CALLS else ""
+    return f"{len(names)} of {len(calls)}{named}"
+
+
+def _known_calls_with(
+    calls: Sequence[MeasuredCall], holds: Callable[[MeasuredCall], bool | None]
+) -> str:
+    """As `_calls_with`, over the calls for which the answer is known."""
+    known = [call for call in calls if holds(call) is not None]
+    if not known:
+        return "not known, as no call has a current Release Reading"
+    found = _calls_with(known, lambda call: bool(holds(call)))
+    if not (unknown := len(calls) - len(known)):
+        return found
+    return f"{found}, and not known for {unknown} without a current Release Reading"
 
 
 def _check_notes(checks: Sequence[CheckResult], measured: Sequence[CallResult]) -> list[str]:

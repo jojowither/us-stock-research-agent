@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
 import type { LatestCalls, ListedCall, Quarters } from "../api/api";
-import { listedCall, listing, milestoneDelay, readBefore, unread } from "../testing/invented";
+import { HOLD, listedCall, listing, milestoneDelay, readBefore, unread } from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
 
 const INDUSTRIES: LatestCalls["industries"] = [
@@ -315,6 +315,15 @@ test("below the list stand what is missing and why", async () => {
   expect(text).toContain("at least 5 of them have prices");
   expect(text).toContain("nobody could have acted on it");
   expect(text).toContain("buying and later selling USD 20,000");
+});
+
+test("held transcripts are named with their reason", async () => {
+  await open("/", {
+    held: [{ ticker: "OLD", announced_at: "2026-10-27T20:05:00Z", hold: HOLD }],
+  });
+  expect(list().textContent).toContain(
+    "Held transcripts, which are never used: OLD 2026Q4 (the source sent another call's transcript, as it has few words before the questions).",
+  );
 });
 
 test("several readings in an older format are counted, and none is not mentioned", async () => {

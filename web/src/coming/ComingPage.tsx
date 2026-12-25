@@ -12,6 +12,7 @@ import { csvAddress } from "../csv";
 import { ExpectationOf } from "../expectations/ExpectationOf";
 import { PastExpectations } from "../expectations/PastExpectations";
 import { inShort, useExpectations } from "../expectations/useExpectations";
+import { FreshnessNotice } from "../FreshnessNotice";
 import { goTo } from "../goTo";
 import { Masthead } from "../Masthead";
 import { isOutdated } from "../ReadingNotes";
@@ -44,6 +45,7 @@ export function ComingPage() {
   return (
     <>
       <Masthead page="coming" />
+      <FreshnessNotice />
       <main className="coming">
         <h1 className="band">Coming calls</h1>
         <Answered answer={answer} loading="Loading the coming calls.">

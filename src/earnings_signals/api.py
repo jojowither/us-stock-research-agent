@@ -23,14 +23,18 @@ from earnings_signals.expectation_log import (
     find_expectations,
 )
 from earnings_signals.expectations import NewExpectation
+from earnings_signals.freshness import Freshness, find_freshness
 from earnings_signals.groups import Group, companies, group_of, industry_of
 from earnings_signals.hand_check import HandCheck
+from earnings_signals.held_transcript import in_words
 from earnings_signals.listed_calls import (
     CompanyCall,
+    HeldCall,
     ListedCall,
     StoredReadings,
     call_in_time,
     find_readings,
+    held_calls,
     listed_calls,
     stored_company,
 )
@@ -49,6 +53,10 @@ from stock_agent.passing import Failure
 NO_TABLES = (
     "no earnings data is stored yet; run `uv run signals-ingest-announcements`, "
     "`uv run signals-ingest-calls`, then `uv run signals-read`"
+)
+NO_VERDICTS = (
+    "the stored transcripts have not been checked yet, so no score can be trusted; run "
+    "`uv run signals-update`"
 )
 NO_GROUP = "this Company is in neither group, so its calls are not read"
 NO_REPORT = "no validation has been computed yet; run `uv run signals-validate`"
@@ -70,7 +78,7 @@ class Quarters(StrEnum):
 
     # Each Company's newest call, read or not.
     NEWEST = "newest"
-    # Every read call, of any Fiscal Quarter.
+    # Every read call, of any Fiscal Quarter, and those that a Held Transcript keeps from it.
     READ = "read"
     # Those of them that are flagged.
     FLAGGED = "flagged"
@@ -99,7 +107,12 @@ class LatestCalls(BaseModel):
     unreadable: int = Field(description="Readings left out: made in an older format.")
     calls: list[ListedCall] = Field(
         description="The calls `quarters` names, newest announcement first; one without an "
-        "announcement comes last. Only `newest` holds unread calls, one for each Company."
+        "announcement comes last. `newest` holds unread calls too, one for each Company, and "
+        "`read` those that a held transcript keeps from being read."
+    )
+    held: list[HeldCall] = Field(
+        description="Every announced call of the group, of any quarter, that has no reading "
+        "because its transcript is held."
     )
 
 
@@ -111,6 +124,8 @@ def _earnings_tables(database_url: str) -> Iterator[psycopg.Connection]:
         with db.connect(database_url) as conn:
             if not store.is_ready(conn):
                 raise HTTPException(503, NO_TABLES)
+            if not store.has_verdicts(conn):
+                raise HTTPException(503, NO_VERDICTS)
             yield conn
     except (db.DatabaseUnreachable, Failure) as error:
         raise HTTPException(503, str(error)) from error
@@ -127,6 +142,8 @@ def _chosen(found: StoredReadings, quarters: Quarters) -> list[store.QuarterRow]
         for call in found.calls
         if call.flagged or quarters is Quarters.READ
     }
+    if quarters is Quarters.READ:
+        listed |= found.held.keys() | found.held_previous.keys()
     return [row for row in found.rows if _key(row) in listed]
 
 
@@ -160,7 +177,7 @@ def signals_router(database_url: str) -> APIRouter:
             Quarters,
             Query(
                 description="Each Company's newest call, read or not; or every stored quarter "
-                "that is read, or that is flagged."
+                "that is read or whose transcript is held, or that is flagged."
             ),
         ] = Quarters.NEWEST,
     ) -> LatestCalls:
@@ -181,6 +198,7 @@ def signals_router(database_url: str) -> APIRouter:
             looked_for=list(SignalKind),
             hand_check=hand_check,
             unreadable=len(found.unreadable),
+            held=held_calls(found),
             calls=calls,
         )
 
@@ -219,7 +237,7 @@ def signals_router(database_url: str) -> APIRouter:
 
     @router.get(
         "/calls/{ticker}/{fiscal_quarter}/shape",
-        responses={404: {"description": "No transcript, or a Company in neither group."}},
+        responses={404: {"description": "No usable transcript, or a Company in neither group."}},
     )
     def shape_of_call(ticker: str, fiscal_quarter: FiscalQuarter) -> CallShape:
         """The shape of one call's text, for a waveform: height is how long the sentences are,
@@ -232,6 +250,10 @@ def signals_router(database_url: str) -> APIRouter:
         with _earnings_tables(database_url) as conn:
             transcript = find_transcript(conn, ticker, fiscal_quarter)
             read = find_readings(conn, [ticker]).calls
+            held = store.held_transcripts(conn, [ticker]).get((ticker, fiscal_quarter))
+        if held is not None:
+            detail = f"the transcript of {ticker}'s {fiscal_quarter} call is held: {in_words(held)}"
+            raise HTTPException(404, detail)
         if transcript is None:
             raise HTTPException(404, f"no transcript of {ticker}'s {fiscal_quarter} call is stored")
         signals = [
@@ -245,6 +267,13 @@ def signals_router(database_url: str) -> APIRouter:
         what is known from its last quarter."""
         with _earnings_tables(database_url) as conn:
             return find_coming_calls(conn, datetime.now(UTC))
+
+    @router.get("/freshness")
+    def freshness() -> Freshness:
+        """When announcements were last looked for and until when prices are stored, and the
+        Companies for which either is behind."""
+        with _earnings_tables(database_url) as conn:
+            return find_freshness(conn, datetime.now(UTC))
 
     own_log = APIRouter(route_class=LocalRoute)
 

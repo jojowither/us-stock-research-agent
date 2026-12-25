@@ -89,6 +89,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/signals/freshness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Freshness
+         * @description When announcements were last looked for and until when prices are stored, and the
+         *     Companies for which either is behind.
+         */
+        get: operations["freshness_signals_freshness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/signals/expectations": {
         parameters: {
             query?: never;
@@ -307,7 +328,7 @@ export interface components {
          * CallState
          * @enum {string}
          */
-        CallState: "read" | "older_format" | "ready_to_read" | "waiting_for_previous_transcript" | "not_asked_yet" | "waiting_for_transcript" | "no_transcript_expected" | "left_out";
+        CallState: "read" | "older_format" | "ready_to_read" | "waiting_for_previous_transcript" | "not_asked_yet" | "waiting_for_transcript" | "no_transcript_expected" | "held_transcript" | "held_for_good" | "transcript_not_checked" | "held_previous_transcript" | "left_out";
         /**
          * Check
          * @description One thing changed about the main question, at the main horizon and in all weeks. Added
@@ -629,6 +650,54 @@ export interface components {
             not_compared: components["schemas"]["NoResult"] | null;
         };
         /**
+         * Freshness
+         * @description Until when the announcements and prices of both groups are stored.
+         */
+        Freshness: {
+            /**
+             * Companies
+             * @description Companies in both groups together.
+             */
+            companies: number;
+            /**
+             * Looked For At
+             * @description When announcements of any Company were last looked for, also when there was nothing new. Null when that is not known.
+             */
+            looked_for_at: string | null;
+            /**
+             * Not Looked For
+             * @description Companies whose announcements were not looked for in the last 24 hours, or whose last try failed before that; a new one may be missing.
+             */
+            not_looked_for: string[];
+            /**
+             * Prices Until
+             * @description The last Trading Day any Company has a price of. Null without prices.
+             */
+            prices_until: string | null;
+            /**
+             * Prices Due Until
+             * Format: date
+             * @description The last finished Trading Day. A day counts as finished from midnight in New York, since its prices only arrive during the evening.
+             */
+            prices_due_until: string;
+            /**
+             * Prices Behind
+             * @description Companies without a price of `prices_due_until` or a later day.
+             */
+            prices_behind: string[];
+            /**
+             * Prices Checked From
+             * Format: date
+             * @description From this day on the prices are checked for missing Trading Days.
+             */
+            prices_checked_from: string;
+            /**
+             * Prices With Gaps
+             * @description Companies without a price of a Trading Day between their first one since `prices_checked_from` and their last one.
+             */
+            prices_with_gaps: string[];
+        };
+        /**
          * Group
          * @enum {string}
          */
@@ -696,6 +765,47 @@ export interface components {
              */
             readonly agreed_high: number;
         };
+        /**
+         * HeldCall
+         * @description An announced call without a Call Reading that counts, as its transcript is held.
+         */
+        HeldCall: {
+            /** Ticker */
+            ticker: string;
+            /**
+             * Announced At
+             * Format: date-time
+             */
+            announced_at: string;
+            hold: components["schemas"]["Hold"];
+        };
+        /**
+         * Hold
+         * @description Why a transcript is held: kept, but never used.
+         */
+        Hold: {
+            /**
+             * Fiscal Quarter
+             * @description The quarter it is stored for.
+             */
+            fiscal_quarter: string;
+            reason: components["schemas"]["HoldReason"];
+            /**
+             * What
+             * @description What is wrong with it, to stand after a colon.
+             */
+            what: string;
+            /**
+             * Why
+             * @description How that shows.
+             */
+            why: string;
+        };
+        /**
+         * HoldReason
+         * @enum {string}
+         */
+        HoldReason: "follow_up_call" | "other_quarter" | "stored_elsewhere" | "too_short" | "no_prepared_remarks" | "no_questions" | "not_checked";
         /**
          * HorizonReturn
          * @description What one share did from the entry day's close, in percent.
@@ -863,9 +973,14 @@ export interface components {
             unreadable: number;
             /**
              * Calls
-             * @description The calls `quarters` names, newest announcement first; one without an announcement comes last. Only `newest` holds unread calls, one for each Company.
+             * @description The calls `quarters` names, newest announcement first; one without an announcement comes last. `newest` holds unread calls too, one for each Company, and `read` those that a held transcript keeps from being read.
              */
             calls: components["schemas"]["ListedCall"][];
+            /**
+             * Held
+             * @description Every announced call of the group, of any quarter, that has no reading because its transcript is held.
+             */
+            held: components["schemas"]["HeldCall"][];
         };
         /**
          * ListedCall
@@ -886,8 +1001,10 @@ export interface components {
              * @description When the Earnings Release was public; null when none is stored, which only a read call can lack.
              */
             announced_at: string | null;
-            /** @description Whether the call is read, and otherwise what it waits for. `older_format`: its reading must be made again. `left_out`: it is read only when its quarter is named. */
+            /** @description Whether the call is read, and otherwise what it waits for. `older_format`: its reading must be made again. `left_out`: it is read only when its quarter is named. `held_transcript`: what the source sent is not this whole call, so it is held, and the source is asked again. `held_for_good`: it kept sending one and is not asked again. `transcript_not_checked`: `signals-update` has yet to check it. `held_previous_transcript`: the call was read, but with a held transcript as the previous call, so its score is not shown and it is read again. */
             state: components["schemas"]["CallState"];
+            /** @description The transcript that these last four states are about; null for the others. */
+            hold: components["schemas"]["Hold"] | null;
             /**
              * Caution Score
              * @description Null, never 0, unless `state` is `read`.
@@ -1127,6 +1244,11 @@ export interface components {
              */
             reaction?: number | null;
             /**
+             * Doubtful Price On
+             * @description The Trading Day whose stored price looks wrong, which is why there is no `reaction`; null when there is another reason or a reaction.
+             */
+            doubtful_price_on?: string | null;
+            /**
              * Reaction Vs Peers
              * @description The same minus the Peers' mean; null with too few Peers with prices.
              */
@@ -1152,7 +1274,7 @@ export interface components {
              * @default false
              */
             reported_earlier: boolean;
-            /** @description For the position asked about, from the 20 Trading Days before the news; null when a price or a volume is missing on any of them. */
+            /** @description For the position asked about, from the 20 Trading Days before the news; null when a price or a volume is missing on any of them, or a price looks wrong. */
             trading_cost?: components["schemas"]["TradingCost"] | null;
         };
         /**
@@ -1183,7 +1305,7 @@ export interface components {
          *     validated model, under the current instructions and with the texts stored now, counts.
          */
         ReadingRecord: {
-            /** @description `counts`, or why no reading of the call does; the one shown is then outdated and shown only until the call is read again. `missed_a_text`: it was made without the previous call or the release, which is stored by now. */
+            /** @description `counts`, or why no reading of the call does; the one shown is then outdated and shown only until the call is read again. `missed_a_text`: it was made without the previous call or the release, which is stored by now. A reading that rests on a held transcript (`held_transcript`, `held_previous_transcript`) is never shown. */
             standing: components["schemas"]["Standing"];
             /**
              * Readings Made
@@ -1230,6 +1352,12 @@ export interface components {
             eps_non_gaap?: components["schemas"]["Amount"] | null;
             /** @description Which of the two the reported EPS of the published numbers is. */
             eps_basis: components["schemas"]["EpsBasis"];
+            /**
+             * Eps Basis Not Stated
+             * @description Those of `eps_gaap` and `eps_non_gaap` whose basis the release does not state: which of the two it is, is the model's word alone.
+             * @default []
+             */
+            eps_basis_not_stated: components["schemas"]["FigureName"][];
             /**
              * Refused
              * @description Figures the reading gave that did not match their quotes.
@@ -1439,7 +1567,7 @@ export interface components {
          * Standing
          * @enum {string}
          */
-        Standing: "counts" | "older_format" | "other_model" | "other_instructions" | "release_replaced" | "missed_a_text";
+        Standing: "counts" | "older_format" | "other_model" | "other_instructions" | "release_replaced" | "missed_a_text" | "held_transcript" | "held_previous_transcript";
         /**
          * StoredEps
          * @description The outside source's figures for one quarter.
@@ -1470,7 +1598,7 @@ export interface components {
         TranscriptRequests: {
             /**
              * Answered
-             * @description How often the source answered. While the call has no transcript, each of them was "it has none".
+             * @description How often the source answered. While the call has no transcript, each of them was "it has none" or a Held Transcript.
              */
             answered: number;
             /** Last Answered At */
@@ -1566,7 +1694,7 @@ export interface operations {
                 group: components["schemas"]["Group"];
                 /** @description The position the Trading Cost is for. */
                 position_usd?: number;
-                /** @description Each Company's newest call, read or not; or every stored quarter that is read, or that is flagged. */
+                /** @description Each Company's newest call, read or not; or every stored quarter that is read or whose transcript is held, or that is flagged. */
                 quarters?: components["schemas"]["Quarters"];
             };
             header?: never;
@@ -1671,7 +1799,7 @@ export interface operations {
                     "application/json": components["schemas"]["CallShape"];
                 };
             };
-            /** @description No transcript, or a Company in neither group. */
+            /** @description No usable transcript, or a Company in neither group. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -1712,6 +1840,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComingCalls"];
+                };
+            };
+            /** @description The earnings data cannot be read; `detail` says why. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    freshness_signals_freshness_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Freshness"];
                 };
             };
             /** @description The earnings data cannot be read; `detail` says why. */

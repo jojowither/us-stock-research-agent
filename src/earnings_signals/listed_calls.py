@@ -23,9 +23,15 @@ from earnings_signals.calls import (
     previous_quarter,
 )
 from earnings_signals.groups import Group, group_of, industry_of
+from earnings_signals.held_transcript import WHAT, WHY, HoldReason
 from earnings_signals.outlook_result import OutlookResult, outlook_result
 from earnings_signals.published import PublishedNumbers, published_numbers
-from earnings_signals.reading_log import ChosenReading, Standing, was_in_time
+from earnings_signals.reading_log import (
+    RESTS_ON_A_HELD_ONE,
+    ChosenReading,
+    Standing,
+    was_in_time,
+)
 from earnings_signals.readings import (
     chosen_call_readings,
     chosen_release_readings,
@@ -60,7 +66,8 @@ class ReadingRecord(BaseModel):
     standing: Standing = Field(
         description="`counts`, or why no reading of the call does; the one shown is then outdated "
         "and shown only until the call is read again. `missed_a_text`: it was made without the "
-        "previous call or the release, which is stored by now."
+        "previous call or the release, which is stored by now. A reading that rests on a held "
+        "transcript (`held_transcript`, `held_previous_transcript`) is never shown."
     )
     readings_made: int = Field(description="Readings stored of the call, this one included.")
     migrated: bool = Field(
@@ -102,6 +109,23 @@ class ReadCall(BaseModel):
     record: ReadingRecord
 
 
+class Hold(BaseModel):
+    """Why a transcript is held: kept, but never used."""
+
+    fiscal_quarter: FiscalQuarter = Field(description="The quarter it is stored for.")
+    reason: HoldReason
+    what: str = Field(description="What is wrong with it, to stand after a colon.")
+    why: str = Field(description="How that shows.")
+
+
+class HeldCall(BaseModel):
+    """An announced call without a Call Reading that counts, as its transcript is held."""
+
+    ticker: Ticker
+    announced_at: datetime
+    hold: Hold
+
+
 class CompanyCall(ReadCall):
     """A read call with the published numbers around it."""
 
@@ -125,7 +149,15 @@ class ListedCall(BaseModel):
     )
     state: CallState = Field(
         description="Whether the call is read, and otherwise what it waits for. `older_format`: "
-        "its reading must be made again. `left_out`: it is read only when its quarter is named."
+        "its reading must be made again. `left_out`: it is read only when its quarter is named. "
+        "`held_transcript`: what the source sent is not this whole call, so it is held, and the "
+        "source is asked again. `held_for_good`: it kept sending one and is not asked again. "
+        "`transcript_not_checked`: `signals-update` has yet to check it. "
+        "`held_previous_transcript`: the call was read, but with a held transcript as the previous "
+        "call, so its score is not shown and it is read again."
+    )
+    hold: Hold | None = Field(
+        description="The transcript that these last four states are about; null for the others."
     )
     caution_score: int | None = Field(description="Null, never 0, unless `state` is `read`.")
     flagged: bool | None = Field(description="Null unless `state` is `read`.")
@@ -165,7 +197,8 @@ class StoredReadings:
     """What a query for some Companies' readings found."""
 
     calls: list[ReadCall]
-    # By the Company's current ticker; also those in an older format.
+    # By the Company's current ticker; also those in an older format, but none that rests on a
+    # Held Transcript.
     chosen: dict[store.CallKey, ChosenReading[CallReading]]
     # Every quarter that is announced or read.
     rows: list[store.QuarterRow]
@@ -175,13 +208,38 @@ class StoredReadings:
     newest: dict[Ticker, store.QuarterRow]
     # The Companies with at least one stored announcement.
     announced: set[Ticker]
+    # The calls without a reading to show whose own transcript is held, and those read with the
+    # one before it held.
+    held: dict[store.CallKey, HoldReason]
+    held_previous: dict[store.CallKey, HoldReason]
 
 
 def find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadings:
     """Every read call of `tickers`, by ticker, newest quarter first."""
-    rows = store.announced_or_read_quarters(conn, tickers)
-    chosen = chosen_call_readings(conn, tickers)
-    found = StoredReadings([], chosen, rows, [], {}, set())
+    readings = chosen_call_readings(conn, tickers)
+    chosen = {
+        key: reading
+        for key, reading in readings.items()
+        if reading.standing not in RESTS_ON_A_HELD_ONE
+    }
+    rows = [
+        row
+        for row in store.announced_or_read_quarters(conn, tickers)
+        if row.announced_at is not None or (row.ticker, row.fiscal_quarter) in chosen
+    ]
+    held = {
+        key: reason
+        for key, reason in store.held_transcripts(conn, tickers).items()
+        if key not in chosen
+    }
+    held_previous = {
+        key: reading.held
+        for key, reading in readings.items()
+        if reading.standing is Standing.HELD_PREVIOUS_TRANSCRIPT
+        and reading.held is not None
+        and key not in held
+    }
+    found = StoredReadings([], chosen, rows, [], {}, set(), held, held_previous)
     for row in rows:
         found.newest.setdefault(row.ticker, row)
         if row.announced_at is not None:
@@ -233,7 +291,10 @@ def listed_calls(
                 store.transcript_checks(conn, ticker),
                 history,
                 group,
+                held=found.held.get((ticker, quarter)),
             )
+            if (ticker, quarter) in found.held_previous:
+                state = CallState.HELD_PREVIOUS_TRANSCRIPT
         chosen = found.chosen.get((ticker, quarter))
         previous = read.get((ticker, previous_quarter(quarter)))
         following = read.get((ticker, next_quarter(quarter)))
@@ -247,6 +308,7 @@ def listed_calls(
                 fiscal_quarter=quarter,
                 announced_at=row.announced_at,
                 state=state,
+                hold=_hold(found, (ticker, quarter)),
                 caution_score=None if call is None else call.caution_score,
                 flagged=None if call is None else call.flagged,
                 signals=None if call is None else call.signals,
@@ -270,6 +332,29 @@ def listed_calls(
             )
         )
     return sorted(listed, key=_rank)
+
+
+def held_calls(found: StoredReadings) -> list[HeldCall]:
+    """Every announced call without a reading to show whose own transcript is held, by ticker, the
+    newest quarter first."""
+    return [
+        HeldCall(ticker=row.ticker, announced_at=row.announced_at, hold=hold)
+        for row in found.rows
+        if row.announced_at is not None
+        and (row.ticker, row.fiscal_quarter) in found.held
+        and (hold := _hold(found, (row.ticker, row.fiscal_quarter))) is not None
+    ]
+
+
+def _hold(found: StoredReadings, key: store.CallKey) -> Hold | None:
+    ticker, quarter = key
+    if reason := found.held.get(key):
+        held = quarter
+    elif reason := found.held_previous.get(key):
+        held = previous_quarter(quarter)
+    else:
+        return None
+    return Hold(fiscal_quarter=held, reason=reason, what=WHAT[reason], why=WHY[reason])
 
 
 @dataclass(frozen=True)
@@ -299,6 +384,7 @@ class StoredCompany:
             self._release_reading(quarter),
             call.release_guidance if call is not None and is_of_it else None,
             None if published.eps is None else published.eps.reported,
+            announcement,
         )
 
     def outlook_result(self, quarter: FiscalQuarter) -> OutlookResult | None:

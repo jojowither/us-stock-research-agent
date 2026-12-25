@@ -17,7 +17,7 @@ import pytest
 from conftest import TEST_DATABASE_URL
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
-from signals_fixtures import as_before_the_logs, change_log
+from signals_fixtures import OTHER_CALL, as_before_the_logs, call, change_log
 
 from earnings_signals import store
 from earnings_signals.expectations import (
@@ -237,6 +237,25 @@ def test_a_backup_restores_a_table_as_protected_as_before(filled, folder, restor
         pytest.raises(psycopg.errors.RaiseException, match="never changed or deleted"),
     ):
         conn.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier("earnings", table)))
+
+
+def test_a_restored_history_is_whole_protected_and_goes_on(filled, transcript, folder, restored):
+    changed = call("2027Q3", OTHER_CALL)
+    with psycopg.connect(filled) as conn:
+        store.save_transcript(conn, 1, changed, NOW)
+    before = contents(filled)
+    assert run() == 0
+    assert run("restore", NAME) == 0
+
+    with psycopg.connect(restored) as conn:
+        store.apply_schema(conn)
+        assert contents(restored) == before
+        assert store.held_transcripts(conn).keys() == {("NVDA", "2027Q3")}
+        store.save_transcript(conn, 1, transcript, NOW)
+        assert len(store.transcript_versions(conn)["NVDA", "2027Q3"].versions) == 3
+        conn.commit()
+        with pytest.raises(psycopg.errors.RaiseException, match="never changed or deleted"):
+            conn.execute("DELETE FROM earnings.source_history")
 
 
 def test_without_labels_a_backup_restores_none(filled, folder, restored):

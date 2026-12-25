@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
-from pydantic import ValidationError
 
 from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter, previous_quarter
@@ -33,17 +32,15 @@ from earnings_signals.readings import (
     chosen_call_readings,
     find_release,
     find_transcript,
+    from_database,
     instructions_hash,
-    require_tables,
+    require_verdicts,
     stored_calls,
     valid_quarter,
 )
 from earnings_signals.signals import VALIDATED_MODEL, CallReading, SignalKind, is_flagged
 from earnings_signals.store import CallKey
-from stock_agent import db
-from stock_agent.error_text import first_line
 from stock_agent.passing import Failure
-from stock_agent.settings import DatabaseSettings, explain
 
 # Relative to the working directory, as for stock-judge-calibrate: run from a checkout's root,
 # where git ignores local/ (the files quote transcripts).
@@ -484,17 +481,11 @@ def _write(files: Mapping[Path, str]) -> None:
 
 
 def _from_database[T](query: Callable[[psycopg.Connection], T], doing: str) -> T:
-    """What `query` gives, committed; raises Failure when it cannot."""
-    try:
-        settings = DatabaseSettings()
-    except ValidationError as error:
-        problems = "; ".join(explain(problem) for problem in error.errors())
-        raise Failure(problems, setup=True) from None
-    try:
-        with db.connect(settings.database_url) as conn:
-            require_tables(conn)
-            return query(conn)
-    except db.DatabaseUnreachable as error:
-        raise Failure(str(error), setup=True) from error
-    except psycopg.Error as error:
-        raise Failure(f"the database could not {doing} ({first_line(error)})") from error
+    """What `query` gives, committed, once every transcript is checked. Raises Failure when it
+    cannot."""
+
+    def checked(conn: psycopg.Connection) -> T:
+        require_verdicts(conn)
+        return query(conn)
+
+    return from_database(checked, doing)

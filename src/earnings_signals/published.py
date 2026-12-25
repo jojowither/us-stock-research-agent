@@ -44,10 +44,14 @@ from earnings_signals.returns import (
 from earnings_signals.trading_cost import TradingCost, cost_of
 from stock_agent.db import DailyPrice
 from stock_agent.passing import Failure
+from stock_agent.price_checks import ByDay, by_day, closes_of
 
 # Long enough before an announcement to hold the 21 closes its Trading Cost needs, the last of
 # which its reaction starts from.
 DAYS_BEFORE = timedelta(days=45)
+# Before the first price a comparison needs, so that this one can be checked against the day before
+# it: longer than any weekend with holidays beside it.
+CHECKED_FROM = timedelta(days=7)
 
 
 class PublishedNumbers(BaseModel):
@@ -68,6 +72,11 @@ class PublishedNumbers(BaseModel):
     )
     reaction: float | None = Field(
         default=None, description="The share's own Price Change over the reaction, in percent."
+    )
+    doubtful_price_on: date | None = Field(
+        default=None,
+        description="The Trading Day whose stored price looks wrong, which is why there is no "
+        "`reaction`; null when there is another reason or a reaction.",
     )
     reaction_vs_peers: float | None = Field(
         default=None,
@@ -98,7 +107,7 @@ class PublishedNumbers(BaseModel):
     trading_cost: TradingCost | None = Field(
         default=None,
         description="For the position asked about, from the 20 Trading Days before the news; "
-        "null when a price or a volume is missing on any of them.",
+        "null when a price or a volume is missing on any of them, or a price looks wrong.",
     )
 
 
@@ -106,7 +115,7 @@ class PublishedNumbers(BaseModel):
 class _IndustryPrices:
     """The stored prices of one industry's Companies, by ticker."""
 
-    prices: Mapping[str, Mapping[date, DailyPrice]]
+    prices: Mapping[str, ByDay[DailyPrice]]
     closes: Closes
     trading_days: Sequence[date]
 
@@ -149,9 +158,9 @@ def _compare_with_watch_group(
     ]
     if not lacking:
         return
-    since = min(start for _, _, start, _ in lacking)
+    since = min(start for _, _, start, _ in lacking) - CHECKED_FROM
     closes = {
-        ticker: {p.trading_day: p.adjusted_close for p in store.daily_prices(conn, ticker, since)}
+        ticker: closes_of(by_day(store.daily_prices(conn, ticker, since)))
         for ticker in companies(Group.WATCH)
     }
     for ticker, found, start, entry in lacking:
@@ -180,15 +189,12 @@ def _industry_prices(
     since = min(eastern_date(a.announced_at) for a in announced) - DAYS_BEFORE
     peers = {**VALIDATION_GROUP, **WATCH_GROUP}.get(industry, ())
     prices = {
-        ticker: {p.trading_day: p for p in store.daily_prices(conn, ticker, since)}
+        ticker: by_day(store.daily_prices(conn, ticker, since))
         for ticker in {*peers, *(a.ticker for a in announced)}
     }
     return _IndustryPrices(
         prices=prices,
-        closes={
-            ticker: {day: price.adjusted_close for day, price in days.items()}
-            for ticker, days in prices.items()
-        },
+        closes={ticker: closes_of(days) for ticker, days in prices.items()},
         trading_days=sorted({day for days in prices.values() for day in days}),
     )
 
@@ -230,6 +236,7 @@ def _numbers(
     numbers.reaction_from = start
     numbers.reaction_days = bisect_left(days, entry) - bisect_left(days, start)
     numbers.reaction = price_change(closes, ticker, start, entry)
+    numbers.doubtful_price_on = stored.prices[ticker].doubts.of_change(start, entry)
     numbers.opening_gap = opening_gap(
         stored.prices[ticker], days, announcement.announced_at, result
     )

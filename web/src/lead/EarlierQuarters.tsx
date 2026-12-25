@@ -1,9 +1,10 @@
-import type { Answer, CompanyCall, LatestCalls } from "../api/api";
+import type { Answer, CompanyCall, HeldCall, LatestCalls } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
 import { ReadingNotes } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { day, newYorkDate, useNow } from "../time";
 import { timeliness } from "../timeliness";
+import { asSentence, holdInWords } from "../words";
 import { heaviestFirst } from "./headline";
 import { Numbers } from "./Numbers";
 import { Signals } from "./Signals";
@@ -13,6 +14,8 @@ export interface EarlierQuartersProps {
   /** The fiscal quarter of the lead story, which is not among the others. */
   quarter: string;
   weights: LatestCalls["weights"];
+  /** The Company's calls whose transcript is held, which `answer` does not have. */
+  held: HeldCall[];
   /** The lead story is itself an earlier quarter, so newer ones can be among the others. */
   leadsEarlier: boolean;
   links: StoryLinks;
@@ -22,6 +25,7 @@ export interface EarlierQuartersProps {
  * list below does not move. */
 export function EarlierQuarters(props: EarlierQuartersProps) {
   const { answer, quarter, weights, leadsEarlier, links } = props;
+  const held = props.held.filter(({ hold }) => hold.fiscal_quarter !== quarter);
   const calls =
     answer.state === "ready" ? answer.data.filter((call) => call.fiscal_quarter !== quarter) : [];
   const problem = answer.state === "loading" ? null : answer.problem;
@@ -33,11 +37,15 @@ export function EarlierQuarters(props: EarlierQuartersProps) {
         : calls.length === 0
           ? "None read"
           : `${calls.length} read`;
+  const heldCount = held.length > 0 ? `, ${held.length} held` : "";
   return (
     <details className="band earlier">
       <summary>
         <h2>{leadsEarlier ? "Other" : "Earlier"} fiscal quarters</h2>
-        <span>{count}</span>
+        <span>
+          {count}
+          {heldCount}
+        </span>
       </summary>
       {problem && (
         <p>
@@ -58,6 +66,12 @@ export function EarlierQuarters(props: EarlierQuartersProps) {
             positionUsd={answer.params.query?.position_usd ?? 1_000_000}
           />
         ))}
+      {held.map(({ announced_at, hold }) => (
+        <p key={hold.fiscal_quarter}>
+          <strong>{hold.fiscal_quarter}</strong>, announced {day(newYorkDate(announced_at))}: held,
+          so it has no score. <Sentence text={asSentence(holdInWords(hold))} />
+        </p>
+      ))}
     </details>
   );
 }

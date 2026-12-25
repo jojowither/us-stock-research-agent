@@ -8,7 +8,6 @@ import asyncio
 import math
 import sys
 from datetime import UTC, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
@@ -22,9 +21,11 @@ from earnings_signals.call_ingestion import (
     ingest_calls,
     print_result,
 )
-from earnings_signals.calls import EASTERN, StoredCall, previous_quarter
+from earnings_signals.calls import StoredCall, previous_quarter
 from earnings_signals.estimates import EXPECTED_DAYS_AHEAD
+from earnings_signals.freshness import clocks, describe, find_freshness
 from earnings_signals.groups import Group, companies, group_of
+from earnings_signals.held_transcript import in_words
 from earnings_signals.reading import (
     Clock,
     Sleep,
@@ -40,6 +41,7 @@ from earnings_signals.readings import (
     stored_calls,
 )
 from earnings_signals.settings import CallIngestSettings
+from earnings_signals.source_changes import describe_changes
 from earnings_signals.trading_calendar import entry_day, in_time_deadline, is_new_call
 from stock_agent import answering, backup, db
 from stock_agent.error_text import first_line
@@ -51,8 +53,6 @@ COMMAND = "signals-update"
 DEFAULT_READINGS = 15
 # How old a call can be for its late transcript to have a line of its own.
 LATE_FOR = timedelta(days=60)
-# Where the developer who runs the command lives.
-TAIWAN = ZoneInfo("Asia/Taipei")
 
 
 class UpdateSettings(SecSettings, CallIngestSettings, TracedReadingSettings):
@@ -117,8 +117,17 @@ def main(
             backed_up = backup.back_up_if_due(started, dry_run=dry_run, command=COMMAND)
             if not dry_run:
                 store.apply_schema(conn)
+                if store.changes_listed_until(conn) is None:
+                    # The first run lists what changes during it.
+                    store.save_listed_changes(conn, store.history_end(conn))
             elif not store.is_ready(conn):
                 print("Nothing is stored yet: a run would start with the announcements.")
+                return backed_up
+            elif not store.are_transcripts_checked(conn):
+                print(
+                    "The stored transcripts have yet to be checked for ones to hold, which a run "
+                    "does first; only then is it known what it would ask for and read."
+                )
                 return backed_up
     except db.DatabaseUnreachable as error:
         _complain(error)
@@ -133,7 +142,12 @@ def main(
         announced = 0
     else:
         announced = ingest_announcements(
-            [], settings, command=COMMAND, transport=sec_transport, request_gap=sec_gap
+            [],
+            settings,
+            command=COMMAND,
+            transport=sec_transport,
+            request_gap=sec_gap,
+            clock=clock,
         )
     fetched = print_result(
         lambda: ingest_calls(
@@ -156,17 +170,24 @@ def main(
         clock=clock,
     )
     # 2, a setup problem, wins over 1, a failed run.
-    listed = _print_new_calls(settings, started, clock())
+    listed = _print_new_calls(settings, started, clock(), dry_run=dry_run)
     return max(backed_up, announced, fetched, read, listed)
 
 
-def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime) -> int:
-    """A line for each New Call, the first deadline first, and before them one for each transcript
-    this run found after its deadline. Returns the exit code."""
+def _print_new_calls(
+    settings: UpdateSettings, started: datetime, now: datetime, *, dry_run: bool
+) -> int:
+    """How old the stored data is now, what the sources changed since the run before, a line for
+    each transcript this run found after its deadline and one for each New Call, the first deadline
+    first. Returns the exit code."""
     try:
         with db.connect(settings.database_url) as conn:
+            fresh = describe(find_freshness(conn, now))
+            changed, listed_until = _source_changes(conn)
             late = _found_late(conn, started)
             lines = _new_calls(conn, started, now)
+            if not dry_run:
+                store.save_listed_changes(conn, listed_until)
     except (db.DatabaseUnreachable, Failure) as error:
         _complain(error)
         return 1
@@ -174,8 +195,19 @@ def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime)
         _complain(f"the database could not list the new calls ({first_line(error)})")
         return 1
     lines = lines or ["No new calls: none that was announced can still be read in time."]
-    print("\n".join([*late, *lines]))
+    print("\n".join([*fresh, *changed, *late, *lines]))
     return 0
+
+
+def _source_changes(conn: psycopg.Connection) -> tuple[list[str], int]:
+    """A line for each EPS result and announcement time that changed since the run before, and how
+    far the history was read for them."""
+    seen = store.changes_listed_until(conn)
+    if seen is None:
+        return [], 0  # Only a dry run before the first run.
+    # Read first: a version stored in between is listed twice rather than never.
+    until = store.history_end(conn)
+    return describe_changes(conn, seen), until
 
 
 def _announced_calls(conn: psycopg.Connection) -> list[tuple[StoredCall, datetime]]:
@@ -241,20 +273,27 @@ def _describe(
     if chosen is not None and chosen.standing is Standing.MISSED_A_TEXT:
         state = (
             f"read without a text that is stored now, so it is read again; {until} "
-            f"{_clocks(deadline)}"
+            f"{clocks(deadline)}"
         )
-    elif chosen is not None and not chosen.counts:
+    elif chosen is not None and chosen.standing is Standing.HELD_PREVIOUS_TRANSCRIPT:
+        state = (
+            "read with a held transcript as the previous call, so it is read again; "
+            f"{until} {clocks(deadline)}"
+        )
+    elif (
+        chosen is not None and not chosen.counts and chosen.standing is not Standing.HELD_TRANSCRIPT
+    ):
         state = (
             f"its reading does not count ({chosen.standing.replace('_', ' ')}); "
-            f"`signals-read --redo` reads it again, {until} {_clocks(deadline)}"
+            f"`signals-read --redo` reads it again, {until} {clocks(deadline)}"
         )
-    elif chosen is not None:
+    elif chosen is not None and chosen.counts:
         in_time = chosen.in_time(announced_at, entry_day(announced_at))
         state = "read in time" if in_time else "read, but not in time"
         if chosen.reading is not None and not chosen.reading.had_previous_call:
             state += ", without the previous call"
     else:
-        state = f"{_waits_for(conn, call)}; {until} {_clocks(deadline)}"
+        state = f"{_waits_for(conn, call)}; {until} {clocks(deadline)}"
     found = ""
     if check is not None and call.has_transcript:
         found = f"; {_found(announced_at, check[1])}"
@@ -269,6 +308,9 @@ def _found(announced_at: datetime, found_at: datetime) -> str:
 
 def _waits_for(conn: psycopg.Connection, call: StoredCall) -> str:
     if not call.has_transcript:
+        held = store.held_transcripts(conn, [call.ticker]).get((call.ticker, call.fiscal_quarter))
+        if held is not None:
+            return f"held: {in_words(held)}; the source is asked again"
         return f"waits for its transcript, {_last_request(conn, call)}"
     if any(incomplete_calls(conn, [call])):
         previous = previous_quarter(call.fiscal_quarter)
@@ -288,11 +330,6 @@ def _last_request(conn: psycopg.Connection, call: StoredCall) -> str:
     if asked is None:
         return "not asked for yet"
     return "the last request failed" if asked.failures_since else "not there yet"
-
-
-def _clocks(moment: datetime) -> str:
-    eastern, taiwan = moment.astimezone(EASTERN), moment.astimezone(TAIWAN)
-    return f"{eastern:%Y-%m-%d %H:%M} US Eastern ({taiwan:%Y-%m-%d %H:%M} Taiwan)"
 
 
 def _complain(problem: object) -> None:

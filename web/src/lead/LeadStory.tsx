@@ -103,6 +103,7 @@ export function LeadStory(props: LeadStoryProps) {
         answer={answer}
         quarter={call.fiscal_quarter}
         weights={weights}
+        held={listing.held.filter(({ ticker }) => ticker === call.ticker)}
         leadsEarlier={newer !== null}
         links={links}
       />

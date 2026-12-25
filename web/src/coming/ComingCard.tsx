@@ -5,7 +5,7 @@ import { shorten } from "../lead/Signals";
 import { missingThen } from "../ReadingNotes";
 import { TimelinessTag } from "../TimelinessTag";
 import { day } from "../time";
-import { askedInWords, change, readable, STATES } from "../words";
+import { askedInWords, change, holdInWords, readable, stateInWords } from "../words";
 import { ComingDetails, daysInWords, EarlierNote } from "./ComingDetails";
 import { guided } from "./guided";
 import { LastResult } from "./LastResult";
@@ -170,15 +170,19 @@ function LastCall({
 }
 
 /** Nothing once the transcript is stored: the answered request then found one. */
-const whatWasAsked = ({ state, transcript_requests }: ListedCall): string =>
-  state === "waiting_for_transcript" || state === "no_transcript_expected"
-    ? askedInWords(transcript_requests)
-    : "";
+const whatWasAsked = ({ state, hold, transcript_requests }: ListedCall): string =>
+  hold
+    ? `The transcript of ${hold.fiscal_quarter}: ${holdInWords(hold)}`
+    : state === "waiting_for_transcript" || state === "no_transcript_expected"
+      ? askedInWords(transcript_requests)
+      : "";
 
 /** "Last call not read: waits for its transcript". */
-function whyUnread({ state }: ListedCall): string {
+function whyUnread(call: ListedCall): string {
+  const { state, hold } = call;
+  if (hold) return stateInWords(call);
   if (state === "older_format") return "Not shown: the reading is in an older format";
-  const why = STATES[state] ?? "State not known";
+  const why = stateInWords(call);
   return `Last call not read: ${why.charAt(0).toLowerCase()}${why.slice(1)}`;
 }
 

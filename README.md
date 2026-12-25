@@ -98,6 +98,8 @@ uv run stock-ingest-prices   # every Company stock-ingest stored
 
 Each Company prints how many Trading Days of prices it stored: one Tiingo request per Company fetches its full history, and a re-run replaces it, since a new split or dividend restates every earlier Adjusted Close. Pass tickers to ingest only some, e.g. `uv run stock-ingest-prices AAPL`; a ticker must be ingested by `stock-ingest` first. Without tickers, a Company whose newest prices lack the opening price or the volume, as those stored by an earlier version do, is fetched again even when no newer Trading Day exists. A Company Tiingo cannot serve keeps its previous prices and is reported on stderr. Tiingo publishes most US closing prices around 5:30 PM US Eastern and may correct them until 8 PM.
 
+A history that lacks a stored Trading Day is refused: the Company keeps its previous prices and fails, without a retry in Airflow. If the loss is right, accept it with `uv run stock-ingest-prices AAPL --accept-lost-days`. A missing Trading Day since 2026-01-01 and an Adjusted Close that jumps without the Share Price, or jumps back the next day, are stored with a warning. A return that needs such a doubtful price is shown as not known.
+
 ## Schedule Ingestion with Airflow (optional)
 
 [Airflow](https://airflow.apache.org/) runs Ingestion on a schedule, on your machine only. It starts only when asked, so a plain `docker compose up` still starts Postgres alone:
@@ -175,6 +177,8 @@ It fetches calls that can still be read in time first, then the last two transcr
 uv run signals-ingest-announcements   # earnings releases and their times, from the SEC
 ```
 
+For a quarter without a release, dated by its 10-Q or 10-K, the line of the Company names the 8-Ks filed near it and why none was taken, so that a missed release is seen.
+
 ```bash
 uv run signals-ingest-calls           # transcripts and EPS results: at most 25 requests a day
 ```
@@ -190,6 +194,22 @@ uv run signals-validate               # after stock-ingest-prices has stored the
 To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. Transcripts and prices never enter git.
 
 To check the readings by hand, `uv run signals-label export` writes a sheet of 40 calls and their texts into `local/`, which git ignores. It asks whether each call has each kind of signal and whether it is new there, and shows nothing of the model's answers. `uv run signals-label score` locks the finished answers in the database, prints how often you and the model agree on whether a call would be flagged, and stores the counts, without any text, for the page. It also writes `local/quotes.yaml`, where you say whether the model's quotes are right. Run `export` again later to add calls, drawn at random from those read since the last export.
+
+### A wrong transcript is held
+
+The source sometimes has another call under a quarter's name, such as the analysts' follow-up call. A transcript that shows signs of another call, quarter or Company, or that is too short to be the whole call, is kept but never used; the source is asked again, and the page shows the call without a score and says why. A transcript that has not been checked yet is not used either: `uv run signals-update` checks it, and until then the pages and `signals-validate` say so. Every value the sources send for transcripts, announcements and EPS results stays in `earnings.source_history`, also after it was replaced.
+
+### Test the checks of releases on the real ones
+
+Code checks every figure the model copies from an Earnings Release. `uv run signals-replay-releases export` writes the stored answers, and what the checks made of them, to `local/release-checks.yaml`. Compare each entry with the release and write `checked: yes`. After a change of the checks, `uv run signals-replay-releases` runs them again on those answers, without a model, and names each figure that is no longer as on the list (exit code 1), but not its value. Readings made before 2026-12-26 did not keep the model's answer. Theirs is worked out from the figures they kept, so it shows a figure that is lost or changed, not one that was refused or missed.
+
+CI runs the checks on invented texts, and fails when an outcome changed and `CHECKS_VERSION` was not raised. Raising it makes the stored Release Readings outdated: the next `signals-update` reads those releases again, which costs money.
+
+### How old the data is
+
+Both signals pages and `signals-update` say when announcements were last looked for, also when nothing was new, and until when share prices are stored. They warn when a Company's announcements were not looked for in the last 24 hours, or its prices end before the last finished Trading Day or lack one since 2026-01-01. A day's prices are due from the midnight after it in New York (12:00 or 13:00 in Taiwan), since the scheduled run stores them during the evening. Until the first run of this version nobody knows when announcements were looked for, so the pages warn.
+
+`signals-update` also lists each EPS result and announcement time that its source changed since the run before, with the old and the new value. The Validation Report names the measured calls whose source changed after they were read. Nothing is recalculated for it.
 
 ### No reading is overwritten
 

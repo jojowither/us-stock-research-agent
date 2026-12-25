@@ -393,6 +393,14 @@ def newest_trading_days(conn: psycopg.Connection) -> list[StoredHistory]:
     return [StoredHistory(*row) for row in rows]
 
 
+def price_days(conn: psycopg.Connection, cik: int) -> list[date]:
+    """The days the Company has a price of, oldest first."""
+    rows = conn.execute(
+        "SELECT trading_day FROM share_prices WHERE cik = %s ORDER BY trading_day", (cik,)
+    ).fetchall()
+    return [day for (day,) in rows]
+
+
 def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPrice]) -> None:
     """Replace one Company's prices in a single transaction: a new split or dividend restates
     every earlier Adjusted Close, so old rows are never kept beside new ones."""

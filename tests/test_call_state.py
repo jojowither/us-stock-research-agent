@@ -1,14 +1,16 @@
 """What the API says an unread call waits for."""
 
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import psycopg
 import pytest
 from signals_api_fixtures import READ_AT, ask_for, get
+from signals_fixtures import OTHER_CALL, as_before_the_logs, call
 
 from earnings_signals import store
 from earnings_signals.call_ingestion import UNREACHED
+from earnings_signals.signals import SignalKind
 
 
 def state_of(ticker: str) -> str:
@@ -160,3 +162,115 @@ def test_requests_are_counted_with_the_last_answer_and_a_failure_after_it(announ
     assert (asked["answered"], asked["failed"]) == (2, 2)
     assert datetime.fromisoformat(asked["last_answered_at"]) == second
     assert datetime.fromisoformat(asked["last_failed_at"]) == third
+
+
+HOLD = {
+    "fiscal_quarter": "2026Q3",
+    "reason": "follow_up_call",
+    "what": "the source sent another call's transcript",
+    "why": "it calls itself a post-earnings or follow-up call",
+}
+
+
+def save_text(quarter: str, words: str, at: datetime) -> None:
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_transcript(conn, 2, call(quarter, words, ticker="AMD"), at)
+
+
+def calls_in(quarters: str) -> list[dict]:
+    return get(f"/signals/calls?group=validation&quarters={quarters}").json()["calls"]
+
+
+def test_a_held_call_says_so_until_the_source_is_given_up_on(announce):
+    announced_at = READ_AT - timedelta(days=60)
+    announce("AMD", 2, {"2026Q3": announced_at})
+    save_text("2026Q3", OTHER_CALL, READ_AT)
+
+    log("2026Q3", (READ_AT, True))
+    assert state_of("AMD") == "held_transcript"
+    log("2026Q3", (READ_AT + timedelta(days=3), True))
+    assert state_of("AMD") == "held_for_good"
+    assert [each["hold"] for each in calls_in("newest")] == [HOLD]
+
+
+def test_a_call_read_from_a_held_transcript_shows_no_score_and_is_none_for_its_neighbours(save):
+    save("AMD", 2, "2026Q2", date(2026, 8, 4), SignalKind.CUSTOMER_DELAY)
+    save("AMD", 2, "2026Q4", date(2026, 11, 30))
+    save("AMD", 2, "2026Q1", None)
+    for quarter in ("2026Q1", "2026Q2"):
+        save_text(quarter, OTHER_CALL, READ_AT - timedelta(days=9))
+
+    listing = get("/signals/calls?group=validation&quarters=read").json()
+    # The one without an announcement has nothing left to show.
+    assert [(each["fiscal_quarter"], each["state"]) for each in listing["calls"]] == [
+        ("2026Q4", "read"),
+        ("2026Q2", "held_transcript"),
+    ]
+    held = listing["calls"][1]
+    empty = ("caution_score", "flagged", "signals", "read_at", "model", "record", "in_time")
+    assert [held[name] for name in empty] == [None] * len(empty)
+    hold = {**HOLD, "fiscal_quarter": "2026Q2"}
+    assert held["hold"] == hold
+    assert [(each["ticker"], each["hold"]) for each in listing["held"]] == [("AMD", hold)]
+    assert calls_in("flagged") == []
+    assert [each["fiscal_quarter"] for each in get("/signals/calls/AMD").json()] == ["2026Q4"]
+
+    shape = get("/signals/calls/AMD/2026Q2/shape")
+    assert (shape.status_code, shape.json()["detail"]) == (
+        404,
+        "the transcript of AMD's 2026Q2 call is held: the source sent another call's transcript, "
+        "as it calls itself a post-earnings or follow-up call",
+    )
+
+
+def test_a_call_read_with_a_held_previous_transcript_shows_no_score_but_the_reason(save):
+    save("AMD", 2, "2026Q4", date(2026, 11, 30), SignalKind.GUIDANCE_CUT)
+    save("AMD", 2, "2026Q3", date(2026, 8, 30))
+    save_text("2026Q4", "Hello.", READ_AT - timedelta(days=9))
+    save_text("2026Q3", OTHER_CALL, READ_AT - timedelta(days=9))
+
+    [newest] = calls_in("newest")
+    assert (newest["state"], newest["caution_score"]) == ("held_previous_transcript", None)
+    assert newest["hold"] == HOLD
+    assert calls_in("flagged") == []
+    assert [each["state"] for each in calls_in("read")] == [
+        "held_previous_transcript",
+        "held_transcript",
+    ]
+    assert get("/signals/calls/AMD").json() == []
+    progress = get("/signals/calls?group=validation").json()["industries"]
+    assert sum(industry["unread"] for industry in progress) == sum(
+        industry["companies"] for industry in progress
+    )
+
+    # The right one came since, and the call is still to be read again.
+    save_text("2026Q3", "Welcome.", READ_AT + timedelta(days=1))
+    [newest] = calls_in("newest")
+    assert (newest["state"], newest["hold"]) == ("held_previous_transcript", HOLD)
+
+
+def test_a_transcript_without_a_verdict_names_the_command_that_checks_it(announce):
+    announce("AMD", 2, {"2026Q3": READ_AT})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute(
+            "INSERT INTO earnings.transcripts (cik, fiscal_quarter, turns, fetched_at)"
+            """ VALUES (2, '2026Q3', '[{"speaker": "", "title": "", "text": "Hi."}]', now())"""
+        )
+
+    [newest] = calls_in("newest")
+    assert (newest["state"], newest["hold"]["reason"]) == ("transcript_not_checked", "not_checked")
+    assert newest["hold"]["why"] == "only `uv run signals-update` checks it"
+
+
+def test_before_the_first_verdict_every_page_names_the_command_and_shows_no_score(save):
+    save("AMD", 2, "2026Q3", date(2026, 11, 4))
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        as_before_the_logs(conn)
+
+    for path in ("calls?group=validation", "calls/AMD", "calls/AMD/2026Q3/shape", "coming"):
+        response = get(f"/signals/{path}")
+        assert response.status_code == 503
+        assert response.json()["detail"] == (
+            "the stored transcripts have not been checked yet, so no score can be trusted; run "
+            "`uv run signals-update`"
+        )

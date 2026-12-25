@@ -3,11 +3,13 @@ import { afterEach, expect, test, vi } from "vitest";
 import type {
   CallSignal,
   CompanyCall,
+  HeldCall,
   ListedCall,
   PublishedNumbers,
   ReadingRecord,
 } from "../api/api";
 import {
+  HOLD,
   listedCall,
   listing,
   milestoneDelay,
@@ -84,17 +86,18 @@ const shapeWith = (...marked: number[]) => ({
 interface Answers {
   details?: unknown;
   shape?: unknown;
+  held?: HeldCall[];
 }
 
 function show(
   call: ListedCall,
-  { details = [companyCall()], shape = shapeWith() }: Answers = {},
+  { details = [companyCall()], shape = shapeWith(), held = [] }: Answers = {},
 ): string[] {
   const asked = stubApi((path) => (path.endsWith("/shape") ? shape : details));
   render(
     <LeadStory
       call={call}
-      listing={listing({ calls: [call] })}
+      listing={listing({ calls: [call], held })}
       positionUsd={250_000}
       links={noLinks}
     />,
@@ -351,6 +354,12 @@ test.each<[string, Partial<PublishedNumbers>, string, string]>([
     "not known until the entry day’s close is stored",
   ],
   [
+    "a stored price that looks wrong",
+    { reaction: null, doubtful_price_on: "2027-01-26" },
+    "Share’s reaction",
+    "not known: the stored price of Tue 26 Jan 2027 looks wrong",
+  ],
+  [
     "too few peers and reported earlier",
     { reaction: 2, reaction_vs_peers: null, reported_earlier: true },
     "Share’s reaction",
@@ -478,6 +487,25 @@ test("the earlier fiscal quarters are closed at first and hold everything about 
 test("a Company without an earlier read call says so", async () => {
   show(listedCall());
   expect(await screen.findByText("None read")).toBeTruthy();
+});
+
+test("a held call of an earlier quarter stands among them with its reason, and others do not", async () => {
+  const held = (ticker: string, fiscal_quarter: string): HeldCall => ({
+    ticker,
+    announced_at: "2026-10-27T20:05:00Z",
+    hold: { ...HOLD, fiscal_quarter },
+  });
+  show(listedCall({ ...unread("held_transcript"), hold: HOLD }), {
+    details: [],
+    held: [held("KAT", "2026Q4"), held("KAT", "2026Q3"), held("ORB", "2026Q2")],
+  });
+  expect(await screen.findByText("None read, 1 held")).toBeTruthy();
+  expect(text()).toContain("2026Q3, announced");
+  expect(text()).toContain(
+    "held, so it has no score. The source sent another call's transcript, as it has few words before the questions.",
+  );
+  expect(text()).not.toContain("2026Q2");
+  expect(text()).toContain("No score yet");
 });
 
 test("the earlier quarters are closed again for another Company", async () => {

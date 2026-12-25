@@ -30,6 +30,7 @@ signals-ingest-calls = "earnings_signals.call_ingestion:main"
 signals-ingest-announcements = "earnings_signals.announcement_ingestion:main"
 signals-update = "earnings_signals.update:main"
 signals-read = "earnings_signals.reading:main"
+signals-replay-releases = "earnings_signals.release_replay:main"
 signals-label = "earnings_signals.labelling:main"
 signals-validate = "earnings_signals.validation:main"
 signals-export = "earnings_signals.validation_export:main"
@@ -72,3 +73,4 @@ reportMatchNotExhaustive = "error"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["hold_rule: judge transcripts by the real rule, not by the stand-in for short calls"]

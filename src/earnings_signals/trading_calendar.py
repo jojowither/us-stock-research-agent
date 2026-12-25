@@ -1,6 +1,7 @@
 """The NYSE's Trading Days ahead of any stored price: when the validation will enter, and until
 when a reading of a new call is In Time."""
 
+from collections.abc import Collection
 from datetime import date, datetime, timedelta
 
 from earnings_signals.calls import EASTERN, eastern_date
@@ -56,6 +57,20 @@ def is_trading_day(day: date) -> bool:
             f"not {day}; add that year first"
         )
     return day.weekday() < 5 and day not in HOLIDAYS
+
+
+def missing_trading_days(stored: Collection[date], until: date) -> list[date]:
+    """The Trading Days up to `until` that a Company has no price of, from its first price on and
+    only in the listed years."""
+    if not stored:
+        return []
+    day, until = max(min(stored), LISTED_FROM), min(until, LISTED_UNTIL)
+    missing, known = [], set(stored)
+    while day <= until:
+        if day not in known and is_trading_day(day):
+            missing.append(day)
+        day += timedelta(days=1)
+    return missing
 
 
 def entry_day(announced_at: datetime) -> date:
