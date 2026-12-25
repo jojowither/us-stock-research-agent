@@ -14,6 +14,10 @@ The reading instructions changed on 2026-12-24 (#76), after a first validation o
 
 A Call Reading made after the entry day's close could not have been acted on. The Validation Report therefore says which calls were In Time, and reports them apart; reading a call again later makes it a backtest. The Trading Cost formula was fixed on 2026-12-24 too, before it was computed on any call.
 
+Three Checks were added on 2026-12-25 (#78), again because of what those 8 calls showed: a baseline that looks at the reaction alone, the Peers' mean without Peers that announce in the same days, and an adjustment for Beta. All 8 are backtests, and some of the adjusted figures had been seen before the definitions were fixed. The Checks stand beside the main result, which did not change, and are an honest test only on calls announced after that date.
+
+The entry day of a New Call is found in a list of NYSE holidays, since its price is not stored yet. The validation still takes its Trading Days from the stored prices.
+
 ## Considered Options
 
 - **A repository of its own.** A clearer story for each product, but Share Price Ingestion, the database, Airflow, tracing and CI would be rebuilt or copied.

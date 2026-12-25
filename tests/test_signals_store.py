@@ -64,6 +64,7 @@ def test_the_latest_report_is_the_newest(earnings_database):
             models=[],
             results=[],
             improvements=[],
+            checks=[],
             in_time_results=[],
             in_time_improvement=Improvement(
                 weeks=Weeks.ALL,

@@ -22,6 +22,7 @@ from earnings_signals.calls import (
     reported_earlier,
 )
 from earnings_signals.groups import VALIDATION_GROUP
+from earnings_signals.published import EpsAgainstEstimate
 from earnings_signals.readings import instructions_hash, require_tables
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
@@ -39,7 +40,6 @@ from earnings_signals.returns import (
     last_day_before,
     mean,
     newly_avoided,
-    peer_relative_return,
     reaction_start,
     spread,
     spread_change,
@@ -62,6 +62,7 @@ from earnings_signals.validation_report import (
     PeerReturn,
     Rule,
     RuleResult,
+    SignalSeen,
     ValidationReport,
     Weeks,
 )
@@ -279,9 +280,9 @@ def _measure_call(
     before, pre_market_start = reaction_start(days, announcement.announced_at, eps_result)
     if before is None:
         raise Unmeasurable("no price on a needed Trading Day")
-    reaction = peer_relative_return(stored.closes, ticker, industry, before, entry)
+    reaction = compare_with_peers(stored.closes, ticker, industry, before, entry)
     eps = None if eps_result is None else eps_result.numbers
-    baseline = baseline_avoids(eps, reading.release_guidance, reaction)
+    baseline = baseline_avoids(eps, reading.release_guidance, reaction.relative)
 
     announced_peers = {
         peer
@@ -312,6 +313,17 @@ def _measure_call(
             PeerReturn(ticker=peer, percent=percent, announced=peer in announced_peers)
             for peer, percent in main.peers.items()
         ],
+        relative_without_announcing=None,
+        beta=None,
+        relative_beta_adjusted=None,
+        signals=[
+            SignalSeen(kind=signal.kind, new_in_call=signal.new_in_call)
+            for signal in reading.signals
+        ],
+        eps=None if eps is None else EpsAgainstEstimate(reported=eps[0], estimated=eps[1]),
+        release_guidance=reading.release_guidance,
+        reaction=reaction.own,
+        reaction_vs_peers=reaction.relative,
         caution_score=caution_score(reading),
         avoided_by=[rule for rule in Rule if rule in avoided_by],
         read_at=read_at,
@@ -438,6 +450,7 @@ def build_report(
         improvements=[_improvement(calls, weeks, horizon) for horizon, weeks in REPORTED],
         in_time_results=[_rule_result(in_time, rule, Weeks.ALL, MAIN_HORIZON) for rule in Rule],
         in_time_improvement=_improvement(in_time, Weeks.ALL, MAIN_HORIZON),
+        checks=[],
         measured=sorted(
             (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
         ),

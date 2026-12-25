@@ -375,6 +375,7 @@ def report(day: int) -> ValidationReport:
         position_usd=1_000_000,
         models=["test-model"],
         results=[result],
+        checks=[],
         in_time_results=[],
         in_time_improvement=Improvement(
             weeks=Weeks.ALL,
