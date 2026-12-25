@@ -6,7 +6,15 @@ from decimal import Decimal
 import pytest
 
 from stock_agent.db import DailyPrice
-from stock_agent.price_checks import Doubts, by_day, closes_of, doubts_of, find_doubts, lost_days
+from stock_agent.price_checks import (
+    Doubts,
+    by_day,
+    closes_of,
+    doubts_of,
+    find_doubts,
+    find_swings,
+    lost_days,
+)
 
 FIRST = date(2026, 6, 1)
 
@@ -35,6 +43,7 @@ def history(*prices: float | tuple[float, float]) -> list[DailyPrice]:
         pytest.param(history((100, 10), (7, 7), (7, 7)), id="a crash on the day of a split"),
         pytest.param(history((10, 100), (100, 100), (99, 99)), id="a reverse split"),
         pytest.param(history((100, 85), (85, 85), (86, 86)), id="a large dividend"),
+        pytest.param(history((100, 99), (92, 98.5), (92, 98.5)), id="a very large dividend"),
         pytest.param(history(100, 0, 101), id="a price of zero, which counts as none"),
     ],
 )
@@ -55,6 +64,24 @@ def test_real_moves_are_not_doubted(prices):
             history(100, (101, 125), 100), Doubts(days=frozenset({day(1)})), id="a smaller one"
         ),
         pytest.param(
+            history(100, (100, 119), 101), Doubts(days=frozenset({day(1)})), id="19%, one day"
+        ),
+        pytest.param(
+            history(100, (100, 115), (101, 116)),
+            Doubts(breaks=frozenset({day(1)})),
+            id="15% for good",
+        ),
+        pytest.param(
+            history(100, (100, 84), (101, 85)),
+            Doubts(breaks=frozenset({day(1)})),
+            id="16% down for good",
+        ),
+        pytest.param(
+            history(100, (97, 108), (97, 108)),
+            Doubts(breaks=frozenset({day(1)})),
+            id="hidden by a real move the other way",
+        ),
+        pytest.param(
             history(100, (101, 1010)), Doubts(breaks=frozenset({day(1)})), id="on the newest day"
         ),
         pytest.param(
@@ -69,6 +96,21 @@ def test_real_moves_are_not_doubted(prices):
 )
 def test_a_jump_no_real_move_explains_is_doubted(prices, doubts):
     assert find_doubts(prices) == doubts
+
+
+@pytest.mark.parametrize(
+    ("prices", "swings"),
+    [
+        pytest.param(history(100, 145, 101, 102), {day(1)}, id="up and back"),
+        pytest.param(history(100, 70, 99, 98), {day(1)}, id="down and back"),
+        pytest.param(history(100, 124, 100), set(), id="less than a quarter"),
+        pytest.param(history(100, 145, 140), set(), id="not taken back"),
+        pytest.param(history(100, 145), set(), id="on the newest day"),
+    ],
+)
+def test_a_swing_is_found_and_not_doubted(prices, swings):
+    assert find_swings(prices) == swings
+    assert find_doubts(prices) == Doubts()
 
 
 def test_a_wrong_day_only_spoils_changes_that_start_or_end_on_it():

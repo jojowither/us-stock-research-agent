@@ -25,7 +25,7 @@ from stock_agent.db import Company, DailyPrice, StoredHistory
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
 from stock_agent.passing import Failure, database_passes, status_passes
-from stock_agent.price_checks import find_doubts, lost_days
+from stock_agent.price_checks import find_doubts, find_swings, lost_days
 from stock_agent.settings import PriceIngestSettings, explain
 
 PRICES_URL = "https://api.tiingo.com/tiingo/daily/{ticker}/prices"
@@ -318,6 +318,7 @@ def _warnings(ticker: str, prices: list[DailyPrice]) -> tuple[str, ...]:
     prices = sorted(prices, key=lambda price: price.trading_day)
     doubts = find_doubts(prices)
     doubtful = sorted(day for day in doubts.days | doubts.breaks if day >= WARN_FROM)
+    swings = sorted(day for day in find_swings(prices) if day >= WARN_FROM and day not in doubtful)
     # A price of zero counts as none.
     priced = [price.trading_day for price in prices if price.adjusted_close > 0]
     missing = missing_trading_days(priced, prices[-1].trading_day)
@@ -326,6 +327,11 @@ def _warnings(ticker: str, prices: list[DailyPrice]) -> tuple[str, ...]:
         lines.append(
             f"{ticker}: warning: check the adjusted close of {_days(doubtful)}: it jumps where the "
             "close does not, or jumps back the next day; returns that need it are not shown"
+        )
+    if swings:
+        lines.append(
+            f"{ticker}: warning: check the closes of {_days(swings)}: they moved by a quarter or "
+            "more and back the next day, which a real share can do; nothing is left out"
         )
     if missing:
         lines.append(f"{ticker}: warning: Tiingo has no price for {_days(missing)}")

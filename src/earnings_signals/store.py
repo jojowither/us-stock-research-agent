@@ -389,8 +389,16 @@ def source_versions(conn: psycopg.Connection, source: Source) -> dict[str, list[
     return found
 
 
-def history_end(conn: psycopg.Connection) -> int:
-    """The last row of the source history."""
+def history_end(conn: psycopg.Connection, *, wait: str | None = None) -> int:
+    """The last row of the source history.
+
+    With `wait`, a Postgres duration, every row up to it is visible from now on: a row can be
+    stored under a lower id than one that is there already, by a transaction still open. The lock
+    waits for these and lets no new one start before this transaction ends. Raises
+    LockNotAvailable when that takes longer."""
+    if wait is not None:
+        conn.execute("SELECT set_config('lock_timeout', %s, true)", (wait,))
+        conn.execute("LOCK TABLE earnings.source_history IN SHARE MODE")
     row = conn.execute("SELECT coalesce(max(id), 0) FROM earnings.source_history").fetchone()
     assert row is not None
     return row[0]

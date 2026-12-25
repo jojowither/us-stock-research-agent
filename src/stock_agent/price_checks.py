@@ -8,18 +8,20 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from itertools import pairwise
-from math import log
+from math import exp, log
 
 from stock_agent.db import DailyPrice
 
-# An Adjusted Close that moves by a fifth, and by a tenth more or less than the Share Price does. A
-# split moves the Share Price alone and a crash both, so neither is an error by this rule.
-UNSHARED_MOVE = log(1.2)
+# An Adjusted Close that moves otherwise than the Share Price by a tenth. A split moves the Share
+# Price alone and a crash both, so neither is an error by this rule. The largest difference a
+# dividend made in the stored histories is 1.2%.
 UNSHARED_DIFFERENCE = log(1.1)
 # A move by half that is nearly taken back the next day. Smaller ones happen in a real panic.
 REVERSED_MOVE = log(1.5)
 # How much of the move can be left after the day that takes it back.
 REVERSED_LEFT = 0.25
+# From here on a move that is taken back is worth a look, though a real share can make it.
+SWING = 0.25
 
 
 @dataclass(frozen=True)
@@ -69,9 +71,42 @@ def doubts_of(prices: Mapping[date, object]) -> Doubts:
 
 
 def find_doubts(prices: Iterable[DailyPrice]) -> Doubts:
+    moves = _moves(prices)
+    days, breaks = set(), set()
+    index = 0
+    while index < len(moves):
+        day, adjusted, share = moves[index]
+        # In a split it is the Share Price that moves more.
+        unshared = abs(adjusted - share) >= UNSHARED_DIFFERENCE and abs(adjusted) > abs(share)
+        if _is_taken_back(moves, index) and (unshared or abs(adjusted) >= REVERSED_MOVE):
+            days.add(day)
+            index += 1  # The way back is the same error.
+        elif unshared:
+            breaks.add(day)
+        index += 1
+    return Doubts(frozenset(days), frozenset(breaks))
+
+
+def find_swings(prices: Iterable[DailyPrice]) -> frozenset[date]:
+    """The days whose Adjusted Close moves by SWING and is back the next day, the doubted ones
+    included. Nothing is left out for a swing alone."""
+    moves = _moves(prices)
+    found = set()
+    index = 0
+    while index < len(moves):
+        day, adjusted, _ = moves[index]
+        if abs(exp(adjusted) - 1) >= SWING and _is_taken_back(moves, index):
+            found.add(day)
+            index += 1
+        index += 1
+    return frozenset(found)
+
+
+def _moves(prices: Iterable[DailyPrice]) -> list[tuple[date, float, float]]:
+    """Each day's change of the Adjusted Close and of the Share Price, as logarithms."""
     # A price of zero counts as no price wherever returns are computed.
     known = [price for price in prices if price.share_price > 0 and price.adjusted_close > 0]
-    moves = [
+    return [
         (
             day.trading_day,
             log(day.adjusted_close / before.adjusted_close),
@@ -79,26 +114,14 @@ def find_doubts(prices: Iterable[DailyPrice]) -> Doubts:
         )
         for before, day in pairwise(known)
     ]
-    days, breaks = set(), set()
-    index = 0
-    while index < len(moves):
-        day, adjusted, share = moves[index]
-        # In a split it is the Share Price that moves more.
-        unshared = (
-            abs(adjusted) >= UNSHARED_MOVE
-            and abs(adjusted - share) >= UNSHARED_DIFFERENCE
-            and abs(adjusted) > abs(share)
-        )
-        reversed_next = index + 1 < len(moves) and abs(
-            adjusted + moves[index + 1][1]
-        ) <= REVERSED_LEFT * abs(adjusted)
-        if reversed_next and (unshared or abs(adjusted) >= REVERSED_MOVE):
-            days.add(day)
-            index += 1  # The way back is the same error.
-        elif unshared:
-            breaks.add(day)
-        index += 1
-    return Doubts(frozenset(days), frozenset(breaks))
+
+
+def _is_taken_back(moves: list[tuple[date, float, float]], index: int) -> bool:
+    """Whether the next day nearly undoes the move."""
+    if index + 1 == len(moves):
+        return False
+    move = moves[index][1]
+    return abs(move + moves[index + 1][1]) <= REVERSED_LEFT * abs(move)
 
 
 def lost_days(stored: Collection[date], new: Collection[date]) -> str | None:

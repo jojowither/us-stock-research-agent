@@ -260,3 +260,22 @@ def test_many_missing_days_are_counted(apple, tiingo, tiingo_prices):
     assert stored.splitlines()[1:] == [
         "AAPL: warning: Tiingo has no price for 6 Trading Days from 2026-07-01 to 2026-07-09"
     ]
+
+
+def test_a_swing_of_both_closes_is_one_warning_and_a_doubted_day_not_two(
+    apple, tiingo, tiingo_prices
+):
+    def stored(close: float) -> list[str]:
+        tiingo_prices["AAPL"] = [
+            tiingo_day("2026-06-30", 100.0, 100.0),
+            tiingo_day("2026-07-01", close, close),
+            tiingo_day("2026-07-02", 101.0, 101.0),
+        ]
+        return price_ingestion.ingest_company("AAPL", transport=tiingo).splitlines()[1:]
+
+    assert stored(70.0) == [
+        "AAPL: warning: check the closes of 2026-07-01: they moved by a quarter or more and back "
+        "the next day, which a real share can do; nothing is left out"
+    ]
+    [doubted] = stored(1000.0)
+    assert "check the adjusted close of 2026-07-01" in doubted
