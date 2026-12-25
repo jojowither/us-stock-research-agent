@@ -11,7 +11,7 @@
   padding-inline: 1.2vw;
 }
 
-/* A slice takes its whole share of the width, so that the frames of marked neighbours join. */
+/* A slice takes its whole share of the width, so that marked neighbours join. */
 .waveform-bars > span {
   display: flex;
   flex: 1 1 0;
@@ -24,22 +24,24 @@
   width: 68%;
   height: 3px;
   border-radius: 99px;
-  background: var(--wave-exchange);
+  background-color: var(--wave-exchange);
   transition: height 500ms ease-out;
 }
 
 .waveform .speech {
-  background: var(--wave-speech);
+  background-color: var(--wave-speech);
 }
 
-/* The second cue beside the red: a frame of the full height, whatever the height of the bar. */
+/* A red block of the full height, so that the eye finds a low slice too. The bar on it is white,
+   which is the second cue beside the colour. */
 .waveform .marked {
-  border-block: 4px solid var(--light-text);
-  background: #ffffff;
+  background-color: var(--wave-warning);
+  /* Closes the hairline that rounding leaves between neighbours. */
+  box-shadow: 0 0 0 0.5px var(--wave-warning);
 }
 
 .waveform-bars > .marked > span {
-  background: var(--wave-warning);
+  background-color: #ffffff;
 }
 
 /* One unbroken line, where there is nothing to draw. */
@@ -87,15 +89,15 @@
   width: 8px;
   height: 16px;
   border-radius: 99px;
-  background: var(--wave-exchange);
+  background-color: var(--wave-exchange);
   vertical-align: -3px;
 }
 
 .waveform .swatch.speech {
-  background: var(--wave-speech);
+  background-color: var(--wave-speech);
 }
 
 .waveform .swatch.marked {
   border-radius: 0;
-  background: var(--wave-warning);
+  background-color: var(--wave-warning);
 }

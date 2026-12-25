@@ -1,5 +1,6 @@
 import type { CompanyCall, PublishedNumbers } from "../api/api";
-import { day, newYorkDate, taiwanTime, timeLeft, useNow } from "../time";
+import { day, newYorkDate, timeLeft, useNow } from "../time";
+import type { Details } from "./details";
 
 const NOT_KNOWN = "not known";
 
@@ -17,8 +18,8 @@ export interface NumbersProps {
   positionUsd: number;
   /** Null when the previous quarter is not read; undefined where nothing is said about it. */
   previousScore?: number | null;
-  /** Null while it is not loaded; undefined for a call whose release has not been read. */
-  outlook?: { guidance: CompanyCall["release_guidance"]; had_release: boolean } | null;
+  /** Where the outlook in the release stands; undefined when the release has not been read. */
+  outlook?: Details;
 }
 
 /** The numbers around a call. The first of its `lines` is what a reader looks for. */
@@ -63,25 +64,35 @@ function Entry({ label, lines: [first, ...rest] }: { label: string; lines: strin
   );
 }
 
-function outlookInWords(outlook: NonNullable<NumbersProps["outlook"]> | null): string[] {
-  if (outlook === null) return ["not loaded"];
-  return outlook.had_release ? GUIDANCE[outlook.guidance] : [NOT_KNOWN];
+function outlookInWords(details: Details): string[] {
+  if (details.state === "loading") return ["loading"];
+  if (details.state === "failed") return ["could not be loaded"];
+  const { had_release, release_guidance } = details.call;
+  return had_release ? GUIDANCE[release_guidance] : [NOT_KNOWN];
 }
 
-const newYorkTime = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "America/New_York",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
+/** "Wed 27 Jan 2027, 16:00", in the style of the other dates here. */
+function momentIn(timeZone: string): (moment: Date) => string {
+  // The one common locale that writes a date as YYYY-MM-DD.
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone });
+  const time = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  return (moment) => `${day(date.format(moment))}, ${time.format(moment)}`;
+}
+const inTaiwan = momentIn("Asia/Taipei");
+const inNewYork = momentIn("America/New_York");
 
 function deadline({ deadline: moment }: PublishedNumbers, now: Date): string[] {
   if (!moment) return [NOT_KNOWN];
   const date = new Date(moment);
   return [
     timeLeft(moment, now) ?? "Passed",
-    `${taiwanTime(date)} in Taiwan`,
-    `${day(newYorkDate(moment))}, ${newYorkTime.format(date)} US Eastern`,
+    `${inTaiwan(date)} in Taiwan`,
+    `${inNewYork(date)} US Eastern`,
   ];
 }
 

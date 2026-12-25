@@ -63,6 +63,7 @@ function Quarter({
   weights: LatestCalls["weights"];
   positionUsd: number;
 }) {
+  const details = { state: "ready", call } as const;
   const announced = call.announced_at ? day(newYorkDate(call.announced_at)) : "not known";
   return (
     <details className="quarter">
@@ -74,18 +75,14 @@ function Quarter({
           {call.flagged && ", flagged"}
         </span>
       </summary>
-      <ReadWith details={call} />
+      <ReadWith details={details} />
       {call.signals.length === 0 && <p>No warning was found in this call.</p>}
-      <Signals
-        signals={heaviestFirst(call.signals, weights)}
-        earlierOutlookAsked={call.earlier_outlook_asked}
-        heading="h4"
-      />
+      <Signals signals={heaviestFirst(call.signals, weights)} details={details} heading="h4" />
       <Numbers
         announcedAt={call.announced_at}
         published={call.published}
         positionUsd={positionUsd}
-        outlook={{ guidance: call.release_guidance, had_release: call.had_release }}
+        outlook={details}
       />
     </details>
   );

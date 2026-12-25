@@ -1,5 +1,7 @@
 import type { CallSignal, CompanyCall, SignalKind } from "../api/api";
+import { Sentence } from "../Sentence";
 import { readable } from "../words";
+import type { Details } from "./details";
 
 type Quote = CallSignal["evidence"][number];
 
@@ -11,6 +13,8 @@ const SOURCES: Record<Quote["source"], string> = {
 
 // A quote is one or two sentences; anything longer is cut, so no transcript is ever shown.
 const MAX_QUOTE_LENGTH = 320;
+// Set smaller, or it runs far below what stands beside it.
+const LONG_QUOTE = 180;
 const SHORTENED = " … (shortened)";
 
 function shorten(quote: string): string {
@@ -21,16 +25,25 @@ function shorten(quote: string): string {
   return text.slice(0, lastSpace > 0 ? lastSpace : room) + SHORTENED;
 }
 
-/** Whether the reading could tell what is new; `details` is null while that is not loaded. */
-export function ReadWith({ details }: { details: CompanyCall | null }) {
-  return <p className="read-with">{readWith(details)}</p>;
+/** Whether the reading could tell what is new. */
+export function ReadWith({ details }: { details: Details }) {
+  return (
+    <p className="read-with">
+      {details.state === "loading" && "Loading what this call was read with."}
+      {details.state === "failed" && (
+        <>
+          What this call was read with could not be loaded. <Sentence text={details.reason} />
+        </>
+      )}
+      {details.state === "ready" && readWith(details.call)}
+    </p>
+  );
 }
 
-function readWith(details: CompanyCall | null): string {
-  if (details === null) return "What this call was read with is not loaded.";
+function readWith(call: CompanyCall): string {
   const missing = [
-    ...(details.had_previous_call ? [] : ["previous call"]),
-    ...(details.had_release ? [] : ["earnings release"]),
+    ...(call.had_previous_call ? [] : ["previous call"]),
+    ...(call.had_release ? [] : ["earnings release"]),
   ];
   return missing.length === 0
     ? "Read with the earnings release and the previous call."
@@ -39,13 +52,20 @@ function readWith(details: CompanyCall | null): string {
 
 export interface SignalsProps {
   signals: CallSignal[];
-  /** Whether the reading looked for the outlook before a guidance cut; null while not loaded. */
-  earlierOutlookAsked: boolean | null;
+  /** They say whether the reading looked for the outlook before a guidance cut. */
+  details: Details;
   heading: "h3" | "h4";
+  /** The first explanation stands under the headline already. */
+  firstIsExplained?: boolean;
 }
 
 /** Every signal with the words behind it. */
-export function Signals({ signals, earlierOutlookAsked, heading: Heading }: SignalsProps) {
+export function Signals({
+  signals,
+  details,
+  heading: Heading,
+  firstIsExplained = false,
+}: SignalsProps) {
   return signals.map((signal, index) => (
     // biome-ignore lint/suspicious/noArrayIndexKey: a reading never changes, and a kind can come twice.
     <article className="signal" key={index}>
@@ -57,9 +77,11 @@ export function Signals({ signals, earlierOutlookAsked, heading: Heading }: Sign
           <p className="signal-known">Already known, not counted</p>
         )}
         {signal.lowered && <p>Lowered: {readable(signal.lowered).toLowerCase()}</p>}
-        <p className="signal-explanation">{signal.explanation}</p>
+        {!(firstIsExplained && index === 0) && (
+          <p className="signal-explanation">{signal.explanation}</p>
+        )}
       </div>
-      <Quotes signal={signal} earlierOutlookAsked={earlierOutlookAsked} />
+      <Quotes signal={signal} details={details} />
     </article>
   ));
 }
@@ -68,14 +90,15 @@ const CUT: SignalKind = "guidance_cut";
 
 function Quotes({
   signal: { kind, new_in_call, evidence, earlier_outlook },
-  earlierOutlookAsked,
+  details,
 }: {
   signal: CallSignal;
-  earlierOutlookAsked: boolean | null;
+  details: Details;
 }) {
-  const quotes = evidence.map((quote) => (
+  const quotes = evidence.map((quote, index) => (
     <QuoteFigure
-      key={quote.source + quote.quote}
+      // biome-ignore lint/suspicious/noArrayIndexKey: a reading never changes, and a quote can come twice.
+      key={index}
       quote={quote}
       title={earlier_outlook ? "New outlook. " : ""}
     />
@@ -93,27 +116,28 @@ function Quotes({
   return (
     <div className="signal-quotes">
       {quotes}
-      {kind === CUT && new_in_call && (
-        <p className="read-with">
-          {earlierOutlookAsked === null
-            ? "Earlier outlook not loaded."
-            : earlierOutlookAsked
-              ? "Earlier outlook not found."
-              : "This reading was made before the earlier outlook was asked for."}
-        </p>
-      )}
+      {kind === CUT && new_in_call && <p className="read-with">{withoutEarlierOutlook(details)}</p>}
     </div>
   );
 }
 
+function withoutEarlierOutlook(details: Details): string {
+  if (details.state === "loading") return "Loading the earlier outlook.";
+  if (details.state === "failed") return "Whether there is an earlier outlook could not be loaded.";
+  return details.call.earlier_outlook_asked
+    ? "Earlier outlook not found."
+    : "This reading was made before the earlier outlook was asked for.";
+}
+
 function QuoteFigure({ quote, title }: { quote: Quote; title: string }) {
+  const words = shorten(quote.quote);
   return (
     <figure>
       <figcaption>
         {title}
         {SOURCES[quote.source]}, word for word
       </figcaption>
-      <blockquote>“{shorten(quote.quote)}”</blockquote>
+      <blockquote className={words.length > LONG_QUOTE ? "long" : undefined}>“{words}”</blockquote>
     </figure>
   );
 }

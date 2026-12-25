@@ -49,6 +49,11 @@
   font: 500 clamp(130px, 17vw, 230px) / 0.78 var(--display);
 }
 
+/* A dash is thin: the height of a figure around it would be a hole in the page. */
+.lead-score-none {
+  line-height: 0.3;
+}
+
 .lead-score p {
   margin: 22px 0 0;
   font-size: var(--small);
@@ -151,6 +156,10 @@
 .outlook-before blockquote,
 .quarter blockquote {
   font-size: clamp(22px, 2vw, 26px);
+}
+
+.signal blockquote.long {
+  font-size: clamp(20px, 1.75vw, 22px);
 }
 
 .outlook-before blockquote {
@@ -256,7 +265,7 @@
 
 @media (min-width: 900px) {
   .signal {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
   }
 
   .signal-quotes.compared {

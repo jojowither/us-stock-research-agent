@@ -4,6 +4,8 @@ import type { CallSignal, CompanyCall, ListedCall, PublishedNumbers } from "../a
 import { listedCall, listing, milestoneDelay, nothingPublished, unread } from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
 import { LeadStory } from "./LeadStory";
+import "../styles/tokens.css";
+import "../styles/base.css";
 
 const never = () => new Promise(() => {});
 
@@ -116,7 +118,8 @@ test("every signal has its kind, whether it is new, its explanation and its quot
   show(listedCall({ caution_score: 2, flagged: true, signals: [knownFunding, milestoneDelay] }));
   const [first, second] = screen.getAllByRole("article");
   expect(first?.textContent).toContain("Milestone delayNew in the call");
-  expect(first?.textContent).toContain(milestoneDelay.explanation);
+  // It stands under the headline already.
+  expect(first?.textContent).not.toContain(milestoneDelay.explanation);
   expect(first?.querySelector("blockquote")?.textContent).toBe(
     "“We now expect the first flight in the fourth quarter.”",
   );
@@ -164,6 +167,8 @@ test("a quote is cut at a word when it is longer than a sentence or two", () => 
   expect(shown).toMatch(/^“word( word)+ … \(shortened\)”$/);
   expect(shown.length).toBeLessThanOrEqual(322);
   expect(shown.length).toBeGreaterThan(310);
+  // Set smaller than a quote of a sentence or two.
+  expect(document.querySelectorAll("blockquote.long")).toHaveLength(1);
 });
 
 test.each([
@@ -212,7 +217,7 @@ test("the published numbers are in words", async () => {
   await screen.findByText("maintained");
   expect(number("Announced")).toBe("Tue 26 Jan 2027");
   expect(number("Deadline to be read in time")).toBe(
-    "8 h leftThursday 28 January 2027, 05:00 in TaiwanWed 27 Jan 2027, 16:00 US Eastern",
+    "8 h leftThu 28 Jan 2027, 05:00 in TaiwanWed 27 Jan 2027, 16:00 US Eastern",
   );
   expect(number("Entry day")).toBe("Wed 27 Jan 2027at the close");
   expect(number("Previous score")).toBe("not known");
@@ -237,7 +242,7 @@ test("what is not known is said in words", () => {
   ]) {
     expect([label, number(label)]).toEqual([label, "not known"]);
   }
-  expect(number("Outlook in the release")).toBe("not loaded");
+  expect(number("Outlook in the release")).toBe("loading");
 });
 
 test.each<[string, Partial<PublishedNumbers>, string, string]>([
@@ -328,7 +333,7 @@ test("while the waveform and the details load, the whole story stands", () => {
   expect(text()).toContain("Loading the shape of the call.");
   expect(picture().children).toHaveLength(72);
   expect(screen.getByRole("article")).toBeTruthy();
-  expect(text()).toContain("What this call was read with is not loaded.");
+  expect(text()).toContain("Loading what this call was read with.");
   expect(screen.getByRole("group").textContent).toContain("Earlier fiscal quartersLoading");
 });
 
@@ -340,7 +345,12 @@ test("when the details fail the story stands and the page says why", async () =>
   expect(await screen.findByText("Could not be loaded")).toBeTruthy();
   expect(await screen.findByText("The database cannot be reached.")).toBeTruthy();
   expect(screen.getByRole("article")).toBeTruthy();
-  expect(screen.getByText("docker compose up -d")).toBeTruthy();
+  const story = screen.getByRole("region");
+  expect(story.textContent).toContain(
+    "What this call was read with could not be loaded. Start it with docker compose up -d.",
+  );
+  expect(story.querySelector("code")?.textContent).toBe("docker compose up -d");
+  expect(number("Outlook in the release")).toBe("could not be loaded");
 });
 
 test("the earlier fiscal quarters are closed at first and hold everything about their call", async () => {
@@ -349,7 +359,7 @@ test("the earlier fiscal quarters are closed at first and hold everything about 
     announced_at: "2026-10-28T01:00:00Z",
     caution_score: 3,
     flagged: true,
-    signals: [cut],
+    signals: [knownFunding, cut],
     had_previous_call: false,
     release_guidance: "none",
     published,
@@ -371,6 +381,12 @@ test("the earlier fiscal quarters are closed at first and hold everything about 
   expect(number("Outlook in the release", one)).toBe(
     "noneThe release gives no outlook, or only a first one for a new period.",
   );
+  expect(
+    within(one)
+      .getAllByRole("heading", { level: 4 })
+      .map((h) => h.textContent),
+  ).toEqual(["Guidance cut", "Funding pressure"]);
+  expect(one.textContent).toContain(cut.explanation);
   expect(number("Trading cost", one)).toContain("USD 250,000");
   expect(all.textContent).toContain("No warning was found in this call.");
   expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
@@ -379,4 +395,93 @@ test("the earlier fiscal quarters are closed at first and hold everything about 
 test("a Company without an earlier read call says so", async () => {
   show(listedCall());
   expect(await screen.findByText("None read")).toBeTruthy();
+});
+
+test("the earlier quarters are closed again for another Company", async () => {
+  const story = (ticker: string) => {
+    const call = listedCall({ ticker });
+    return <LeadStory call={call} listing={listing({ calls: [call] })} positionUsd={250_000} />;
+  };
+  stubApi((path) => (path.endsWith("/shape") ? shapeWith() : []));
+  const { rerender } = render(story("KAT"));
+  const quarters = () => screen.getByRole<HTMLDetailsElement>("group");
+  quarters().open = true;
+  rerender(story("KAT"));
+  expect(quarters().open).toBe(true);
+  rerender(story("NLN"));
+  expect(quarters().open).toBe(false);
+});
+
+test("a previous score of 0 is a score", () => {
+  show(listedCall({ previous_score: 0 }));
+  expect(number("Previous score")).toBe("0");
+});
+
+test("only a guidance cut speaks of an earlier outlook", async () => {
+  show(listedCall({ signals: [milestoneDelay] }));
+  await screen.findByText(/^Read with/);
+  expect(text()).not.toMatch(/earlier outlook/i);
+});
+
+test.each([
+  ["Loading the earlier outlook.", never()],
+  ["Whether there is an earlier outlook could not be loaded.", problem(503, "no data")],
+])("a cut without the outlook before, and without the details: %s", async (words, details) => {
+  show(listedCall({ signals: [{ ...cut, earlier_outlook: null }] }), { details });
+  expect(await screen.findByText(words)).toBeTruthy();
+});
+
+test("a model's words are shown exactly, backticks too", () => {
+  const explanation = "The `Falcon` unit slips.";
+  show(listedCall({ signals: [{ ...milestoneDelay, explanation }] }));
+  expect(screen.getByText(explanation)).toBeTruthy();
+});
+
+test("the same quote twice in one signal is shown twice", () => {
+  const complaints = vi.spyOn(console, "error").mockImplementation(() => {});
+  const evidence = [...milestoneDelay.evidence, ...milestoneDelay.evidence];
+  show(listedCall({ signals: [{ ...milestoneDelay, evidence }] }));
+  expect(document.querySelectorAll("blockquote")).toHaveLength(2);
+  expect(complaints).not.toHaveBeenCalled();
+  complaints.mockRestore();
+});
+
+test("the waveform of a reading in an older format says why nothing is marked", async () => {
+  show(listedCall(unread("older_format")));
+  expect(
+    await screen.findByText("Nothing is marked, because the reading is stored in an older format."),
+  ).toBeTruthy();
+});
+
+test("a slice shows its height, its shade and its mark", async () => {
+  const slices = [
+    { height: 0, long_speech: false, new_warning: false },
+    { height: 1, long_speech: true, new_warning: false },
+    { height: 0.5, long_speech: true, new_warning: true },
+  ];
+  show(listedCall({ signals: [milestoneDelay] }), { shape: { slices } });
+  await screen.findByText(/^1 of 3 slices is marked/);
+  const styles = [...picture().children].map((slot) => {
+    const bar = slot.firstElementChild;
+    if (!bar) throw new Error("a slice without a bar");
+    const [frame, own] = [getComputedStyle(slot), getComputedStyle(bar)];
+    return [own.height, own.backgroundColor, frame.backgroundColor];
+  });
+  expect(styles).toEqual([
+    ["6%", "rgb(133, 138, 146)", "rgba(0, 0, 0, 0)"],
+    ["100%", "rgb(44, 48, 54)", "rgba(0, 0, 0, 0)"],
+    ["53%", "rgb(255, 255, 255)", "rgb(229, 57, 27)"],
+  ]);
+  const shades = [...document.querySelectorAll(".swatch")].map(
+    (swatch) => getComputedStyle(swatch).backgroundColor,
+  );
+  expect(shades).toEqual(["rgb(44, 48, 54)", "rgb(133, 138, 146)", "rgb(229, 57, 27)"]);
+});
+
+test.each([
+  [true, "rgb(255, 92, 61)"],
+  [false, "rgb(241, 242, 244)"],
+])("flagged: %s, the score has the colour %s", (flagged, colour) => {
+  show(listedCall({ caution_score: 4, flagged }));
+  expect(getComputedStyle(screen.getByText("4")).color).toBe(colour);
 });
