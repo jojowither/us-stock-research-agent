@@ -475,11 +475,14 @@ def test_an_unread_call_waits_for_the_transcripts_it_needs(announce):
     assert state_of("AMD") == "ready_to_read"
 
 
-def test_a_call_whose_previous_one_was_never_announced_does_not_wait_for_it(announce):
-    announce("AMD", 2, {"2026Q1": datetime(2026, 5, 5, tzinfo=UTC), "2026Q3": READ_AT})
+def test_a_call_waits_for_a_missing_announcement_only_between_stored_ones(announce):
+    announce("AMD", 2, {"2026Q3": READ_AT})
     ask_for(2, "2026Q3", found=True)
-
     assert state_of("AMD") == "ready_to_read"
+
+    # Now the one of 2026Q2 is missing in between, so storing it must have failed.
+    announce("AMD", 2, {"2026Q1": datetime(2026, 5, 5, tzinfo=UTC)})
+    assert state_of("AMD") == "waiting_for_previous_transcript"
 
 
 def test_no_transcript_is_expected_a_month_after_the_announcement(announce):

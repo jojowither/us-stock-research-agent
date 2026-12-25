@@ -1,6 +1,6 @@
 """How far each announced Earnings Call is on its way to a Call Reading."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
 
@@ -42,8 +42,24 @@ def unread_state(
         return CallState.NO_TRANSCRIPT_EXPECTED if over else CallState.WAITS_FOR_TRANSCRIPT
     if eastern_date(call.announced_at) < VALIDATED_FROM:
         return CallState.LEFT_OUT
-    previous = previous_quarter(call.fiscal_quarter)
-    if previous in transcripts or previous not in announced:
+    return state_by_previous(call.fiscal_quarter, announced, transcripts, group)
+
+
+def state_by_previous(
+    quarter: FiscalQuarter,
+    announced: Sequence[FiscalQuarter],
+    asked: Container[FiscalQuarter],
+    group: Group | None,
+) -> CallState:
+    """Whether a call with a transcript is ready, waits for its previous call, since what is new
+    is judged once with everything there, or never gets it, as that one is older than what calls
+    Ingestion fetches. `asked` holds the quarters whose transcript was asked for."""
+    previous = previous_quarter(quarter)
+    if previous in asked:
         return CallState.READY
-    fetched = announced[-QUARTERS[group] :]
+    if previous not in announced:
+        # Missing between stored ones: storing it must have failed, and the next run tries again.
+        gap = any(other < previous for other in announced)
+        return CallState.WAITS_FOR_PREVIOUS if gap else CallState.READY
+    fetched = [] if group is None else announced[-QUARTERS[group] :]
     return CallState.WAITS_FOR_PREVIOUS if previous in fetched else CallState.LEFT_OUT

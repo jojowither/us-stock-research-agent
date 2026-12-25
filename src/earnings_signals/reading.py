@@ -30,7 +30,7 @@ from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.usage import RunUsage
 
 from earnings_signals import store
-from earnings_signals.call_ingestion import QUARTERS
+from earnings_signals.call_state import CallState, state_by_previous
 from earnings_signals.calls import FiscalQuarter, StoredCall, previous_quarter
 from earnings_signals.evidence import (
     CallTexts,
@@ -594,24 +594,19 @@ def _without_transcript(
 def incomplete_calls(
     conn: psycopg.Connection, calls: Sequence[StoredCall]
 ) -> tuple[set[_Key], set[_Key]]:
-    """The calls whose previous call was announced but never asked for: those that wait for it,
-    since what is new is judged once with everything there; and those it will never come for,
-    as it is older than what calls Ingestion fetches. A call also waits when only the announcement
-    before it is missing between stored ones: storing it must have failed."""
+    """The calls that wait for their previous call, and those it will never come for."""
     waiting, never_complete = set(), set()
     for ticker in {call.ticker for call in calls}:
         asked = store.transcript_checks(conn, ticker)
         announced = [a.fiscal_quarter for a in find_announcements(conn, ticker)]
-        group = group_of(ticker)
-        fetched = [] if group is None else announced[-QUARTERS[group] :]
         for call in calls:
-            previous = previous_quarter(call.fiscal_quarter)
-            if call.ticker != ticker or previous in asked:
+            if call.ticker != ticker:
                 continue
-            if previous in announced:
-                (waiting if previous in fetched else never_complete).add(_key(call))
-            elif any(quarter < previous for quarter in announced):
+            state = state_by_previous(call.fiscal_quarter, announced, asked, group_of(ticker))
+            if state is CallState.WAITS_FOR_PREVIOUS:
                 waiting.add(_key(call))
+            elif state is CallState.LEFT_OUT:
+                never_complete.add(_key(call))
     return waiting, never_complete
 
 

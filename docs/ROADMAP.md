@@ -49,6 +49,7 @@
 | 8 | API 與網頁：FastAPI 包住 agent，Streamlit 頁面用 HTTP 呼叫它；image 在 CI build，API image 推上 GHCR；README 架構圖與截圖 | FastAPI、Streamlit、Docker、GHCR | ✅ |
 | 9 | 法說會訊號：另一個套件 `earnings_signals` 讀法說會逐字稿，抓出管理層的五種警訊並附原文；驗證頁誠實呈現加入訊號後有沒有比公開數字更好（[ADR 0008](adr/0008-earnings-signals-count-only-after-the-models-cutoff.md)） | LLM 結構化輸出、LLM Evaluation、回測、Airflow | ✅ |
 | 10 | 看得到每一場的驗證：逐筆報酬與同業、訊號當時是否來得及、每檔估算的交易成本；訊號旁邊附上 EPS、股價反應與下修前的展望（[#76](https://github.com/jojowither/us-stock-research-agent/issues/76)） | 回測、LLM 結構化輸出 | ✅ |
+| 11 | 來得及的判讀：列出每一場已公布的法說會與判讀期限，一個指令 `signals-update` 完成抓取與判讀，驗證旁邊多三項更嚴格的檢查，CSV 與成本補齊（[#78](https://github.com/jojowither/us-stock-research-agent/issues/78)） | 回測、資料排程與額度管理 | ✅ |
 
 ## 之後再排
 
