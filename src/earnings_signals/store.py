@@ -322,6 +322,51 @@ def find_release_readings(
     return readings
 
 
+def add_release_failure(
+    conn: psycopg.Connection,
+    cik: int,
+    quarter: FiscalQuarter,
+    accession_number: str,
+    model: str,
+    instructions_hash: str,
+) -> None:
+    """Count a failure to read one release, from one again when what it was read with changed."""
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.release_failures AS f
+                (cik, fiscal_quarter, accession_number, model, instructions_hash, tries)
+            VALUES (%s, %s, %s, %s, %s, 1)
+            ON CONFLICT (cik, fiscal_quarter) DO UPDATE SET
+                accession_number = EXCLUDED.accession_number,
+                model = EXCLUDED.model,
+                instructions_hash = EXCLUDED.instructions_hash,
+                tries = CASE
+                    WHEN (f.accession_number, f.model, f.instructions_hash) =
+                        (EXCLUDED.accession_number, EXCLUDED.model, EXCLUDED.instructions_hash)
+                    THEN f.tries + 1 ELSE 1 END
+            """,
+            (cik, quarter, accession_number, model, instructions_hash),
+        )
+
+
+def release_failures(
+    conn: psycopg.Connection, model: str, instructions_hash: str
+) -> dict[tuple[int, FiscalQuarter, str], int]:
+    """How often each release was not read by this model under these instructions, by CIK, quarter
+    and accession number."""
+    if not _exists(conn, "earnings.release_failures"):
+        return {}
+    rows = conn.execute(
+        """
+        SELECT cik, fiscal_quarter, accession_number, tries
+        FROM earnings.release_failures WHERE model = %s AND instructions_hash = %s
+        """,
+        (model, instructions_hash),
+    ).fetchall()
+    return {(cik, quarter, accession): tries for cik, quarter, accession, tries in rows}
+
+
 def _exists(conn: psycopg.Connection, table: str) -> bool:
     """Whether a table that came after the others is there. The API and a dry run read a database
     whose schema is only brought up to date by the next Ingestion."""

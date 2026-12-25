@@ -10,6 +10,7 @@ from typing import Any
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
 from earnings_signals.calls import Announcement
@@ -21,7 +22,7 @@ from earnings_signals.release_instructions import (
     release_instructions,
     release_instructions_hash,
 )
-from earnings_signals.release_quotes import Period, Refused, ReleaseText
+from earnings_signals.release_quotes import Refused, ReleaseText
 from earnings_signals.release_reading import (
     Amount,
     FigureName,
@@ -31,16 +32,23 @@ from earnings_signals.release_reading import (
     RevenueAmount,
     RevenueRange,
 )
+from earnings_signals.release_text import Period
 
 # For an answer that is not of the asked shape. A figure whose quote does not hold is refused
 # without asking again: the model would only look for words that pass.
 OUTPUT_RETRIES = 1
+# Copying needs little thought, and left alone the model thought for up to 20,000 tokens about one
+# release. The most an answer may have, thinking included; one cut off there is a failure and is
+# not asked for again.
+MAX_OUTPUT_TOKENS = 8_000
+SETTINGS = ModelSettings(thinking="low", max_tokens=MAX_OUTPUT_TOKENS)
 
 # As with the call's reader, the command passes the model and the instructions.
 release_reader = Agent(
     None,
     name="release-reader",
     output_type=ReleaseFigures,
+    model_settings=SETTINGS,
     retries={"output": OUTPUT_RETRIES},
 )
 
@@ -186,16 +194,18 @@ class _Checks:
         )
 
     def gives_outlook(self, figures: ReleaseFigures, *, any_kept: bool) -> bool | None:
-        """None when the release was read as giving an outlook and no quote of it holds."""
+        """The model's word, which a figure kept for the outlook outweighs. A quote only backs a
+        yes: that a sentence is in the release does not make it an outlook. None when neither
+        holds."""
         if any_kept:
             return True
-        if figures.outlook_quote:
+        if figures.gives_outlook:
             with suppress(Refused):
-                self.release.check_outlook(figures.outlook_quote)
+                self.release.check_outlook(figures.outlook_quote or "")
                 return True
-        was_read = figures.gives_outlook or figures.outlook_quote
+            return None
         refused = [name for name in self.refused if name.startswith(("next_quarter_", "year_"))]
-        return None if was_read or refused else False
+        return None if refused else False
 
 
 def _single[A: Amount](found: Range | None, kind: type[A]) -> A | None:

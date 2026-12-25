@@ -490,23 +490,21 @@ def test_a_failed_request_is_not_called_not_asked_for(run, source, capsys, answe
     assert "waits for its transcript, not there yet" in capsys.readouterr().out
 
 
-def test_every_transcript_a_run_finds_is_told_of_however_old_its_call(run, source, capsys):
+def test_a_transcript_is_told_of_for_60_days_and_then_only_counted(run, source, capsys):
+    def told(now: datetime) -> list[str]:
+        assert run(now=now) == 0
+        return [line for line in capsys.readouterr().out.splitlines() if " found " in line]
+
     source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
-    # The first empty answer can come when a transcript has long been expected.
-    assert run(now=ANNOUNCED + timedelta(days=32)) == 0
-    lines = [line for line in capsys.readouterr().out.splitlines() if "transcript found" in line]
-    # Announced on 2026-08-26.
-    [second_quarter] = lines
-    assert second_quarter.startswith("NVDA 2027Q2: transcript found within ")
+    # The second quarter was announced on 2026-08-26, 83 days before the third.
+    assert told(ANNOUNCED + timedelta(days=32)) == [
+        "1 transcript found of calls announced over 60 days ago"
+    ]
     source.answers.clear()
 
-    with psycopg.connect(TEST_DATABASE_URL) as conn:
-        # As a request on day 35 would store it.
-        conn.execute("DELETE FROM earnings.transcripts WHERE fiscal_quarter = '2027Q3'")
-    assert run(now=ANNOUNCED + timedelta(days=35)) == 0
-
-    lines = [line for line in capsys.readouterr().out.splitlines() if "transcript found" in line]
-    assert lines == ["NVDA 2027Q3: transcript found within 840 hours, after its deadline"]
+    assert told(ANNOUNCED + timedelta(days=35)) == [
+        "NVDA 2027Q3: transcript found within 840 hours, after its deadline"
+    ]
 
 
 def test_a_request_that_fails_after_an_answered_one_is_what_is_told(run, source, capsys):
@@ -658,7 +656,7 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
 
     assert sec.requests
     captured = capsys.readouterr()
-    assert captured.out.startswith("Backed up 12 tables, ")
+    assert captured.out.startswith("Backed up 13 tables, ")
     # The stand-in, of the same day.
     assert captured.err == (
         f"signals-update: old backups that cannot be read were kept: {backup_name(NOW)}\n"

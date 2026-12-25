@@ -106,6 +106,8 @@ OUTPUT_TOKENS_PER_CALL = 3_600
 # The same for a Release Reading: the average of eight real releases read on 2026-12-25, which had
 # 11,500 input tokens each.
 OUTPUT_TOKENS_PER_RELEASE = 2_400
+# A release that fails this often is left alone until it, the model or the instructions change.
+MAX_RELEASE_TRIES = 2
 
 TICKER = TypeAdapter(Ticker)
 NEVER_ANNOUNCED = datetime.min.replace(tzinfo=UTC)
@@ -257,6 +259,13 @@ class Run[Texts: (CallTexts, ReleaseToRead), Reading](ABC):
     def keeper(self) -> object:
         return "the database"
 
+    def on_unexpected(self, texts: Texts, problem: str) -> None:
+        """After an error nobody planned for."""
+        self._stop(problem)
+
+    def note_failure(self, texts: Texts) -> None:  # noqa: B027 - only releases are counted
+        """Called when the model's answer was paid for and gave no reading."""
+
     async def read_all(self, calls: Sequence[Texts], concurrency: int) -> None:
         waiting = iter(calls)
 
@@ -274,13 +283,18 @@ class Run[Texts: (CallTexts, ReleaseToRead), Reading](ABC):
         except answering.MODEL_FAILURES as error:
             problem = f"{texts.name}: {first_line(answering.describe_model_failure(error))}"
             if _concerns_one_call(error):
-                self._fail(problem, answered=isinstance(error, UnexpectedModelBehavior))
+                answered = isinstance(error, UnexpectedModelBehavior)
+                self._fail(problem, answered=answered)
+                if answered:
+                    self.note_failure(texts)
             else:
                 self._stop(problem)
             return
         except Exception as error:
             # A bug rather than a failure to expect; its kind is what a report of it needs.
-            self._stop(f"{texts.name}: unexpected {type(error).__name__} ({first_line(error)}).")
+            self.on_unexpected(
+                texts, f"{texts.name}: unexpected {type(error).__name__} ({first_line(error)})."
+            )
             return
         try:
             self.keep(texts, reading)
@@ -395,6 +409,27 @@ class ReleaseRun(Run[ReleaseToRead, ReleaseReading]):
 
     def keep(self, texts: ReleaseToRead, reading: ReleaseReading) -> None:
         store.save_release_reading(self.conn, texts.cik, reading)
+
+    def on_unexpected(self, texts: ReleaseToRead, problem: str) -> None:
+        # Releases are laid out in every way there is: one the checks cannot take is no reason to
+        # leave the others unread.
+        self._fail(problem, answered=True)
+        self.note_failure(texts)
+
+    def note_failure(self, texts: ReleaseToRead) -> None:
+        release = texts.announcement
+        try:
+            store.add_release_failure(
+                self.conn,
+                texts.cik,
+                release.fiscal_quarter,
+                release.accession_number,
+                self.model_name,
+                self.made_under(),
+            )
+        except psycopg.Error as error:
+            # Going on could pay for the same failures again on every run.
+            self._halt(f"{texts.name}: the database refused its failure ({first_line(error)}).")
 
 
 def _may_pass(error: answering.ModelFailure) -> bool:
@@ -532,6 +567,7 @@ def read_stored_calls(
             )
             return 1
         releases: list[ReleaseToRead] = []
+        given_up: list[str] = []
         releases_failed = False
         if with_releases:
             read_before = _newest_first([call for call in known if call.has_reading])
@@ -539,7 +575,8 @@ def read_stored_calls(
                 if not dry_run:
                     # Fails before a reading is paid for that could not be stored.
                     conn.execute("SELECT FROM earnings.release_readings LIMIT 0")
-                releases = _releases_to_read(
+                    conn.execute("SELECT FROM earnings.release_failures LIMIT 0")
+                releases, given_up = _releases_to_read(
                     conn, chosen, read_before, settings.signals_model, limit
                 )
             except (Failure, psycopg.Error) as error:
@@ -565,6 +602,12 @@ def read_stored_calls(
                 f"{_count(len(outdated), 'outdated reading')} left as is (another model, other "
                 "instructions, a replaced release or an older format); "
                 f"{option}--redo reads those calls again"
+            )
+        if given_up:
+            print(
+                f"{_count(len(given_up), 'release')} not read again after {MAX_RELEASE_TRIES} "
+                f"failures, until the release, the model or the instructions change: "
+                f"{', '.join(given_up)}"
             )
         if dry_run:
             print(_estimate(calls, settings.signals_model, today, "Would read"))
@@ -796,11 +839,14 @@ def _releases_to_read(
     read_before: Sequence[StoredCall],
     model_name: str,
     limit: int | None,
-) -> list[ReleaseToRead]:
+) -> tuple[list[ReleaseToRead], list[str]]:
     """The releases of the `chosen` calls, then those of calls `read_before` up to the limit, each
-    without a Release Reading made of it by this model under these instructions. A call without a
-    stored release has none to read. Raises Failure."""
+    without a Release Reading made of it by this model under these instructions; and the names of
+    those that failed too often to be tried again. A call without a stored release has none to
+    read. Raises Failure."""
     current = (model_name, release_instructions_hash())
+    failures = store.release_failures(conn, *current)
+    given_up: list[str] = []
     to_read: dict[_Key, ReleaseToRead] = {}
     chosen_keys = {_key(call) for call in chosen}
     room = None if limit is None else limit - len(chosen)
@@ -816,10 +862,15 @@ def _releases_to_read(
         reading = current_reading(stored, release.accession_number)
         if reading is not None and (reading.model, reading.instructions_hash) == current:
             continue
-        to_read[_key(call)] = ReleaseToRead(company.cik, release)
+        found = ReleaseToRead(company.cik, release)
+        tried = failures.get((company.cik, call.fiscal_quarter, release.accession_number), 0)
+        if tried >= MAX_RELEASE_TRIES:
+            given_up.append(f"{call.ticker} {call.fiscal_quarter}")
+            continue
+        to_read[_key(call)] = found
         if not is_chosen and room is not None:
             room -= 1
-    return list(to_read.values())
+    return list(to_read.values()), given_up
 
 
 def _estimate(calls: Sequence[CallTexts], model_name: str, today: date, verb: str) -> str:

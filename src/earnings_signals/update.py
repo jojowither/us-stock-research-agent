@@ -47,6 +47,8 @@ from stock_agent.settings import SecSettings, explain
 
 COMMAND = "signals-update"
 DEFAULT_READINGS = 15
+# How old a call can be for its late transcript to have a line of its own.
+LATE_FOR = timedelta(days=60)
 # Where the developer who runs the command lives.
 TAIWAN = ZoneInfo("Asia/Taipei")
 
@@ -187,15 +189,23 @@ def _was_new(announced_at: datetime, started: datetime) -> bool:
 
 def _found_late(conn: psycopg.Connection, started: datetime) -> list[str]:
     """The transcripts this run found of calls that were no longer New Calls, however old the call:
-    without them the source would look faster than it is. Raises Failure."""
-    lines = []
+    without them the source would look faster than it is. Those of calls long past are only
+    counted, as a Company's first backfill finds many. Raises Failure."""
+    lines, long_past = [], 0
     for call, announced_at in _announced_calls(conn):
         if not call.has_transcript or _was_new(announced_at, started):
             continue
         _, found_at = store.transcript_checks(conn, call.ticker)[call.fiscal_quarter]
-        if found_at >= started:
-            found = _found(announced_at, found_at)
-            lines.append(f"{call.ticker} {call.fiscal_quarter}: {found}, after its deadline")
+        if found_at < started:
+            continue
+        if found_at - announced_at > LATE_FOR:
+            long_past += 1
+            continue
+        found = _found(announced_at, found_at)
+        lines.append(f"{call.ticker} {call.fiscal_quarter}: {found}, after its deadline")
+    if long_past:
+        transcripts = "1 transcript" if long_past == 1 else f"{long_past} transcripts"
+        lines.append(f"{transcripts} found of calls announced over {LATE_FOR.days} days ago")
     return lines
 
 

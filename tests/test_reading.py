@@ -14,6 +14,7 @@ from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, call
 from test_release_reader import figures, money, outlook
 
 from earnings_signals import reading as reading_module
+from earnings_signals import release_reader as release_reader_module
 from earnings_signals import store
 from earnings_signals.call_ingestion import QUARTERS
 from earnings_signals.calls import Announcement, Transcript
@@ -68,7 +69,7 @@ class FakeGemini:
     """Answers each request with the next of `answers`, repeating the last; an exception is
     raised instead. Records what it was asked."""
 
-    def __init__(self, *answers: dict | Exception):
+    def __init__(self, *answers: dict | Exception | ModelResponse):
         self.answers = list(answers)
         self.requests: list[str] = []
         self.instructions: list[str | None] = []
@@ -87,6 +88,8 @@ class FakeGemini:
         self.in_flight -= 1
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, ModelResponse):
+            return answer
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, answer)])
 
 
@@ -1462,6 +1465,100 @@ def test_failing_calls_cost_no_release_reading(three_calls, capfd, error):
     releases.requests.clear()
     assert read_with_releases(FakeGemini(found()), releases) == 0
     assert (len(readings(three_calls)), releases.requests) == (3, [])
+
+
+# What Gemini sends when an answer reached the limit while the model was still thinking.
+CUT_OFF = ModelResponse(parts=[], finish_reason="length")
+
+
+def test_a_release_that_failed_twice_is_not_paid_for_again(read_before, capfd):
+    releases = FakeGemini(CUT_OFF)
+    for _ in range(2):
+        releases.requests.clear()
+        assert read_with_releases(FakeGemini(found()), releases) == 1
+        # Cut off is a failure at once: no second request for the same answer.
+        assert sorted(quarters_asked(releases)) == ["2027Q1", "2027Q2", "2027Q3"]
+    capfd.readouterr()
+
+    releases = FakeGemini(figures())
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    assert releases.requests == []
+    assert (
+        "3 releases not read again after 2 failures, until the release, the model or the "
+        "instructions change: NVDA 2027Q3, NVDA 2027Q2, NVDA 2027Q1\n"
+    ) in capfd.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "changed", ["accession_number", "model", "instructions_hash"], ids=lambda name: name
+)
+def test_a_release_given_up_is_tried_again_after_a_change(read_before, changed):
+    tried = {
+        "accession_number": "0000000001-26-000001",
+        "model": DEFAULT_MODEL,
+        "instructions_hash": release_instructions_hash(),
+    }
+    with psycopg.connect(read_before) as conn:
+        for quarter in ("2027Q1", "2027Q2", "2027Q3"):
+            others = {changed: "other"} if quarter == "2027Q2" else {}
+            for _ in range(2):
+                store.add_release_failure(conn, 1, quarter, **(tried | others))
+    releases = FakeGemini(CUT_OFF)
+
+    assert read_with_releases(FakeGemini(found()), releases) == 1
+    assert read_with_releases(FakeGemini(found()), releases) == 1
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    # Counted from one again.
+    assert quarters_asked(releases) == ["2027Q2", "2027Q2"]
+
+
+def test_a_failure_that_cost_nothing_is_not_counted(read_before):
+    for _ in range(3):
+        releases = FakeGemini(ModelHTTPError(400, "gemini"))
+        assert read_with_releases(FakeGemini(found()), releases) == 1
+        assert len(releases.requests) == 3
+
+
+def test_an_unexpected_error_costs_only_its_own_release(read_before, capfd, monkeypatch):
+    check = release_reader_module.checked_reading
+
+    def fails_for_one(figures, announcement, *others):
+        if announcement.fiscal_quarter == "2027Q3":
+            raise ZeroDivisionError("oops")
+        return check(figures, announcement, *others)
+
+    monkeypatch.setattr(release_reader_module, "checked_reading", fails_for_one)
+
+    assert read_with_releases(FakeGemini(found()), FakeGemini(figures())) == 1
+
+    assert sorted(release_readings(read_before)) == ["2027Q1", "2027Q2"]
+    captured = capfd.readouterr()
+    assert "NVDA 2027Q3 release: unexpected ZeroDivisionError (oops)." in captured.err
+    assert "Read 2 of 3 releases, 1 failed, 0 not started." in captured.out
+
+
+def test_a_release_is_asked_for_with_little_thinking_and_a_limit(stored_call):
+    asked: list[AgentInfo] = []
+    releases = FakeGemini(figures())
+
+    def respond(messages, info: AgentInfo):
+        asked.append(info)
+        return releases.respond(messages, info)
+
+    with (
+        reader.override(model=FunctionModel(FakeGemini(found()).respond)),
+        release_reader.override(model=FunctionModel(respond)),
+    ):
+        assert (
+            read_stored_calls(TracedReadingSettings(), with_releases=True, clock=lambda: NOW) == 0
+        )
+
+    [info] = asked
+    assert info.model_settings is not None
+    assert release_reader_module.SETTINGS.get("thinking") == "low"
+    assert info.model_settings.get("max_tokens") == release_reader_module.MAX_OUTPUT_TOKENS
 
 
 def test_signals_read_makes_no_release_reading(three_calls, monkeypatch):

@@ -9,6 +9,11 @@ from importlib.resources import files
 
 from pydantic import BaseModel, Field
 
+# Raise it with every change of `release_quotes`, `release_text` or `release_reader` that keeps or
+# refuses other figures than before: the releases are then read again, as after a change of the
+# instructions.
+CHECKS_VERSION = 2
+
 
 class Unit(StrEnum):
     DOLLARS = "dollars"
@@ -87,7 +92,8 @@ def release_instructions() -> str:
 
 
 def release_instructions_hash() -> str:
-    """Names the current instructions: a reading made under others has another hash."""
+    """Names the current instructions and checks: a reading made under others has another hash."""
     # The field descriptions are instructions too: the model is sent the schema with them.
     schema = json.dumps(ReleaseFigures.model_json_schema(), sort_keys=True)
-    return hashlib.sha256(f"{release_instructions()}\n{schema}".encode()).hexdigest()[:12]
+    made_with = f"{release_instructions()}\n{schema}\n{CHECKS_VERSION}"
+    return hashlib.sha256(made_with.encode()).hexdigest()[:12]
