@@ -33,7 +33,7 @@ Both were chosen after the first 11 calls had been seen, and because of them: re
 
 It stands beside the main result with the other Checks and replaces nothing. Only calls announced after 2026-12-25 are an honest test of it.
 
-**The stopping rule** was written down on the same day, before any call that it counts was announced. It was written while the developer was travelling and is **the developer's to confirm before the first announcement of January 2027**; until then it is a proposal.
+**The stopping rule** was written down on the same day, before any call that it counts was announced. It was written while the developer was travelling. **The developer confirmed it as it stands on 2026-12-26**, with two points put to them: which calls count (those read before the close of their fifth Trading Day, not only those In Time) and the last day (2028-12-31, not 2028-06-30). No call that it counts had been announced by then.
 
 - The one decision is made at 20 calls that the baseline keeps and the signals flag, counted only from calls announced after 2026-12-25. If the lower end of the Increment's interval on the calls announced since then is above 0, the score stays as a filter. Otherwise the score is retired and the quotes stay. It is made once: the 21st call does not change it. Until then an interval is marked as interim, no decision.
 - **Too few weeks.** With 20 such calls but no interval, the decision waits. It is made on the first day whose known calls hold, counted from the earliest announcement, at least 20 of them and give an interval. Whether there is an interval depends on which calls are flagged and in which weeks, never on their returns.

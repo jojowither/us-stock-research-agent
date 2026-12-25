@@ -14,9 +14,9 @@ from earnings_signals.reading_log import was_in_time
 from earnings_signals.validation_report import CallResult, Decision, Increment, Rule, SignalCard
 
 FIXED_ON = date(2026, 12, 25)
-# None while the rule is a proposal, which makes no decision: the developer's to set, before the
-# first announcement of January 2027.
-CONFIRMED_ON: date | None = None
+# When the developer confirmed the rule as it stands here. None would make it a proposal again,
+# which decides nothing.
+CONFIRMED_ON: date | None = date(2026, 12, 26)
 # Only calls announced on a later date in New York count.
 COUNTED_AFTER = date(2026, 12, 25)
 NEEDED = 20

@@ -607,6 +607,7 @@ KNOWN_ON = date(2027, 2, 9)
 def test_a_due_decision_is_not_stored_as_made_before_the_rule_is_confirmed(
     conn, capsys, run_on, monkeypatch
 ):
+    monkeypatch.setattr(stopping_rule, "CONFIRMED_ON", None)
     market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
     twenty_newly_avoided(market)
     market.save_prices()
