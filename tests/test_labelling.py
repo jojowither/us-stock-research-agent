@@ -5,7 +5,7 @@ from pathlib import Path
 import psycopg
 import pytest
 import yaml
-from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, call, change_log
+from signals_fixtures import DELAY_QUOTE, OTHER_CALL, OUTLOOK_QUOTE, call, change_log
 
 from earnings_signals import store
 from earnings_signals.labelling import DEFAULT_LABELS, choose_first, main
@@ -339,13 +339,15 @@ def test_the_count_includes_the_calls_that_are_done(three_calls, add_call, sheet
     assert quarters(sheet)[0] not in done
 
 
-def test_the_count_for_a_quarter_is_of_that_quarter(three_calls, add_call, sheet):
+def test_the_count_for_a_quarter_is_of_that_quarter(three_calls, add_call, sheet, capfd):
     main(["export"], labels=sheet)
     add_call("2028Q1", read_at=datetime.now(UTC))
 
     assert main(["export", "--quarter", "2028Q1", "--count", "1"], labels=sheet) == 0
 
     assert quarters(sheet)[3:] == ["2028Q1"]
+    # Only the first export of one quarter shuts the others out.
+    assert SHUT_OUT not in capfd.readouterr().out
 
 
 def test_texts_that_changed_are_written_anew_and_have_to_be_read_again(
@@ -845,3 +847,89 @@ def test_locked_answers_of_another_form_are_one_line(answers, command, three_cal
     assert "the locked answers of NVDA 2027Q3 do not have the form this version reads" in (
         error_line(capfd)
     )
+
+
+def store_call(database: str, quarter: str, *lines: str) -> None:
+    with psycopg.connect(database) as conn:
+        store.save_transcript(conn, 1, call(quarter, *lines), NOW)
+
+
+SAID = "the source sent another call's transcript, as it calls itself a post-earnings or follow-up"
+
+
+@pytest.mark.parametrize(
+    ("held", "reason"),
+    [("2027Q3", f"NVDA 2027Q3 ({SAID}"), ("2027Q2", f"NVDA 2027Q3 (of the call before, {SAID}")],
+    ids=["the call", "the call before"],
+)
+def test_a_call_waits_while_a_transcript_the_person_read_is_held(
+    held, reason, three_calls, sheet, capfd
+):
+    main(["export"], labels=sheet)
+    fill_in(sheet, "2027Q3", customer_delay=NEW)
+    fill_in(sheet, "2027Q4")
+    kept = {path: path.read_text() for path in sheet.parent.rglob("NVDA-2027Q3-*.txt")}
+    before = sheet.read_text()
+    store_call(three_calls, held, OTHER_CALL)
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 0
+    out = capfd.readouterr().out
+    [line] = [line for line in out.splitlines() if line.startswith("Waiting for the right")]
+    assert reason in line
+    assert "2027Q3" not in locked_quarters(three_calls)
+
+    assert main(["export"], labels=sheet) == 1
+    line = error_line(capfd)
+    assert "nothing to add: " in line
+    assert reason in line
+    assert sheet.read_text() == before
+    assert {p: p.read_text() for p in sheet.parent.rglob("NVDA-2027Q3-*.txt")} == kept
+
+    # The right one arrives, and the answers about it count.
+    store_call(three_calls, held, f"Welcome to {held}.", DELAY_QUOTE)
+    assert main(["score"], labels=sheet) == 0
+    assert "2027Q3" in locked_quarters(three_calls)
+    assert "Waiting" not in capfd.readouterr().out
+
+
+def test_a_call_whose_transcript_is_gone_is_not_locked(three_calls, sheet, capfd):
+    main(["export"], labels=sheet)
+    fill_in(sheet, "2027Q2")
+    store_call(three_calls, "2027Q2")
+    capfd.readouterr()
+
+    assert main(["score"], labels=sheet) == 0
+    assert "NVDA 2027Q2 (no transcript of it is stored)" in capfd.readouterr().out
+    assert locked_quarters(three_calls) == []
+
+
+SHUT_OUT = "Every other reading made until now is shut out of later exports for good."
+
+
+def test_a_first_export_of_one_quarter_says_what_it_shuts_out(three_calls, sheet, capfd):
+    assert main(["export", "--quarter", "2027Q3"], labels=sheet) == 0
+    assert SHUT_OUT in capfd.readouterr().out
+
+    assert main(["export"], labels=sheet) == 1
+    assert SHUT_OUT not in capfd.readouterr().out
+    assert quarters(sheet) == ["2027Q3"]
+
+    sheet.unlink()
+    assert main(["export"], labels=sheet) == 0
+    assert SHUT_OUT not in capfd.readouterr().out
+
+
+def test_what_is_shut_out_is_said_before_anything_is_written(three_calls, tmp_path, capfd):
+    (tmp_path / "local").write_text("a file where the folder should be")
+
+    assert main(["export", "--quarter", "2027Q3"], labels=tmp_path / "local" / "l.yaml") == 2
+    assert SHUT_OUT in capfd.readouterr().out
+
+
+def test_the_help_says_what_a_first_export_of_one_quarter_shuts_out(capfd):
+    with pytest.raises(SystemExit):
+        main(["export", "--help"])
+
+    words = " ".join(capfd.readouterr().out.split())
+    assert "it shuts every other reading made before it out of later exports, for good" in words
