@@ -242,12 +242,17 @@ def _describe(
             f"read without a text that is stored now, so it is read again; {until} "
             f"{_clocks(deadline)}"
         )
-    elif chosen is not None and not chosen.counts:
+    elif chosen is not None and chosen.standing is Standing.WRONG_PREVIOUS_CALL:
+        state = (
+            "read with another call's transcript as the previous call, so it is read again; "
+            f"{until} {_clocks(deadline)}"
+        )
+    elif chosen is not None and not chosen.counts and chosen.standing is not Standing.WRONG_CALL:
         state = (
             f"its reading does not count ({chosen.standing.replace('_', ' ')}); "
             f"`signals-read --redo` reads it again, {until} {_clocks(deadline)}"
         )
-    elif chosen is not None:
+    elif chosen is not None and chosen.counts:
         in_time = chosen.in_time(announced_at, entry_day(announced_at))
         state = "read in time" if in_time else "read, but not in time"
         if chosen.reading is not None and not chosen.reading.had_previous_call:
@@ -268,6 +273,11 @@ def _found(announced_at: datetime, found_at: datetime) -> str:
 
 def _waits_for(conn: psycopg.Connection, call: StoredCall) -> str:
     if not call.has_transcript:
+        if (call.ticker, call.fiscal_quarter) in store.held_transcripts(conn, [call.ticker]):
+            return (
+                "the source sent another call's transcript, which is held; waits for the right "
+                f"one, {_last_request(conn, call)}"
+            )
         return f"waits for its transcript, {_last_request(conn, call)}"
     if any(incomplete_calls(conn, [call])):
         previous = previous_quarter(call.fiscal_quarter)

@@ -28,6 +28,8 @@ STATES = {
     "not_asked_yet": "Transcript not asked for yet",
     "waiting_for_transcript": "Waits for its transcript",
     "no_transcript_expected": "No transcript expected",
+    "wrong_transcript": "Waits: the source sent another call",
+    "source_has_wrong_call": "The source has the wrong call",
     "left_out": "Left out",
     OLDER_FORMAT: "Older format",
 }

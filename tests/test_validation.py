@@ -11,6 +11,7 @@ import pytest
 from psycopg.types.json import Jsonb
 from signals_api_fixtures import get
 from signals_fixtures import as_before_the_logs, change_log
+from signals_fixtures import call as made_up_call
 
 from earnings_signals import macro_events, stopping_rule, store, validation
 from earnings_signals.calls import EASTERN, Announcement, EpsResult
@@ -2028,3 +2029,69 @@ def test_prices_stored_before_the_volume_was_kept_name_the_command_to_run(conn, 
     (line,) = capsys.readouterr().err.splitlines()
     assert line.startswith("signals-validate: ")
     assert line.endswith("run `uv run stock-ingest-prices` first")
+
+
+def save_call(conn: psycopg.Connection, ticker: str, quarter: str, at: datetime, wrong: bool):
+    words = "Welcome to the post-earnings call." if wrong else "Welcome (made up)."
+    store.save_transcript(conn, CIKS[ticker], made_up_call(quarter, words, ticker=ticker), at)
+
+
+def test_a_call_that_rests_on_another_calls_transcript_is_left_out_and_says_why(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    first, later, last = (datetime(2026, 5, day, tzinfo=UTC) for day in (1, 2, 3))
+    for ticker in ("NVDA", "AMD", "AVGO", "QCOM", "TXN"):
+        market.announce(ticker, MONDAYS[0], read_at=later)
+    save_call(conn, "NVDA", "2026Q2", first, wrong=True)
+    save_call(conn, "AMD", "2026Q2", first, wrong=True)
+    save_call(conn, "AMD", "2026Q2", last, wrong=False)
+    save_call(conn, "AVGO", "2026Q1", first, wrong=True)
+    save_call(conn, "QCOM", "2026Q1", first, wrong=True)
+    market.announce("QCOM", MONDAYS[0], read_at=last, had_previous_call=False)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.ticker for call in report.measured] == ["TXN"]
+    assert report.excluded == {
+        "the transcript is of another call and is held": 1,
+        "read from another call's transcript": 1,
+        "read with another call's transcript as the previous call": 1,
+        "the previous call's transcript is of another call and is held": 1,
+    }
+
+
+def test_the_validation_judges_a_transcript_no_command_has_judged_yet(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    save_call(conn, "NVDA", "2026Q2", datetime(2026, 4, 7, tzinfo=UTC), wrong=True)
+    market.save_prices()
+    as_before_the_logs(conn)
+
+    assert validation.main([]) == 0
+
+    assert latest_report(conn).excluded == {"the transcript is of another call and is held": 1}
+
+
+@pytest.mark.parametrize(("minutes", "on_the_card"), [(-1, 1), (0, 0)])
+def test_a_call_read_again_after_a_hold_counts_on_the_card_by_the_time_of_that_reading(
+    conn, run_on, minutes, on_the_card
+):
+    """The first reading was early enough, but the one that counts may have been made by someone
+    who knew the result."""
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    early = datetime(2027, 1, 5, 12, tzinfo=UTC)
+    fifth_close = datetime(2027, 1, 12, 21, tzinfo=UTC)
+    again = fifth_close + timedelta(minutes=minutes)
+    save_call(conn, "NVDA", "2025Q4", early - timedelta(days=1), wrong=True)
+    save_call(conn, "NVDA", "2025Q4", again - timedelta(minutes=5), wrong=False)
+    for read_at in (early, again):
+        market.announce("NVDA", date(2027, 1, 4), flagged=True, read_at=read_at, eps_at=early)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.read_at for call in report.measured] == [again]
+    found = card(report)
+    assert (found.increment.flagged, found.read_too_late) == (on_the_card, 1 - on_the_card)

@@ -3,7 +3,6 @@ what they were made with. Loads neither the model nor tracing, unlike `reading`.
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence, Set
 from importlib.resources import files
 from typing import Any, Self
 
@@ -27,7 +26,7 @@ from earnings_signals.calls import (
     eastern_date,
     previous_quarter,
 )
-from earnings_signals.reading_log import ChosenReading, LoggedReading, choose_reading
+from earnings_signals.reading_log import NONE_STORED, ChosenReading, choose_reading
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.signals import (
@@ -149,7 +148,7 @@ def stored_calls(conn: psycopg.Connection, quarter: FiscalQuarter | None) -> lis
 def find_transcript(
     conn: psycopg.Connection, ticker: str, quarter: FiscalQuarter
 ) -> Transcript | None:
-    """The stored transcript, if any. Raises Failure for one in an older format."""
+    """The stored transcript, if any and not held. Raises Failure for one in an older format."""
     try:
         return store.find_transcript(conn, ticker, quarter)
     except ValidationError:
@@ -183,40 +182,42 @@ def chosen_call_readings(
     """The Call Reading that counts for each read call of `tickers`, or of all Companies, by ticker
     and Fiscal Quarter; see `reading_log.choose_reading` for when none does."""
     log = store.call_reading_log(conn, tickers)
-    return _chosen(
-        log,
-        store.release_accessions(conn, tickers),
-        model,
-        instructions_hash(),
-        store.calls_with_transcript(conn, tickers),
-    )
+    accessions = store.release_accessions(conn, tickers)
+    transcripts = store.calls_with_transcript(conn, tickers)
+    versions = store.transcript_versions(conn, tickers)
+    instructions = instructions_hash()
+    found = {}
+    for key, readings in log.items():
+        previous = (key[0], previous_quarter(key[1]))
+        chosen = choose_reading(
+            readings,
+            model=model,
+            instructions=instructions,
+            release_accession=accessions.get(key),
+            previous_call_stored=previous in transcripts,
+            transcripts=versions.get(key, NONE_STORED),
+            previous_transcripts=versions.get(previous, NONE_STORED),
+        )
+        if chosen is not None:
+            found[key] = chosen
+    return found
 
 
 def chosen_release_readings(
     conn: psycopg.Connection, tickers: list[str] | None = None, *, model: str = VALIDATED_MODEL
 ) -> dict[store.CallKey, ChosenReading[ReleaseReading]]:
     """The same for Release Readings."""
-    log = store.release_reading_log(conn, tickers)
-    return _chosen(log, store.release_accessions(conn, tickers), model, release_instructions_hash())
-
-
-def _chosen[Reading: (CallReading, ReleaseReading)](
-    log: Mapping[store.CallKey, Sequence[LoggedReading[Reading]]],
-    accessions: Mapping[store.CallKey, str],
-    model: str,
-    instructions: str,
-    transcripts: Set[store.CallKey] = frozenset(),
-) -> dict[store.CallKey, ChosenReading[Reading]]:
+    accessions = store.release_accessions(conn, tickers)
+    instructions = release_instructions_hash()
     return {
         key: chosen
-        for key, readings in log.items()
+        for key, readings in store.release_reading_log(conn, tickers).items()
         if (
             chosen := choose_reading(
                 readings,
                 model=model,
                 instructions=instructions,
                 release_accession=accessions.get(key),
-                previous_call_stored=(key[0], previous_quarter(key[1])) in transcripts,
             )
         )
     }

@@ -185,6 +185,10 @@ uv run signals-validate               # after stock-ingest-prices has stored the
 
 To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's and stores the counts, without any text, for the page. Transcripts and prices never enter git.
 
+### A wrong transcript is held
+
+The source sometimes has another call under a quarter's name, such as the analysts' follow-up call. A transcript that calls itself one, or in which management says almost nothing before the first analyst, is kept but never used; the source is asked again, and the page says so. Every value the sources send for transcripts, announcements and EPS results stays in `earnings.source_history`, also after it was replaced.
+
 ### No reading is overwritten
 
 Every reading of a call or a release adds a row to `earnings.call_reading_log` or `earnings.release_reading_log`, and the database refuses to change or delete one. The reading that counts is the earliest one by the validated model, under the current instructions and with every text stored by now, so reading a call again never picks a better version. Under a call the page says what the reading was made without, and whether an earlier one was overwritten before the logs existed. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).

@@ -4,7 +4,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from earnings_signals.reading_log import LoggedReading, Standing, choose_reading
+from earnings_signals.reading_log import (
+    NONE_STORED,
+    LoggedReading,
+    Standing,
+    TranscriptVersions,
+    choose_reading,
+)
+from earnings_signals.wrong_call import HoldReason
 
 DEADLINE = datetime(2026, 11, 18, 21, tzinfo=UTC)
 ACCESSION = "0000000001-26-000001"
@@ -26,7 +33,11 @@ def made(reading):
 
 
 def choose(
-    *readings: LoggedReading, accession: str | None = ACCESSION, previous_call_stored: bool = True
+    *readings: LoggedReading,
+    accession: str | None = ACCESSION,
+    previous_call_stored: bool = True,
+    transcripts: TranscriptVersions = NONE_STORED,
+    previous_transcripts: TranscriptVersions = NONE_STORED,
 ):
     chosen = choose_reading(
         readings,
@@ -34,6 +45,8 @@ def choose(
         instructions="test",
         release_accession=accession,
         previous_call_stored=previous_call_stored,
+        transcripts=transcripts,
+        previous_transcripts=previous_transcripts,
     )
     assert chosen is not None
     return chosen
@@ -144,3 +157,51 @@ def test_a_call_never_read_has_none():
     assert (
         choose_reading([], model="test-model", instructions="test", release_accession=None) is None
     )
+
+
+HELD = HoldReason.FOLLOW_UP_CALL
+
+
+def test_a_reading_made_from_a_held_transcript_never_counts_again(made):
+    """Not even once the right transcript is stored."""
+    from_held, from_right = made(at(-3)), made(at(2))
+    versions = TranscriptVersions([(at(-5), HELD), (at(1), None)])
+
+    alone = choose(from_held, transcripts=versions)
+    assert (alone.standing, alone.counts) == (Standing.WRONG_CALL, False)
+    assert choose(from_held, from_right, transcripts=versions).logged is from_right
+
+
+def test_a_reading_that_took_a_held_transcript_for_the_previous_call_is_made_again(made):
+    with_held = made(at(-3))
+    without = made(at(-1), **NO_PREVIOUS)
+    held = TranscriptVersions([(at(-5), HELD)])
+
+    alone = choose(with_held, previous_transcripts=held, previous_call_stored=False)
+    assert (alone.standing, alone.counts) == (Standing.WRONG_PREVIOUS_CALL, False)
+    # Without the right one the next reading counts, so that it is made only once.
+    again = choose(with_held, without, previous_transcripts=held, previous_call_stored=False)
+    assert (again.logged, again.counts) == (without, True)
+
+    right = TranscriptVersions([(at(-5), HELD), (at(1), None)])
+    late = choose(with_held, without, previous_transcripts=right)
+    assert late.standing is Standing.MISSED_A_TEXT
+    complete = made(at(200))
+    final = choose(with_held, without, complete, previous_transcripts=right)
+    assert (final.logged, final.read_at) == (complete, at(200))
+
+
+def test_a_reading_from_a_held_transcript_is_the_last_to_be_shown(made):
+    versions = TranscriptVersions([(at(-5), None), (at(-2), HELD)])
+
+    chosen = choose(made(at(-1)), made(at(-4), model="other"), transcripts=versions)
+
+    assert (chosen.read_at, chosen.standing) == (at(-4), Standing.OTHER_MODEL)
+
+
+@pytest.mark.parametrize(("moment", "held"), [(-9, True), (-2, True), (1, False), (3, False)])
+def test_which_transcript_a_reading_used_is_told_by_its_time(moment, held):
+    versions = TranscriptVersions([(at(-5), HELD), (at(1), None)])
+
+    assert versions.was_held_at(at(moment)) is held
+    assert not TranscriptVersions().was_held_at(at(moment))

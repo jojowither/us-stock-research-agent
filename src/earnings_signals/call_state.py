@@ -24,6 +24,10 @@ class CallState(StrEnum):
     # Asked for, and not there or not answered.
     WAITS_FOR_TRANSCRIPT = "waiting_for_transcript"
     NO_TRANSCRIPT_EXPECTED = "no_transcript_expected"
+    # The source sent another call's transcript, which is held, and is asked again.
+    WRONG_TRANSCRIPT = "wrong_transcript"
+    # It kept sending one, and is not asked again.
+    SOURCE_HAS_WRONG_CALL = "source_has_wrong_call"
     # `signals-read` reads it only when its quarter is named.
     LEFT_OUT = "left_out"
 
@@ -33,7 +37,7 @@ class TranscriptRequests(BaseModel):
 
     answered: int = Field(
         description="How often the source answered. While the call has no transcript, each of "
-        'them was "it has none".'
+        'them was "it has none" or another call\'s transcript.'
     )
     last_answered_at: datetime | None
     failed: int = Field(description="Requests without a usable answer, which say nothing.")
@@ -66,11 +70,14 @@ def unread_state(
     transcripts: Mapping[FiscalQuarter, tuple[bool, datetime]],
     history: Mapping[str, RequestHistory],
     group: Group,
+    *,
+    held: bool,
 ) -> CallState:
     """What a call without a Call Reading waits for, by the rules of calls Ingestion and
     `signals-read`. `announced` holds the Company's quarters in the order of their
     announcements, `transcripts` what `store.transcript_checks` finds, and `history` what
-    `store.request_history` does."""
+    `store.request_history` does. `held`: whether the call's transcript is in
+    `store.held_transcripts`."""
     asked = transcripts.get(call.fiscal_quarter)
     if asked is None:
         # Ingestion asks for it, however old the call is.
@@ -79,6 +86,8 @@ def unread_state(
     found, _ = asked
     if not found:
         over = is_given_up(call, history.get(call.fiscal_quarter))
+        if held:
+            return CallState.SOURCE_HAS_WRONG_CALL if over else CallState.WRONG_TRANSCRIPT
         return CallState.NO_TRANSCRIPT_EXPECTED if over else CallState.WAITS_FOR_TRANSCRIPT
     if eastern_date(call.announced_at) < VALIDATED_FROM:
         return CallState.LEFT_OUT

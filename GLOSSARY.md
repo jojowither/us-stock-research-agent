@@ -96,6 +96,10 @@ _Avoid_: Sentiment, red flag, trading signal
 Said of a Call Signal that neither the Earnings Release nor the previous Earnings Call contains.
 _Avoid_: Surprise, change
 
+**Held Transcript**:
+A stored transcript of another call than the Earnings Call it was sent for, recognised by its text alone. It is kept with the reason, but counts as not there: it is never read, compared with or measured.
+_Avoid_: Deleted, rejected, invalid transcript
+
 **Call Reading**:
 Every Call Signal a model found in one Earnings Call. It holds no price and no opinion on the share. A call read again has several, and none is ever changed or removed.
 _Avoid_: Analysis, summary, rating

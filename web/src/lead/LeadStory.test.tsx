@@ -239,6 +239,11 @@ test.each<[string, Partial<ReadingRecord>, RegExp]>([
     { standing: "missed_a_text" },
     /^Outdated: a text it was made without is stored by now\. It is shown until the call is read again/,
   ],
+  [
+    "a wrong previous call",
+    { standing: "wrong_previous_call" },
+    /^Outdated: the transcript it took for the previous call is of another call\./,
+  ],
   ["another model", { standing: "other_model" }, /^Outdated: another model made it/],
   [
     "other instructions",

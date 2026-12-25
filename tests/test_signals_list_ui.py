@@ -52,6 +52,8 @@ def test_an_unread_call_is_listed_with_its_state_and_no_score(api):
             "after at least two empty answers, the last of them 30 days",
             "",
         ),
+        ("wrong_transcript", "transcript of another call", "`uv run signals-update`"),
+        ("source_has_wrong_call", "The source has the wrong call", ""),
         ("left_out", "left out", "`uv run signals-read AMD --quarter 2026Q3`"),
         ("older_format", "older format", "`uv run signals-read --redo`"),
     ],

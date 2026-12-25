@@ -20,6 +20,7 @@ from earnings_signals.calls import (
     EpsResult,
     eastern_date,
     matching_result,
+    previous_quarter,
     reported_earlier,
 )
 from earnings_signals.checks import check_results, improvement_between, increment_of
@@ -181,6 +182,8 @@ class Stored:
     trading_days: list[date]
     # Readings without an announcement of any date, so nobody knows when the call was.
     undated_readings: int
+    # The calls whose transcript is held, as it is of another call.
+    held: Collection[store.CallKey] = frozenset()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -222,6 +225,8 @@ def _now() -> datetime:
 def _validate(conn: psycopg.Connection) -> str:
     """Store a new Validation Report. Returns its summary; raises Failure."""
     require_tables(conn)
+    # Every stored transcript is then judged by the present rule, whichever command ran before.
+    store.judge_transcripts(conn)
     try:
         stored = _load(conn)
         made = _decision_made(conn)
@@ -300,6 +305,7 @@ def _load(conn: psycopg.Connection) -> Stored:
         },
         trading_days=sorted({day for days in prices.values() for day in days}),
         undated_readings=len(readings.keys() - dated),
+        held=store.held_transcripts(conn, tickers).keys(),
     )
 
 
@@ -554,6 +560,8 @@ NOT_COUNTED = {
     Standing.OTHER_INSTRUCTIONS: "read under other instructions",
     Standing.RELEASE_REPLACED: "read with a release replaced since",
     Standing.MISSED_A_TEXT: "read without a text that is stored by now",
+    Standing.WRONG_CALL: "read from another call's transcript",
+    Standing.WRONG_PREVIOUS_CALL: "read with another call's transcript as the previous call",
 }
 
 
@@ -562,7 +570,10 @@ def _usable_reading(
 ) -> tuple[CallReading, ChosenReading[CallReading]]:
     """The call's reading that counts, alone and as it was chosen; raises Unmeasurable when
     there is none the validation may use."""
-    chosen = stored.readings.get((announcement.ticker, announcement.fiscal_quarter))
+    ticker, quarter = announcement.ticker, announcement.fiscal_quarter
+    if (ticker, quarter) in stored.held:
+        raise Unmeasurable("the transcript is of another call and is held")
+    chosen = stored.readings.get((ticker, quarter))
     if chosen is None:
         raise Unmeasurable("no reading")
     if chosen.reading is None:
@@ -575,6 +586,8 @@ def _usable_reading(
     if not chosen.reading.had_release:
         raise Unmeasurable("no earnings release to compare with")
     if not chosen.reading.had_previous_call:
+        if (ticker, previous_quarter(quarter)) in stored.held:
+            raise Unmeasurable("the previous call's transcript is of another call and is held")
         raise Unmeasurable("no previous call to compare with")
     return chosen.reading, chosen
 

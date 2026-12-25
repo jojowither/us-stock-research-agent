@@ -21,6 +21,7 @@ from test_call_ingestion import (
     message,
     no_transcript,
     source,
+    transcript_answer,
 )
 from test_reading import FakeGemini, found
 from test_release_reader import figures
@@ -703,7 +704,7 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
 
     assert sec.requests
     captured = capsys.readouterr()
-    assert captured.out.startswith("Backed up 13 tables, ")
+    assert captured.out.startswith("Backed up 15 tables, ")
     # The stand-in, of the same day.
     assert captured.err == (
         f"signals-update: old backups that cannot be read were kept: {backup_name(NOW)}\n"
@@ -776,4 +777,103 @@ def test_a_backup_dated_in_the_future_does_not_stand_in_for_todays(run, backups,
     assert sorted(path.name for path in backups.iterdir()) == [backup_name(NOW), future]
     assert capsys.readouterr().err == (
         f"signals-update: ignored, because dated in the future: {future}\n"
+    )
+
+
+OTHER_CALL = "Welcome to Chipco's post-earnings call with analysts."
+
+
+def readings_made(database: str) -> dict[str, int]:
+    with psycopg.connect(database) as conn:
+        return {
+            quarter: len(made)
+            for (_, quarter), made in store.call_reading_log(conn, ["NVDA"]).items()
+        }
+
+
+def test_a_transcript_held_after_it_was_used_has_the_next_call_read_again_once_each_time(
+    run, source, gemini, empty_database, monkeypatch, capsys
+):
+    source.answers["NVDA 2027Q2"] = transcript_answer("NVDA", "2027Q2", OTHER_CALL)
+    # As a version without the rule stored and read it.
+    with monkeypatch.context() as before:
+        before.setattr(store, "RULE", 0)
+        before.setattr(store, "why_held", lambda turns: None)
+        assert run() == 0
+    assert readings_made(empty_database) == {"2027Q2": 1, "2027Q3": 1}
+
+    held_at = NOW + timedelta(hours=1)
+    assert run(now=held_at) == 0
+
+    [again] = gemini.requests
+    assert "2027Q3" in again
+    assert OTHER_CALL not in again
+    assert reading_times(empty_database)["2027Q3"] == held_at
+
+    # The right one is still missing, and nothing is paid for.
+    assert run(now=NOW + timedelta(hours=2)) == 0
+    assert gemini.requests == []
+
+    source.answers.clear()
+    right = NOW + timedelta(days=3)
+    assert run(now=right) == 0
+    assert "NVDA 2027Q2" in source.asked
+    assert len(gemini.requests) == 2
+    assert reading_times(empty_database) == {"2027Q2": right, "2027Q3": right}
+
+    assert run(now=right + timedelta(hours=1)) == 0
+    assert gemini.requests == []
+    # Nothing was overwritten.
+    assert readings_made(empty_database) == {"2027Q2": 2, "2027Q3": 3}
+
+
+def test_a_right_transcript_that_comes_in_the_run_that_finds_the_hold_costs_one_reading(
+    run, source, gemini, empty_database, monkeypatch
+):
+    source.answers["NVDA 2027Q2"] = transcript_answer("NVDA", "2027Q2", OTHER_CALL)
+    with monkeypatch.context() as before:
+        before.setattr(store, "RULE", 0)
+        before.setattr(store, "why_held", lambda turns: None)
+        assert run() == 0
+    source.answers.clear()
+
+    assert run(now=NOW + timedelta(days=3)) == 0
+
+    assert readings_made(empty_database) == {"2027Q2": 2, "2027Q3": 2}
+
+
+def test_a_new_call_says_that_its_transcript_is_held_and_is_read_once_the_right_one_comes(
+    run, source, empty_database, capsys
+):
+    source.answers["NVDA 2027Q3"] = transcript_answer("NVDA", "2027Q3", OTHER_CALL)
+
+    assert run() == 0
+
+    out = capsys.readouterr().out
+    assert "; held as the transcript of another call: NVDA 2027Q3\n" in out
+    assert out.splitlines()[-1] == (
+        "NVDA 2027Q3: the source sent another call's transcript, which is held; waits for the "
+        f"right one, not there yet; in time until {UNTIL}"
+    )
+    assert "2027Q3" not in reading_times(empty_database)
+
+    source.answers.clear()
+    assert run(now=NOW + timedelta(hours=3)) == 0
+    assert reading_times(empty_database)["2027Q3"] == NOW + timedelta(hours=3)
+
+
+def test_a_new_call_read_with_a_held_previous_transcript_says_so(run, source, empty_database):
+    source.answers["NVDA 2027Q2"] = transcript_answer("NVDA", "2027Q2", OTHER_CALL)
+    assert run() == 0
+    with psycopg.connect(empty_database) as conn:
+        change_log(
+            conn,
+            "UPDATE earnings.call_reading_log "
+            """SET reading = reading || '{"had_previous_call": true}'""",
+        )
+        [line] = update._new_calls(conn, NOW, NOW)
+
+    assert line.startswith(
+        "NVDA 2027Q3: read with another call's transcript as the previous call, so it is read "
+        f"again; in time until {UNTIL}"
     )

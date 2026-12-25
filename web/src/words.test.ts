@@ -65,6 +65,14 @@ test("a call that waits or is given up says how often it was asked for, and the 
   expect(step("waiting_for_previous_transcript")).not.toContain("Asked");
 });
 
+test("a call whose transcript is of another call says so, and whether the source is asked again", () => {
+  const call = (state: Exclude<CallState, "read">) => listedCall(unread(state));
+  expect(headline(call("wrong_transcript"), {})).toBe("Waits: the source sent another call");
+  expect(nextStep(call("wrong_transcript"))).toContain("asks for the right one");
+  expect(headline(call("source_has_wrong_call"), {})).toBe("The source has the wrong call");
+  expect(nextStep(call("source_has_wrong_call"))).toContain("is not asked again");
+});
+
 test("a state this page does not know is not taken for a read call", () => {
   const call = { ...listedCall(unread("left_out")), state: "new_state" as CallState };
   expect(nextStep(call)).toContain("does not know the state");
