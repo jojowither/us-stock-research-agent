@@ -14,14 +14,15 @@ export function FreshnessNotice() {
   }
   return (
     <p className="band freshness">
-      {[announcements(answer.data), prices(answer.data)].map(({ text, isOld }) =>
-        isOld ? (
-          <strong key={text}>
-            <Sentence text={text} />{" "}
-          </strong>
-        ) : (
-          <span key={text}>{text} </span>
-        ),
+      {[announcements(answer.data), prices(answer.data), ...gaps(answer.data)].map(
+        ({ text, isOld }) =>
+          isOld ? (
+            <strong key={text}>
+              <Sentence text={text} />{" "}
+            </strong>
+          ) : (
+            <span key={text}>{text} </span>
+          ),
       )}
     </p>
   );
@@ -63,6 +64,17 @@ function prices(found: Freshness): Said {
       ? `Share prices end on ${day(prices_until)}, but trading went on until ${due}`
       : `Share prices of ${some(behind, companies)} end before ${due}, the last finished trading day`;
   return { text: `${which}. ${command}`, isOld: true };
+}
+
+function gaps({ companies, prices_with_gaps, prices_checked_from }: Freshness): Said[] {
+  if (prices_with_gaps.length === 0) return [];
+  const which = some(prices_with_gaps, companies);
+  return [
+    {
+      text: `Share prices of ${which} lack a trading day since ${day(prices_checked_from)}, so a number may be missing.`,
+      isOld: true,
+    },
+  ];
 }
 
 /** Beyond this many the names would fill a phone's screen. */

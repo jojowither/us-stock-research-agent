@@ -68,6 +68,10 @@ _Avoid_: Adjusted price, total-return price
 The percentage change in a Company's Adjusted Close from one Trading Day to a later one, so it counts dividends as reinvested as well as the change in Share Price.
 _Avoid_: Return, performance, gain
 
+**Doubtful Price**:
+A stored Adjusted Close that moves by a fifth or more without the Share Price, or by half or more and nearly all the way back the next day. Prices alone decide it. A return that needs one is not known, and a Peer's is left out of the mean.
+_Avoid_: Wrong price, outlier
+
 ## Ingestion
 
 **Ingestion**:

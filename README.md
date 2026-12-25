@@ -98,6 +98,8 @@ uv run stock-ingest-prices   # every Company stock-ingest stored
 
 Each Company prints how many Trading Days of prices it stored: one Tiingo request per Company fetches its full history, and a re-run replaces it, since a new split or dividend restates every earlier Adjusted Close. Pass tickers to ingest only some, e.g. `uv run stock-ingest-prices AAPL`; a ticker must be ingested by `stock-ingest` first. Without tickers, a Company whose newest prices lack the opening price or the volume, as those stored by an earlier version do, is fetched again even when no newer Trading Day exists. A Company Tiingo cannot serve keeps its previous prices and is reported on stderr. Tiingo publishes most US closing prices around 5:30 PM US Eastern and may correct them until 8 PM.
 
+A history that lacks a stored Trading Day is refused: the Company keeps its previous prices and fails, without a retry in Airflow. If the loss is right, accept it with `uv run stock-ingest-prices AAPL --accept-lost-days`. A missing Trading Day since 2026-01-01 and an Adjusted Close that jumps without the Share Price, or jumps back the next day, are stored with a warning. A return that needs such a doubtful price is shown as not known.
+
 ## Schedule Ingestion with Airflow (optional)
 
 [Airflow](https://airflow.apache.org/) runs Ingestion on a schedule, on your machine only. It starts only when asked, so a plain `docker compose up` still starts Postgres alone:
@@ -199,7 +201,9 @@ CI runs the checks on invented texts, and fails when an outcome changed and `CHE
 
 ### How old the data is
 
-Both signals pages and `signals-update` say when announcements were last looked for, also when nothing was new, and until when share prices are stored. They warn when a Company's announcements were not looked for in the last 24 hours, or its prices end before the last finished Trading Day. A day's prices are due from the midnight after it in New York (12:00 or 13:00 in Taiwan), since the scheduled run stores them during the evening. Until the first run of this version nobody knows when announcements were looked for, so the pages warn.
+Both signals pages and `signals-update` say when announcements were last looked for, also when nothing was new, and until when share prices are stored. They warn when a Company's announcements were not looked for in the last 24 hours, or its prices end before the last finished Trading Day or lack one since 2026-01-01. A day's prices are due from the midnight after it in New York (12:00 or 13:00 in Taiwan), since the scheduled run stores them during the evening. Until the first run of this version nobody knows when announcements were looked for, so the pages warn.
+
+`signals-update` also lists each EPS result and announcement time that its source changed since the run before, with the old and the new value. The Validation Report names the measured calls whose source changed after they were read. Nothing is recalculated for it.
 
 ### No reading is overwritten
 

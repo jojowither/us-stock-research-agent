@@ -649,7 +649,9 @@ def measured_call(result: CallResult) -> MeasuredCall:
         pre_market_start=False,
         accepted_later=False,
         eps_is_neither=False,
-        eps_basis_not_stated=False,
+        has_unstated_eps=False,
+        eps_changed=False,
+        announcement_changed=False,
         model="made-up",
     )
 
