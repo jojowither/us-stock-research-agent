@@ -7,15 +7,18 @@ import psycopg
 import pytest
 from psycopg import sql
 from psycopg.types.json import Jsonb
-from signals_fixtures import as_before_the_logs
+from signals_fixtures import as_before_the_logs, change_log
 
 from earnings_signals import store
 from earnings_signals.calls import Transcript
+from earnings_signals.hand_check import HandCheck, KindAnswer, LockedAnswers
 from earnings_signals.reading_log import LoggedReading
 from earnings_signals.release_reading import Amount, Outlook, RevenueAmount, RevenueRange
+from earnings_signals.signals import SignalKind
 from earnings_signals.validation_report import Improvement, ValidationReport, Weeks
 from stock_agent import db
 from stock_agent.db import DailyPrice
+from stock_agent.passing import Failure
 
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
 
@@ -298,16 +301,103 @@ def test_a_release_reading_in_an_older_format_does_not_hide_the_others(
         }
 
 
-def test_a_hand_check_is_kept_for_its_model_and_instructions(earnings_database):
-    first = store.HandCheck(calls=3, missed=2, checked_at=NOW)
-    again = store.HandCheck(calls=20, missed=4, checked_at=NOW)
-    with psycopg.connect(earnings_database) as conn:
-        store.save_hand_check(conn, "test-model", "test", first)
-        store.save_hand_check(conn, "test-model", "test", again)
+def found_by_hand(calls: int) -> HandCheck:
+    return HandCheck(
+        calls=calls,
+        agreed=calls - 1,
+        flagged=3,
+        flagged_agreed=2,
+        missed=4,
+        added=5,
+        checked_at=NOW,
+    )
 
-        assert store.find_hand_check(conn, "test-model", "test") == again
+
+def test_a_hand_check_is_kept_for_its_model_and_instructions(earnings_database):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_hand_check(conn, "test-model", "test", found_by_hand(3))
+        store.save_hand_check(conn, "test-model", "test", found_by_hand(20))
+
+        assert store.find_hand_check(conn, "test-model", "test") == found_by_hand(20)
         assert store.find_hand_check(conn, "test-model", "other") is None
         assert store.find_hand_check(conn, "other-model", "test") is None
+
+
+def test_the_table_of_hand_checks_before_the_blind_sheet_is_brought_up_to_date(earnings_database):
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute("""
+            DROP TABLE earnings.hand_checks, earnings.blind_answers;
+            CREATE TABLE earnings.hand_checks (
+                model text NOT NULL, instructions_hash text NOT NULL, calls integer NOT NULL,
+                missed integer NOT NULL, checked_at timestamptz NOT NULL,
+                PRIMARY KEY (model, instructions_hash)
+            );
+            INSERT INTO earnings.hand_checks VALUES ('test-model', 'not blind', 3, 1, now());
+        """)
+        # The page reads such a database until the next Ingestion.
+        assert store.find_hand_check(conn, "test-model", "test") is None
+        assert store.locked_answers(conn) == {}
+
+        store.apply_schema(conn)
+        assert store.find_hand_check(conn, "test-model", "not blind") is None
+        store.save_hand_check(conn, "test-model", "test", found_by_hand(20))
+        store.apply_schema(conn)
+
+        assert store.find_hand_check(conn, "test-model", "test") == found_by_hand(20)
+
+
+def locked(quarter: str = "2027Q3") -> LockedAnswers:
+    return LockedAnswers(
+        ticker="NVDA",
+        fiscal_quarter=quarter,
+        texts_hash="abc",
+        answers={kind: KindAnswer(in_call=True, new=False) for kind in SignalKind},
+        locked_at=NOW,
+    )
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE earnings.blind_answers SET answers = '{}'",
+        "DELETE FROM earnings.blind_answers",
+        "TRUNCATE earnings.blind_answers",
+    ],
+)
+def test_the_database_refuses_to_change_locked_answers(statement, earnings_database):
+    with psycopg.connect(earnings_database) as conn:
+        store.lock_answers(conn, [locked()])
+        with pytest.raises(psycopg.errors.RaiseException, match="never changed or deleted"):
+            with conn.transaction():
+                conn.execute(statement)
+
+        assert store.locked_answers(conn) == {("NVDA", "2027Q3"): locked()}
+
+
+def test_a_call_is_locked_once_and_a_batch_wholly_or_not_at_all(earnings_database):
+    with psycopg.connect(earnings_database) as conn:
+        store.lock_answers(conn, [locked()])
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            store.lock_answers(conn, [locked("2027Q2"), locked()])
+
+        assert list(store.locked_answers(conn)) == [("NVDA", "2027Q3")]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "answers = jsonb_set(answers, '{guidance_cut,new}', 'true')",
+        "locked_at = locked_at - interval '1 day'",
+        "texts_hash = 'other'",
+    ],
+)
+def test_locked_answers_changed_behind_the_trigger_are_noticed(change, earnings_database):
+    with psycopg.connect(earnings_database) as conn:
+        store.lock_answers(conn, [locked()])
+        change_log(conn, f"UPDATE earnings.blind_answers SET {change}")  # pyright: ignore[reportArgumentType]
+
+        with pytest.raises(Failure, match="NVDA 2027Q3 no longer match their hash"):
+            store.locked_answers(conn)
 
 
 @pytest.mark.parametrize("table", ["release_reading_log", "hand_checks"])

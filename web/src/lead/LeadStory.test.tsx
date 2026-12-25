@@ -658,9 +658,19 @@ test("a score of 0 lists what was looked for and what was found but not counted"
   expect(screen.getByRole("article").textContent).toContain("Cash lasts into the third quarter.");
 });
 
-test("once readings were checked by hand, a score of 0 says how many warnings they missed", () => {
+test("once readings were checked by hand, a score of 0 says how far a person agreed", () => {
   const call = listedCall();
-  const hand_check = { calls: 20, missed: 1, checked_at: "2027-02-05T09:00:00Z" };
+  const hand_check = {
+    calls: 20,
+    agreed: 19,
+    flagged: 4,
+    flagged_agreed: 3,
+    missed: 1,
+    added: 2,
+    checked_at: "2027-02-05T09:00:00Z",
+    agreed_low: 0.7513,
+    agreed_high: 0.9987,
+  };
   stubApi(never);
   render(
     <LeadStory
@@ -671,7 +681,7 @@ test("once readings were checked by hand, a score of 0 says how many warnings th
     />,
   );
   expect(text()).toContain(
-    "A person checked 20 calls by hand up to 5 February 2027: the readings had missed 1 signal. The calls were not chosen at random",
+    "A person judged 20 calls before seeing the readings, up to 5 February 2027, and agreed in 19 on whether the call is flagged (95% interval 75% to 99.9%). That is 3 of the 4 that the readings flag, and 16 of the 16 that they do not. In these calls the readings missed 1 signal and listed 2 signals that the person did not find. Flagged calls were sought out",
   );
   expect(text()).not.toContain("has not been measured");
 });

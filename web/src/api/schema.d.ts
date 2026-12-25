@@ -550,24 +550,55 @@ export interface components {
         };
         /**
          * HandCheck
-         * @description What a person found missing in the Call Readings of one model and set of instructions.
+         * @description How far a person agreed with the Call Readings of one model and set of instructions.
          */
         HandCheck: {
             /**
              * Calls
-             * @description Calls checked by hand. They were not chosen at random: calls with a guidance cut or a customer delay are over-represented.
+             * @description Calls a person judged before seeing the model's signals. They were not chosen at random: every flagged call is sought out.
              */
             calls: number;
             /**
+             * Agreed
+             * @description Of these, the calls where the person's answers and the reading lead to the same flag, flagged or not.
+             */
+            agreed: number;
+            /**
+             * Flagged
+             * @description Of `calls`, those that the model's reading flags.
+             */
+            flagged: number;
+            /**
+             * Flagged Agreed
+             * @description Of `flagged`, those that the person's answers flag as well.
+             */
+            flagged_agreed: number;
+            /**
              * Missed
-             * @description Kinds of signal that these calls have and their readings lack, each kind counted once a call.
+             * @description Kinds of signal that the person found in these calls and the readings lack, each kind counted once a call.
              */
             missed: number;
             /**
+             * Added
+             * @description Kinds of signal that the readings list and the person did not find, each kind counted once a call.
+             */
+            added: number;
+            /**
              * Checked At
              * Format: date-time
+             * @description When the latest of the answers were locked.
              */
             checked_at: string;
+            /**
+             * Agreed Low
+             * @description Lower end of the exact 95% interval of the share agreed, 0 to 1.
+             */
+            readonly agreed_low: number;
+            /**
+             * Agreed High
+             * @description Upper end of the same interval.
+             */
+            readonly agreed_high: number;
         };
         /**
          * HorizonReturn
@@ -705,7 +736,7 @@ export interface components {
              * @description The kinds of signal every reading looks for, found or not.
              */
             looked_for: components["schemas"]["SignalKind"][];
-            /** @description What a person found missing in the readings that the validated model made under the current instructions; null: not measured. */
+            /** @description How far a person who had not seen them agreed with the readings that the validated model made under the current instructions; null: not measured. */
             hand_check: components["schemas"]["HandCheck"] | null;
             /**
              * Unreadable

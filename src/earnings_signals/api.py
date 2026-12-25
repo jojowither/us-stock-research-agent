@@ -15,6 +15,7 @@ from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.coming_calls import ComingCalls, find_coming_calls
 from earnings_signals.groups import Group, companies, group_of, industry_of
+from earnings_signals.hand_check import HandCheck
 from earnings_signals.listed_calls import (
     CompanyCall,
     ListedCall,
@@ -81,9 +82,9 @@ class LatestCalls(BaseModel):
     looked_for: list[SignalKind] = Field(
         description="The kinds of signal every reading looks for, found or not."
     )
-    hand_check: store.HandCheck | None = Field(
-        description="What a person found missing in the readings that the validated model made "
-        "under the current instructions; null: not measured."
+    hand_check: HandCheck | None = Field(
+        description="How far a person who had not seen them agreed with the readings that the "
+        "validated model made under the current instructions; null: not measured."
     )
     unreadable: int = Field(description="Readings left out: made in an older format.")
     calls: list[ListedCall] = Field(
