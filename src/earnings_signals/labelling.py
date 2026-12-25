@@ -4,7 +4,7 @@ the score says how far the readings can be trusted (ADR 0008)."""
 import argparse
 import random
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,7 @@ from earnings_signals.readings import (
     find_release,
     find_transcript,
     from_database,
+    require_verdicts,
     stored_calls,
     valid_quarter,
 )
@@ -159,7 +160,7 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None, force: bool
         raise Failure("--count must be at least 1", setup=True)
     if labels.exists() and not force:
         _refuse_to_lose_labels(labels)
-    chosen = from_database(lambda conn: _sample(conn, count, quarter), "list the readings")
+    chosen = _from_database(lambda conn: _sample(conn, count, quarter))
     try:
         (labels.parent / CALLS_FOLDER).mkdir(parents=True, exist_ok=True)
         for reading, text in chosen:
@@ -215,6 +216,16 @@ def _sample(
             "`uv run signals-read`"
         )
     return [(reading, _call_texts(conn, reading)) for reading in choose(readings, count)]
+
+
+def _from_database[T](query: Callable[[psycopg.Connection], T]) -> T:
+    """What `query` reads, once every transcript is checked. Raises Failure when it cannot."""
+
+    def checked(conn: psycopg.Connection) -> T:
+        require_verdicts(conn)
+        return query(conn)
+
+    return from_database(checked, "list the readings")
 
 
 def _texts_path(labels: Path, reading: CallReading) -> Path:
@@ -336,7 +347,7 @@ def _score(labels: Path) -> None:
         calls = load_sheet(labels)
     except ValueError as error:
         raise Failure(str(error), setup=True) from error
-    from_database(lambda conn: _print_and_keep(conn, calls), "list the readings")
+    _from_database(lambda conn: _print_and_keep(conn, calls))
 
 
 def _print_and_keep(conn: psycopg.Connection, calls: Sequence[LabelledCall]) -> None:

@@ -10,12 +10,13 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 from signals_api_fixtures import get
-from signals_fixtures import as_before_the_logs, change_log
+from signals_fixtures import OTHER_CALL, as_before_the_logs, change_log
 from signals_fixtures import call as made_up_call
 
 from earnings_signals import macro_events, stopping_rule, store, validation
 from earnings_signals.calls import EASTERN, Announcement, EpsResult
 from earnings_signals.groups import VALIDATION_GROUP
+from earnings_signals.held_transcript import HoldReason, Verdict
 from earnings_signals.reading import instructions_hash
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_numbers import NotCompared, OutlookState
@@ -2062,7 +2063,7 @@ def test_prices_stored_before_the_volume_was_kept_name_the_command_to_run(conn, 
 
 
 def save_call(conn: psycopg.Connection, ticker: str, quarter: str, at: datetime, wrong: bool):
-    words = "Welcome to the post-earnings call." if wrong else "Welcome (made up)."
+    words = OTHER_CALL if wrong else "Welcome (made up)."
     store.save_transcript(conn, CIKS[ticker], made_up_call(quarter, words, ticker=ticker), at)
 
 
@@ -2084,23 +2085,80 @@ def test_a_call_that_rests_on_another_calls_transcript_is_left_out_and_says_why(
     report = latest_report(conn)
     assert [call.ticker for call in report.measured] == ["TXN"]
     assert report.excluded == {
-        "the transcript is of another call and is held": 1,
-        "read from another call's transcript": 1,
-        "read with another call's transcript as the previous call": 1,
-        "the previous call's transcript is of another call and is held": 1,
+        "the transcript is held": 1,
+        "read from a held transcript": 1,
+        "read with a held transcript as the previous call": 1,
+        "the previous call's transcript is held": 1,
     }
 
 
-def test_the_validation_judges_a_transcript_no_command_has_judged_yet(conn):
+def test_the_validation_changes_no_table_and_names_the_command_that_checks_transcripts(
+    conn, capsys
+):
     market = Market(conn, last=date(2026, 5, 12))
     market.announce("NVDA", MONDAYS[0])
     save_call(conn, "NVDA", "2026Q2", datetime(2026, 4, 7, tzinfo=UTC), wrong=True)
     market.save_prices()
     as_before_the_logs(conn)
+    conn.commit()
+
+    assert validation.main([]) == 2
+
+    assert capsys.readouterr().err == (
+        "signals-validate: stored transcripts have not been checked by the present rule for held "
+        "ones; run `uv run signals-update` first\n"
+    )
+    assert not store.has_verdicts(conn)
+
+
+def test_a_transcript_stored_without_a_verdict_stops_the_validation(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    market.save_prices()
+    conn.execute(
+        "INSERT INTO earnings.transcripts (cik, fiscal_quarter, turns, fetched_at)"
+        """ VALUES (%s, '2026Q2', '[{"speaker": "", "title": "", "text": "Hi."}]', now())""",
+        (CIKS["NVDA"],),
+    )
+    conn.commit()
+
+    assert validation.main([]) == 2
+
+
+def test_the_notes_name_the_held_and_the_doubted_transcripts(conn, monkeypatch):
+    market = Market(conn, last=date(2026, 5, 12))
+    read_at = datetime(2026, 5, 2, tzinfo=UTC)
+    for ticker in ("NVDA", "AMD"):
+        market.announce(ticker, MONDAYS[0], read_at=read_at)
+        save_call(conn, ticker, "2026Q2", read_at - timedelta(days=1), wrong=ticker == "NVDA")
+    market.save_prices()
+    # The verdicts stand; a rule changed since would hold the other one too.
+    monkeypatch.setattr(store, "judge", lambda texts, _: [Verdict(HoldReason.TOO_SHORT)])
 
     assert validation.main([]) == 0
 
-    assert latest_report(conn).excluded == {"the transcript is of another call and is held": 1}
+    report = latest_report(conn)
+    assert [call.ticker for call in report.measured] == ["AMD"]
+    assert [note for note in report.notes if "transcript" in note.lower()] == [
+        "Held Transcripts, which are never used: NVDA 2026Q2 (the source sent another call's "
+        "transcript, as it calls itself a post-earnings or follow-up call).",
+        "Used although something speaks against the transcript, too little to hold it or found "
+        "only after its verdict, which stands: AMD 2026Q2 (the transcript is too short to be the "
+        "whole call, as it has under 20,000 characters).",
+    ]
+
+
+def test_a_reading_from_a_good_version_still_counts_when_a_held_one_replaced_it(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    good, read, bad = (datetime(2026, 5, day, tzinfo=UTC) for day in (1, 2, 3))
+    market.announce("NVDA", MONDAYS[0], read_at=read)
+    save_call(conn, "NVDA", "2026Q2", good, wrong=False)
+    save_call(conn, "NVDA", "2026Q2", bad, wrong=True)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert [call.ticker for call in latest_report(conn).measured] == ["NVDA"]
 
 
 @pytest.mark.parametrize(("minutes", "on_the_card"), [(-1, 1), (0, 0)])

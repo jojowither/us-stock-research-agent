@@ -1,5 +1,6 @@
 """Made-up Companies, calls and releases: a real transcript never enters git (ADR 0008)."""
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, LiteralString
@@ -9,6 +10,7 @@ import pytest
 
 from earnings_signals import store
 from earnings_signals.calls import Announcement, EpsResult, Transcript, Turn
+from earnings_signals.held_transcript import HoldReason, StoredText, Verdict
 from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.signals import (
     CallReading,
@@ -24,6 +26,7 @@ from stock_agent.db import Company
 CHIPCO = Company(cik=1, ticker="NVDA", name="Chipco (made up)")
 
 DELAY_QUOTE = "Two large customers asked us to move their orders into next year."
+OTHER_CALL = "Welcome to the post-earnings call with analysts."
 OUTLOOK_QUOTE = "We continue to expect revenue of about 100 million dollars next quarter."
 
 
@@ -53,7 +56,7 @@ def as_before_the_logs(conn: psycopg.Connection) -> None:
             cik, fiscal_quarter, reading FROM earnings.release_reading_log
             ORDER BY cik, fiscal_quarter, read_at DESC;
         DROP TABLE earnings.call_reading_log, earnings.release_reading_log,
-            earnings.source_history, earnings.transcript_verdicts;
+            earnings.source_history, earnings.transcript_verdicts CASCADE;
         DROP FUNCTION earnings.refuse_change;
         DROP FUNCTION earnings.keep_version CASCADE;
         ALTER TABLE earnings.eps_results DROP COLUMN fetched_at;
@@ -63,6 +66,41 @@ def as_before_the_logs(conn: psycopg.Connection) -> None:
 def call(quarter: str, *lines: str, ticker: str = "NVDA") -> Transcript:
     turns = [Turn(speaker="Pat Example", title="CEO", text=line) for line in lines]
     return Transcript(ticker=ticker, fiscal_quarter=quarter, turns=turns)
+
+
+def made_up_words(about: str, length: int) -> str:
+    """At least `length` characters that no other `about` shares."""
+    word = "".join(filter(str.isalnum, about))
+    return " ".join(f"{word}{n}" for n in range(length // (len(word) + 1) + 1))
+
+
+def whole_call(quarter: str, *lines: str, ticker: str = "NVDA") -> Transcript:
+    """A call as long as a real one, which the rule for held transcripts lets through."""
+    about = f"{ticker} {quarter}"
+    turns = [
+        Turn(speaker="Operator", title="Operator", text="Welcome to the earnings call."),
+        *call(quarter, *lines, ticker=ticker).turns,
+        Turn(speaker="Pat Example", title="CEO", text=made_up_words(f"{about} said", 14_000)),
+        Turn(speaker="Sam Example", title="Analyst, Example Bank", text="How are orders?"),
+        Turn(speaker="Pat Example", title="CEO", text=made_up_words(f"{about} asked", 9_000)),
+    ]
+    return Transcript(ticker=ticker, fiscal_quarter=quarter, turns=turns)
+
+
+@pytest.fixture(autouse=True)
+def short_calls_are_whole(request, monkeypatch) -> None:
+    """Most made-up calls are a few words long, and the rule would hold every one. In its
+    place stands one that only holds what OTHER_CALL opens; a test marked `hold_rule` gets the real
+    one."""
+
+    def judge(texts: Sequence[StoredText], _: Sequence[StoredText]) -> list[Verdict]:
+        return [
+            Verdict(HoldReason.FOLLOW_UP_CALL if text.turns[0].text == OTHER_CALL else None)
+            for text in texts
+        ]
+
+    if request.node.get_closest_marker("hold_rule") is None:
+        monkeypatch.setattr(store, "judge", judge)
 
 
 @pytest.fixture

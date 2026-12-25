@@ -28,8 +28,10 @@ STATES = {
     "not_asked_yet": "Transcript not asked for yet",
     "waiting_for_transcript": "Waits for its transcript",
     "no_transcript_expected": "No transcript expected",
-    "wrong_transcript": "Waits: the source sent another call",
-    "source_has_wrong_call": "The source has the wrong call",
+    "held_transcript": "Held transcript",
+    "held_for_good": "Held transcript",
+    "transcript_not_checked": "Transcript not checked yet",
+    "held_previous_transcript": "Score not shown: the previous call's transcript is held",
     "left_out": "Left out",
     OLDER_FORMAT: "Older format",
 }
@@ -108,6 +110,19 @@ class Release:
 
 
 @dataclass(frozen=True)
+class Hold:
+    """Why a transcript is held, so that a call has no score."""
+
+    fiscal_quarter: str
+    what: str
+    why: str
+
+    @property
+    def in_words(self) -> str:
+        return f"{self.what}, as {self.why}"
+
+
+@dataclass(frozen=True)
 class ListedCall:
     ticker: str
     name: str
@@ -116,6 +131,8 @@ class ListedCall:
     # Where the shares trade; None for a read call without a stored announcement.
     announced_at: datetime | None
     state: str
+    # The transcript that keeps the call from having a score, if one does.
+    hold: Hold | None
     # None unless the state is READ.
     reading: Reading | None
     # None when the previous fiscal quarter is not read.
@@ -126,6 +143,12 @@ class ListedCall:
     @property
     def is_unread(self) -> bool:
         return self.state not in (READ, OLDER_FORMAT)
+
+    @property
+    def state_in_words(self) -> str:
+        if self.hold is not None and self.state in ("held_transcript", "held_for_good"):
+            return f"Held: {self.hold.what}"
+        return STATES.get(self.state, readable(self.state))
 
 
 def readable(name: str) -> str:
@@ -159,6 +182,12 @@ def parse_published(body: dict[str, Any]) -> Published:
         reaction_days=body["reaction_days"],
         opening_gap=body["opening_gap"],
     )
+
+
+def parse_hold(body: dict[str, Any] | None) -> Hold | None:
+    if body is None:
+        return None
+    return Hold(str(body["fiscal_quarter"]), str(body["what"]), str(body["why"]))
 
 
 def parse_record(body: dict[str, Any]) -> Record:
@@ -215,6 +244,7 @@ def parse_listed_call(body: dict[str, Any]) -> ListedCall:
         fiscal_quarter=str(body["fiscal_quarter"]),
         announced_at=in_new_york(body["announced_at"]),
         state=str(body["state"]),
+        hold=parse_hold(body["hold"]),
         reading=parse_reading(body) if body["state"] == READ else None,
         previous_score=body["previous_score"],
         published=parse_published(body["published"]),
@@ -270,6 +300,9 @@ def csv_row(call: ListedCall, position_usd: int) -> dict[str, object]:
         "overwrote_an_earlier_reading": (
             None if record is None else record.overwrote_an_earlier_one
         ),
+        "held_transcript": (
+            None if call.hold is None else f"{call.hold.fiscal_quarter}: {call.hold.in_words}"
+        ),
     }
 
 
@@ -306,7 +339,7 @@ def table_row(call: ListedCall) -> dict[str, object]:
     return {
         "Company": f"{call.ticker} · {call.name}",
         "Announced": day_of(call.announced_at),
-        "State": STATES.get(call.state, readable(call.state)),
+        "State": call.state_in_words,
         "Score": None if reading is None else reading.score,
         "Previous score": NOT_THERE if call.previous_score is None else str(call.previous_score),
         "Flagged": NOT_THERE if reading is None else "Yes" if reading.flagged else "No",

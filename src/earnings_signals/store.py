@@ -1,11 +1,12 @@
 """Reading and writing the earnings tables. Every write runs in a transaction of its own (a
 savepoint inside an open one), so one Company's failure leaves the others' work in place."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 from importlib.resources import files
-from typing import Any
+from typing import Any, LiteralString
 
 import psycopg
 from psycopg import sql
@@ -21,11 +22,19 @@ from earnings_signals.calls import (
     Transcript,
     Turn,
 )
+from earnings_signals.held_transcript import (
+    RULE,
+    RULES,
+    HoldReason,
+    StoredText,
+    Verdict,
+    judge,
+    oldest_standing,
+)
 from earnings_signals.reading_log import LoggedReading, TranscriptVersions
 from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.signals import CallReading
 from earnings_signals.validation_report import ValidationReport
-from earnings_signals.wrong_call import RULE, HoldReason, why_held
 from stock_agent import db
 from stock_agent.db import DailyPrice
 from stock_agent.db import add_company as add_company
@@ -99,58 +108,142 @@ def save_transcript(
             ),
         )
         judge_transcripts(conn)
-    return why_held(transcript.turns)
+        row = conn.execute(
+            "SELECT held FROM earnings.checked_transcripts WHERE cik = %s AND fiscal_quarter = %s",
+            (cik, transcript.fiscal_quarter),
+        ).fetchone()
+    return None if row is None or row[0] is None else HoldReason(row[0])
 
 
 def judge_transcripts(conn: psycopg.Connection) -> None:
-    """Store the present rule's verdict on every transcript ever stored that has none yet; in a
-    database from before the rule, after bringing its schema up to date."""
-    if not _exists(conn, "earnings.transcript_verdicts"):
-        # Which comes back here.
-        apply_schema(conn)
+    """Store the present rule's verdict on every version of a transcript that has none yet, or one
+    that this rule judges again."""
+    unjudged = _texts(
+        conn,
+        "SELECT id, cik, fiscal_quarter, turns FROM earnings.transcript_versions"
+        " WHERE turns <> '[]' AND (rule IS NULL OR rule < %s)",
+        (oldest_standing(RULES),),
+    )
+    if not unjudged:
         return
-    unjudged = conn.execute(
-        """
-        SELECT DISTINCT ON (h.value_md5) h.value_md5, h.value -> 'turns'
-        FROM earnings.source_history h
-        WHERE h.source = 'transcripts' AND h.value IS NOT NULL AND (
-            SELECT v.rule FROM earnings.transcript_verdicts v
-            WHERE v.value_md5 = h.value_md5 ORDER BY v.id DESC LIMIT 1
-        ) IS DISTINCT FROM %s
-        """,
-        (RULE,),
-    ).fetchall()
-    for value_md5, raw in unjudged:
-        try:
-            held = why_held(_TURNS.validate_python(raw))
-        except ValidationError:
-            # In an older format, which whoever reads it reports.
-            continue
+    readable = {version: text for version, (_, text) in unjudged.items() if text is not None}
+    verdicts = dict(zip(readable, judge([*readable.values()], _stored_texts(conn)), strict=True))
+    for version in unjudged:
+        # One in an older format is not held: whoever reads it says what to do.
+        verdict = verdicts.get(version, Verdict(None))
         conn.execute(
-            "INSERT INTO earnings.transcript_verdicts (value_md5, rule, held) VALUES (%s, %s, %s)",
-            (value_md5, RULE, held),
+            "INSERT INTO earnings.transcript_verdicts (history_id, rule, rule_since, held)"
+            " VALUES (%s, %s, %s, %s)",
+            (version, RULE, RULES[RULE], verdict.held),
         )
+
+
+def _texts(
+    conn: psycopg.Connection, versions: LiteralString, params: Sequence[Any] = ()
+) -> dict[int, tuple[CallKey, StoredText | None]]:
+    """The texts of `versions`, a query for their id, cik, fiscal_quarter and turns, by id; None for
+    one in an older format."""
+    rows = conn.execute(
+        f"""
+        SELECT v.id, v.cik, c.ticker, c.name, v.fiscal_quarter, v.turns, a.release_text
+        FROM ({versions}) v JOIN companies c USING (cik)
+        LEFT JOIN earnings.announcements a USING (cik, fiscal_quarter)
+        ORDER BY v.id
+        """,
+        params,
+    ).fetchall()
+    found: dict[int, tuple[CallKey, StoredText | None]] = {}
+    for version, cik, ticker, name, quarter, raw, release in rows:
+        try:
+            turns = _TURNS.validate_python(raw)
+        except ValidationError:
+            text = None
+        else:
+            text = StoredText((cik, quarter), ticker, name, quarter, turns, release)
+        found[version] = (ticker, quarter), text
+    return found
+
+
+def _stored_texts(conn: psycopg.Connection) -> list[StoredText]:
+    """Those stored now, held or not."""
+    found = _texts(
+        conn,
+        "SELECT history_id AS id, cik, fiscal_quarter, turns FROM earnings.checked_transcripts"
+        " WHERE turns <> '[]'",
+    )
+    return [text for _, text in found.values() if text is not None]
+
+
+def are_transcripts_checked(conn: psycopg.Connection) -> bool:
+    """Whether every transcript stored now has a verdict that stands."""
+    if not has_verdicts(conn):
+        return False
+    row = conn.execute(
+        """
+        SELECT FROM earnings.checked_transcripts t
+        JOIN earnings.transcript_versions v ON v.id = t.history_id
+        WHERE t.turns <> '[]' AND (v.rule IS NULL OR v.rule < %s) LIMIT 1
+        """,
+        (oldest_standing(RULES),),
+    ).fetchone()
+    return row is None
+
+
+def has_verdicts(conn: psycopg.Connection) -> bool:
+    """False in a database from before transcripts were held, until a command migrates it."""
+    return _exists(conn, "earnings.checked_transcripts")
+
+
+def doubted_transcripts(conn: psycopg.Connection) -> dict[CallKey, HoldReason]:
+    """The calls whose transcript is used although something speaks against it: too little to hold
+    it, or found only since its verdict, which stands."""
+    usable = _texts(
+        conn,
+        "SELECT history_id AS id, cik, fiscal_quarter, turns FROM earnings.checked_transcripts"
+        " WHERE usable",
+    )
+    readable = [(key, text) for key, text in usable.values() if text is not None]
+    verdicts = judge([text for _, text in readable], _stored_texts(conn))
+    return {
+        key: reason
+        for (key, _), verdict in zip(readable, verdicts, strict=True)
+        if (reason := verdict.held or verdict.doubt) is not None
+    }
+
+
+def _transcripts(conn: psycopg.Connection) -> sql.SQL:
+    """A query for the stored transcripts, with whether each is `usable`. The only place here that
+    may read their table: every other query goes through this one, and cannot forget the hold. In a
+    database without verdicts none is usable."""
+    if has_verdicts(conn):
+        return sql.SQL("SELECT * FROM earnings.checked_transcripts")
+    return sql.SQL(
+        "SELECT cik, fiscal_quarter, turns, fetched_at, false AS usable,"
+        " CASE WHEN turns <> '[]' THEN 'not_checked' END AS held FROM earnings.transcripts"
+    )
 
 
 def transcript_versions(
     conn: psycopg.Connection, tickers: list[str] | None = None
 ) -> dict[CallKey, TranscriptVersions]:
     """The transcripts ever stored of each call of `tickers`, or of all Companies, by ticker and
-    Fiscal Quarter; empty in a database the next Ingestion has yet to migrate."""
-    if not _exists(conn, "earnings.transcript_verdicts"):
-        return {}
+    Fiscal Quarter."""
+    versions = (
+        sql.SQL("SELECT id, cik, fiscal_quarter, since, held FROM earnings.transcript_versions")
+        if has_verdicts(conn)
+        else sql.SQL(
+            "SELECT 0 AS id, cik, fiscal_quarter, fetched_at AS since, held FROM ({}) t"
+        ).format(_transcripts(conn))
+    )
     rows = conn.execute(
-        """
-        SELECT c.ticker, h.item, coalesce(h.fetched_at, h.recorded_at), v.held
-        FROM earnings.source_history h JOIN companies c USING (cik)
-        LEFT JOIN LATERAL (
-            SELECT held FROM earnings.transcript_verdicts
-            WHERE value_md5 = h.value_md5 ORDER BY id DESC LIMIT 1
-        ) v ON true
-        WHERE h.source = 'transcripts'
-            AND (%(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s))
-        ORDER BY h.id
-        """,
+        sql.SQL(
+            """
+            SELECT c.ticker, v.fiscal_quarter, v.since, v.held
+            FROM ({}) v JOIN companies c USING (cik)
+            WHERE %(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s)
+            ORDER BY v.id
+            """
+        ).format(versions),
         {"tickers": tickers},
     ).fetchall()
     found: dict[CallKey, list[tuple[datetime, HoldReason | None]]] = {}
@@ -163,26 +256,33 @@ def transcript_versions(
 def held_transcripts(
     conn: psycopg.Connection, tickers: list[str] | None = None
 ) -> dict[CallKey, HoldReason]:
-    """The calls whose stored transcript is held, and why. Everything else here treats it as not
-    there."""
-    return {
-        key: held
-        for key, versions in transcript_versions(conn, tickers).items()
-        if (held := versions.held) is not None
-    }
+    """The calls whose stored transcript is held, and why."""
+    rows = conn.execute(
+        sql.SQL(
+            """
+            SELECT c.ticker, t.fiscal_quarter, t.held
+            FROM ({}) t JOIN companies c USING (cik)
+            WHERE t.held IS NOT NULL
+                AND (%(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s))
+            ORDER BY c.ticker, t.fiscal_quarter DESC
+            """
+        ).format(_transcripts(conn)),
+        {"tickers": tickers},
+    ).fetchall()
+    return {(ticker, quarter): HoldReason(held) for ticker, quarter, held in rows}
 
 
 def find_transcript(
     conn: psycopg.Connection, ticker: str, quarter: FiscalQuarter
 ) -> Transcript | None:
     """The stored transcript, or None when there is none, the source had none or it is held."""
-    if (ticker, quarter) in held_transcripts(conn, [ticker]):
-        return None
     row = conn.execute(
-        """
-        SELECT t.turns FROM earnings.transcripts t JOIN companies c USING (cik)
-        WHERE c.ticker = %s AND t.fiscal_quarter = %s AND t.turns <> '[]'::jsonb
-        """,
+        sql.SQL(
+            """
+            SELECT t.turns FROM ({}) t JOIN companies c USING (cik)
+            WHERE c.ticker = %s AND t.fiscal_quarter = %s AND t.usable
+            """
+        ).format(_transcripts(conn)),
         (ticker, quarter),
     ).fetchone()
     if row is None:
@@ -194,21 +294,19 @@ def find_transcript(
 def transcript_checks(
     conn: psycopg.Connection, ticker: str
 ) -> dict[FiscalQuarter, tuple[bool, datetime]]:
-    """For each quarter asked for: whether the source had a transcript that is not held, and when
-    it was asked."""
+    """For each quarter asked for: whether a transcript that is not held is stored, and when the
+    source was asked."""
     rows = conn.execute(
-        """
-        SELECT t.fiscal_quarter, t.turns <> '[]'::jsonb, t.fetched_at
-        FROM earnings.transcripts t JOIN companies c USING (cik)
-        WHERE c.ticker = %s
-        """,
+        sql.SQL(
+            """
+            SELECT t.fiscal_quarter, t.usable, t.fetched_at
+            FROM ({}) t JOIN companies c USING (cik)
+            WHERE c.ticker = %s
+            """
+        ).format(_transcripts(conn)),
         (ticker,),
     ).fetchall()
-    held = held_transcripts(conn, [ticker])
-    return {
-        quarter: (found and (ticker, quarter) not in held, fetched_at)
-        for quarter, found, fetched_at in rows
-    }
+    return {quarter: (usable, fetched_at) for quarter, usable, fetched_at in rows}
 
 
 def save_announcement(conn: psycopg.Connection, cik: int, announcement: Announcement) -> None:
@@ -618,15 +716,15 @@ def calls_with_transcript(
 ) -> set[CallKey]:
     """The calls that `find_transcript` finds, by ticker and Fiscal Quarter."""
     rows = conn.execute(
-        """
-        SELECT c.ticker, t.fiscal_quarter
-        FROM earnings.transcripts t JOIN companies c USING (cik)
-        WHERE t.turns <> '[]'::jsonb
-            AND (%(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s))
-        """,
+        sql.SQL(
+            """
+            SELECT c.ticker, t.fiscal_quarter FROM ({}) t JOIN companies c USING (cik)
+            WHERE t.usable AND (%(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s))
+            """
+        ).format(_transcripts(conn)),
         {"tickers": tickers},
     ).fetchall()
-    return {(ticker, quarter) for ticker, quarter in rows} - held_transcripts(conn, tickers).keys()
+    return {(ticker, quarter) for ticker, quarter in rows}
 
 
 def add_release_failure(
@@ -675,8 +773,9 @@ def release_failures(
 
 
 def _exists(conn: psycopg.Connection, table: str) -> bool:
-    """Whether a table that came after the others is there. The API and a dry run read a database
-    whose schema is only brought up to date by the next Ingestion."""
+    """Whether a table or view that came after the others is there. The API, a dry run and
+    `signals-validate` read a database whose schema only the commands that store bring up to
+    date."""
     return conn.execute("SELECT to_regclass(%s)", (table,)).fetchone() != (None,)
 
 
@@ -745,21 +844,17 @@ def stored_calls(conn: psycopg.Connection) -> list[StoredCall]:
             sql.SQL(
                 """
                 SELECT c.ticker, fiscal_quarter, a.announced_at,
-                       coalesce(t.turns <> '[]'::jsonb, false) AS has_transcript,
+                       coalesce(t.usable, false) AS has_transcript,
                        r.cik IS NOT NULL AS has_reading
                 FROM earnings.announcements a
-                FULL JOIN earnings.transcripts t USING (cik, fiscal_quarter)
+                FULL JOIN ({}) t USING (cik, fiscal_quarter)
                 LEFT JOIN (SELECT DISTINCT cik, fiscal_quarter FROM ({}) log) r
                     USING (cik, fiscal_quarter)
                 JOIN companies c USING (cik)
                 ORDER BY c.ticker, fiscal_quarter DESC
                 """
-            ).format(_call_log(conn))
+            ).format(_transcripts(conn), _call_log(conn))
         ).fetchall()
-    held = held_transcripts(conn)
-    for row in rows:
-        if (row["ticker"], row["fiscal_quarter"]) in held:
-            row["has_transcript"] = False
     return [StoredCall.model_validate(row) for row in rows]
 
 

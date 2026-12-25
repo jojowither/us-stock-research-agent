@@ -1,5 +1,6 @@
 import type { LatestCalls } from "../api/api";
 import { Sentence } from "../Sentence";
+import { holdInWords } from "../words";
 
 export interface NotesProps {
   listing: LatestCalls;
@@ -20,6 +21,13 @@ export function Notes({ listing, industry, positionUsd }: NotesProps) {
         <p>
           <Sentence
             text={`No announcement is stored for ${unannounced.join(", ")}. \`uv run signals-update\` looks for new ones.`}
+          />
+        </p>
+      )}
+      {listing.held.length > 0 && (
+        <p>
+          <Sentence
+            text={`Held transcripts, which are never used: ${listing.held.map(({ ticker, hold }) => `${ticker} ${hold.fiscal_quarter} (${holdInWords(hold)})`).join("; ")}.`}
           />
         </p>
       )}

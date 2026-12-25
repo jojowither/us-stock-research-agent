@@ -127,18 +127,49 @@ CREATE TABLE IF NOT EXISTS earnings.source_history (
 );
 CREATE INDEX IF NOT EXISTS source_history_item ON earnings.source_history (source, cik, item, id);
 
--- What wrong_call.py said of each text, judged again under each new number of its rule. The newest
--- row of a text counts.
+-- What held_transcript.py said of each version of a transcript. A newer rule can judge it again; see
+-- VERDICTS_STAND_FROM there. The newest row of a version counts, and one without any is not usable.
 CREATE TABLE IF NOT EXISTS earnings.transcript_verdicts (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    value_md5 text NOT NULL,
+    history_id bigint NOT NULL REFERENCES earnings.source_history (id),
     rule integer NOT NULL,
+    -- The day this version of the rule came.
+    rule_since date NOT NULL,
     -- Why the transcript is held; null for one to use.
     held text,
     judged_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
-CREATE INDEX IF NOT EXISTS transcript_verdicts_text
-    ON earnings.transcript_verdicts (value_md5, id);
+CREATE INDEX IF NOT EXISTS transcript_verdicts_version
+    ON earnings.transcript_verdicts (history_id, id);
+
+-- Every version of every transcript, and whether it is held.
+CREATE OR REPLACE VIEW earnings.transcript_versions AS
+SELECT h.id, h.cik, h.item AS fiscal_quarter, h.value -> 'turns' AS turns,
+       coalesce(h.fetched_at, h.recorded_at) AS since, verdict.rule,
+       CASE
+           -- The source had none, or the row was removed.
+           WHEN coalesce(h.value -> 'turns', '[]') = '[]' THEN NULL
+           WHEN verdict.id IS NULL THEN 'not_checked'
+           ELSE verdict.held
+       END AS held
+FROM earnings.source_history h
+LEFT JOIN LATERAL (
+    SELECT id, rule, held FROM earnings.transcript_verdicts
+    WHERE history_id = h.id ORDER BY id DESC LIMIT 1
+) verdict ON true
+WHERE h.source = 'transcripts';
+
+-- What may be asked of the transcripts stored now: `usable` says whether there is one that is not
+-- held. Queries read this and not the table, so that none can forget the hold.
+CREATE OR REPLACE VIEW earnings.checked_transcripts AS
+SELECT t.cik, t.fiscal_quarter, t.turns, t.fetched_at, version.id AS history_id, version.held,
+       t.turns <> '[]' AND version.held IS NULL AS usable
+FROM earnings.transcripts t
+-- The trigger below stores a version with every transcript.
+CROSS JOIN LATERAL (
+    SELECT id, held FROM earnings.transcript_versions
+    WHERE cik = t.cik AND fiscal_quarter = t.fiscal_quarter ORDER BY id DESC LIMIT 1
+) version;
 
 -- The arguments: the column that names the item, then those that make up the value.
 CREATE OR REPLACE FUNCTION earnings.keep_version() RETURNS trigger

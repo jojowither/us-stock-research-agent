@@ -25,11 +25,13 @@ from earnings_signals.calls import (
 )
 from earnings_signals.checks import check_results, improvement_between, increment_of
 from earnings_signals.groups import VALIDATION_GROUP
+from earnings_signals.held_transcript import HoldReason, in_words
 from earnings_signals.reading_log import ChosenReading, Standing
 from earnings_signals.readings import (
     chosen_call_readings,
     chosen_release_readings,
     require_tables,
+    require_verdicts,
 )
 from earnings_signals.release_numbers import (
     COMPARED_WITHIN,
@@ -195,8 +197,10 @@ class Stored:
     trading_days: list[date]
     # Readings without an announcement of any date, so nobody knows when the call was.
     undated_readings: int
-    # The calls whose transcript is held, as it is of another call.
-    held: Collection[store.CallKey] = frozenset()
+    # The calls whose transcript is held, and why.
+    held: Mapping[store.CallKey, HoldReason] = field(default_factory=dict)
+    # Those whose transcript is used although something speaks against it.
+    doubted: Mapping[store.CallKey, HoldReason] = field(default_factory=dict)
     # Every version the sources gave, by ticker.
     source_versions: Mapping[store.Source, Mapping[str, list[store.SourceVersion]]] = field(
         default_factory=dict
@@ -248,8 +252,7 @@ def _now() -> datetime:
 def _validate(conn: psycopg.Connection) -> str:
     """Store a new Validation Report. Returns its summary; raises Failure."""
     require_tables(conn)
-    # Every stored transcript is then judged by the present rule, whichever command ran before.
-    store.judge_transcripts(conn)
+    require_verdicts(conn)
     try:
         stored = _load(conn)
         made = _decision_made(conn)
@@ -269,7 +272,15 @@ def _validate(conn: psycopg.Connection) -> str:
         )
     calls, excluded = measure(stored)
     known = known_calls(stored, calls)
-    report = build_report(calls, excluded, _now(), announced_calls(stored), known, made)
+    report = build_report(
+        calls,
+        excluded,
+        _now(),
+        announced_calls(stored),
+        known,
+        made,
+        _transcript_notes(stored),
+    )
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
 
@@ -320,7 +331,8 @@ def _load(conn: psycopg.Connection) -> Stored:
         closes={ticker: closes_of(days) for ticker, days in prices.items()},
         trading_days=sorted({day for days in prices.values() for day in days}),
         undated_readings=len(readings.keys() - dated),
-        held=store.held_transcripts(conn, tickers).keys(),
+        held=store.held_transcripts(conn, tickers),
+        doubted=store.doubted_transcripts(conn),
         source_versions={source: store.source_versions(conn, source) for source in store.Source},
     )
 
@@ -598,8 +610,8 @@ NOT_COUNTED = {
     Standing.OTHER_INSTRUCTIONS: "read under other instructions",
     Standing.RELEASE_REPLACED: "read with a release replaced since",
     Standing.MISSED_A_TEXT: "read without a text that is stored by now",
-    Standing.WRONG_CALL: "read from another call's transcript",
-    Standing.WRONG_PREVIOUS_CALL: "read with another call's transcript as the previous call",
+    Standing.HELD_TRANSCRIPT: "read from a held transcript",
+    Standing.HELD_PREVIOUS_TRANSCRIPT: "read with a held transcript as the previous call",
 }
 
 
@@ -609,9 +621,10 @@ def _usable_reading(
     """The call's reading that counts, alone and as it was chosen; raises Unmeasurable when
     there is none the validation may use."""
     ticker, quarter = announcement.ticker, announcement.fiscal_quarter
-    if (ticker, quarter) in stored.held:
-        raise Unmeasurable("the transcript is of another call and is held")
     chosen = stored.readings.get((ticker, quarter))
+    # One made from a good version still counts.
+    if (ticker, quarter) in stored.held and not (chosen is not None and chosen.counts):
+        raise Unmeasurable("the transcript is held")
     if chosen is None:
         raise Unmeasurable("no reading")
     if chosen.reading is None:
@@ -625,7 +638,7 @@ def _usable_reading(
         raise Unmeasurable("no earnings release to compare with")
     if not chosen.reading.had_previous_call:
         if (ticker, previous_quarter(quarter)) in stored.held:
-            raise Unmeasurable("the previous call's transcript is of another call and is held")
+            raise Unmeasurable("the previous call's transcript is held")
         raise Unmeasurable("no previous call to compare with")
     return chosen.reading, chosen
 
@@ -735,6 +748,7 @@ def build_report(
     announced: Sequence[AnnouncedCall],
     known: Sequence[KnownCall],
     made: DecisionMade | None,
+    transcript_notes: Sequence[str] = (),
 ) -> ValidationReport:
     """`known` says since when the stopping rule may use each call; `made` is the decision an
     earlier report holds."""
@@ -776,7 +790,12 @@ def build_report(
         measured=sorted(
             (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
         ),
-        notes=[*_notes(calls), *_check_notes(checks, results), *NOT_CORRECTED_FOR],
+        notes=[
+            *_notes(calls),
+            *transcript_notes,
+            *_check_notes(checks, results),
+            *NOT_CORRECTED_FOR,
+        ],
         increment=increment_of(results),
         card=card(comparisons=0),
         coverage=coverage_of(announced),
@@ -951,6 +970,23 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "A Check that measures fewer calls than the main result differs from it in its calls too, "
         "not only in its rule.",
     ]
+
+
+def _transcript_notes(stored: Stored) -> list[str]:
+    def named(reasons: Mapping[store.CallKey, HoldReason]) -> str:
+        return "; ".join(
+            f"{ticker} {quarter} ({in_words(reason)})"
+            for (ticker, quarter), reason in sorted(reasons.items())
+            if ticker in stored.announcements
+        )
+
+    notes = [f"Held Transcripts, which are never used: {named(stored.held) or 'none'}."]
+    if doubted := named(stored.doubted):
+        notes.append(
+            "Used although something speaks against the transcript, too little to hold it or found "
+            f"only after its verdict, which stands: {doubted}."
+        )
+    return notes
 
 
 # A note names the calls it counts up to this many.

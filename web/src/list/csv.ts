@@ -5,6 +5,7 @@ import {
   type Column,
   csvOf,
   floatOrNull,
+  held,
   inNewYork,
   kinds,
   known,
@@ -63,6 +64,7 @@ const columnsFor = (positionUsd: number): Column<ListedCall>[] => [
     "overwrote_an_earlier_reading",
     ({ record }) => record && truth(record.overwrote_an_earlier_one),
   ],
+  ["held_transcript", held],
 ];
 
 /** Every column of every call. */

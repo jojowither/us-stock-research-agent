@@ -72,3 +72,4 @@ reportMatchNotExhaustive = "error"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["hold_rule: judge transcripts by the real rule, not by the stand-in for short calls"]

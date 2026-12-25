@@ -11,11 +11,13 @@ from api_client import ApiFailed, NothingYet, fetch, plain, sentence
 from listed_calls import (
     READ,
     TAIWAN,
+    Hold,
     ListedCall,
     Published,
     Record,
     day_of,
     in_new_york,
+    parse_hold,
     parse_listed_call,
     parse_published,
     parse_record,
@@ -47,10 +49,13 @@ NEXT_STEPS = {
     "and reads the call once it is there.",
     "no_transcript_expected": "No transcript is expected any more: the source is not asked again "
     "after at least two empty answers, the last of them 30 days or more after the announcement.",
-    "wrong_transcript": "The source sent the transcript of another call, not of the earnings call. "
-    "It is held and never read. `uv run signals-update` asks for the right one.",
-    "source_has_wrong_call": "The source has the wrong call: it keeps sending the transcript of "
-    "another one, and is not asked again. This call cannot be read.",
+    "held_transcript": "{held} `uv run signals-update` asks the source for the right one.",
+    "held_for_good": "{held} The source kept sending such a one and is not asked again, so this "
+    "call cannot be read.",
+    "transcript_not_checked": "Its transcript is stored but not checked yet, so it is not used. "
+    "`uv run signals-update` checks it.",
+    "held_previous_transcript": "This call was read with a held transcript as the previous call, "
+    "so its score is not shown. {held} `uv run signals-update` reads the call again.",
     "left_out": "It is left out of the usual reading, because it is too old for the validation or "
     "its previous call is no longer fetched. `uv run signals-read {ticker} --quarter {quarter}` "
     "reads it.",
@@ -115,6 +120,8 @@ class Listing:
     flag_score: int
     weights: dict[str, int]
     unreadable: int
+    # Of any quarter, by ticker.
+    held: list[tuple[str, Hold]]
 
 
 def parse_quote(body: dict[str, Any]) -> Quote:
@@ -166,6 +173,11 @@ def parse_listing(body: dict[str, Any]) -> Listing:
         flag_score=int(body["flag_score"]),
         weights={str(kind): int(weight) for kind, weight in body["weights"].items()},
         unreadable=int(body["unreadable"]),
+        held=[
+            (str(call["ticker"]), hold)
+            for call in body["held"]
+            if (hold := parse_hold(call["hold"])) is not None
+        ],
     )
 
 
@@ -316,11 +328,17 @@ def summary(call: Call) -> str:
     return f"{call.fiscal_quarter} · Announced {call.announced} · Caution score {call.score}{flag}"
 
 
+def held_sentence(hold: Hold) -> str:
+    return f"The transcript of {hold.fiscal_quarter} is held: {hold.in_words}."
+
+
 def show_unread(listed: ListedCall, position_usd: int) -> None:
     st.caption(f"{listed.fiscal_quarter} · Announced {day_of(listed.announced_at)} · No score yet")
     st.info(
         NEXT_STEPS.get(listed.state, readable(listed.state)).format(
-            ticker=listed.ticker, quarter=listed.fiscal_quarter
+            ticker=listed.ticker,
+            quarter=listed.fiscal_quarter,
+            held="" if listed.hold is None else held_sentence(listed.hold),
         )
     )
     previous = "not known" if listed.previous_score is None else listed.previous_score
@@ -328,7 +346,7 @@ def show_unread(listed: ListedCall, position_usd: int) -> None:
     show_published(listed.published, position_usd, outlook=None)
 
 
-def show_company(listed: ListedCall, position_usd: int) -> None:
+def show_company(listed: ListedCall, held: list[Hold], position_usd: int) -> None:
     st.subheader(plain(f"{listed.name} ({listed.ticker})"), anchor=False)
     if listed.state != READ:
         show_unread(listed, position_usd)
@@ -347,6 +365,9 @@ def show_company(listed: ListedCall, position_usd: int) -> None:
     for call in calls:
         with st.expander(summary(call)):
             show_call(call, position_usd)
+    for hold in held:
+        if hold.fiscal_quarter != listed.fiscal_quarter:
+            st.markdown(f"{hold.fiscal_quarter} · No score. {held_sentence(hold)}")
 
 
 def show_progress(industries: list[Industry]) -> None:
@@ -425,8 +446,15 @@ def show_page() -> None:
             f"No announcement is stored for {', '.join(unannounced)}. "
             "`uv run signals-update` looks for new ones."
         )
+    if listing.held:
+        named = "; ".join(
+            f"{t} {hold.fiscal_quarter} ({hold.in_words})" for t, hold in listing.held
+        )
+        st.caption(f"Held transcripts, which are never used: {named}.")
     if calls:
-        show_company(choose_company(calls), position_usd)
+        listed = choose_company(calls)
+        held = [hold for ticker, hold in listing.held if ticker == listed.ticker]
+        show_company(listed, held, position_usd)
     elif "company" in st.session_state:
         # Set again, or Streamlit forgets the choice while its list is not shown.
         st.session_state["company"] = st.session_state["company"]

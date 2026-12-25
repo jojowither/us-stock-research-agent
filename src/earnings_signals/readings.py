@@ -111,6 +111,12 @@ def instructions_hash() -> str:
     return hashlib.sha256(f"{reading_instructions()}\n{schema}".encode()).hexdigest()[:12]
 
 
+NOT_CHECKED = (
+    "stored transcripts have not been checked by the present rule for held ones; run "
+    "`uv run signals-update` first"
+)
+
+
 def valid_quarter(value: str | None) -> FiscalQuarter | None:
     """The --quarter argument, None when it was not given; raises Failure."""
     if value is None:
@@ -148,6 +154,12 @@ def from_database[T](
         raise Failure(str(error), setup=True) from error
     except psycopg.Error as error:
         raise Failure(f"the database could not {doing} ({first_line(error)})") from error
+
+
+def require_verdicts(conn: psycopg.Connection) -> None:
+    """For a command that stores nothing of its own before it uses transcripts. Raises Failure."""
+    if not store.are_transcripts_checked(conn):
+        raise Failure(NOT_CHECKED, setup=True)
 
 
 def stored_calls(conn: psycopg.Connection, quarter: FiscalQuarter | None) -> list[StoredCall]:

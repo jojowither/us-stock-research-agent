@@ -55,6 +55,7 @@ from earnings_signals.readings import (
     instructions_hash,
     reading_instructions,
     require_tables,
+    require_verdicts,
     stored_calls,
     valid_quarter,
 )
@@ -539,8 +540,11 @@ def read_stored_calls(
         conn.autocommit = True
         try:
             require_tables(conn)
-            if not dry_run and output is None:
-                # Fails before a reading is paid for that could not be stored.
+            if dry_run:
+                require_verdicts(conn)
+            else:
+                # Judges the transcripts too, and fails before a reading is paid for that could not
+                # be stored.
                 store.apply_schema(conn)
             known = stored_calls(conn, quarter)
             missing = _without_transcript(known, tickers, quarter)

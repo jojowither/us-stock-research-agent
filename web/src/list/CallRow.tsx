@@ -74,6 +74,7 @@ function stateBeside(call: ListedCall, now: Date): string {
         timelinessInShort(call, now) ?? "Read",
       ].join(". ");
     case "older_format":
+    case "held_previous_transcript":
       return "To be read again";
     case "waiting_for_transcript":
     case "no_transcript_expected":

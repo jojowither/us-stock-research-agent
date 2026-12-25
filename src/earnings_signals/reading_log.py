@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 
+from earnings_signals.held_transcript import HoldReason
 from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.returns import is_in_time
 from earnings_signals.signals import CallReading
-from earnings_signals.wrong_call import HoldReason
 
 
 class Standing(StrEnum):
@@ -21,14 +21,16 @@ class Standing(StrEnum):
     RELEASE_REPLACED = "release_replaced"
     # Made without the previous call or the release, which is stored by now.
     MISSED_A_TEXT = "missed_a_text"
-    # Made from a held transcript, which is of another call; see wrong_call.py.
-    WRONG_CALL = "wrong_call"
-    # Made with a held transcript as the previous call.
-    WRONG_PREVIOUS_CALL = "wrong_previous_call"
+    # Made from a Held Transcript; see held_transcript.py.
+    HELD_TRANSCRIPT = "held_transcript"
+    # Made with one as the previous call.
+    HELD_PREVIOUS_TRANSCRIPT = "held_previous_transcript"
 
 
+# Such a reading is never shown: its score rests on a text that is not what it was taken for.
+RESTS_ON_A_HELD_ONE = frozenset({Standing.HELD_TRANSCRIPT, Standing.HELD_PREVIOUS_TRANSCRIPT})
 # The reading says nothing against the call's own texts, so the call is read again unasked.
-READ_AGAIN = frozenset({Standing.MISSED_A_TEXT, Standing.WRONG_CALL, Standing.WRONG_PREVIOUS_CALL})
+READ_AGAIN = RESTS_ON_A_HELD_ONE | {Standing.MISSED_A_TEXT}
 
 
 @dataclass(frozen=True)
@@ -38,18 +40,13 @@ class TranscriptVersions:
 
     versions: Sequence[tuple[datetime, HoldReason | None]] = ()
 
-    @property
-    def held(self) -> HoldReason | None:
-        """Why the one stored now is held."""
-        return self.versions[-1][1] if self.versions else None
-
-    def was_held_at(self, moment: datetime) -> bool:
-        """Whether a reading made then used a held one. The first known one is taken for those
+    def held_at(self, moment: datetime) -> HoldReason | None:
+        """Why the one a reading made then used is held. The first known one is taken for those
         before it, whose texts were not kept."""
         if not self.versions:
-            return False
+            return None
         there = [held for since, held in self.versions if since <= moment]
-        return (there[-1] if there else self.versions[0][1]) is not None
+        return there[-1] if there else self.versions[0][1]
 
 
 NONE_STORED = TranscriptVersions()
@@ -76,6 +73,8 @@ class ChosenReading[Reading: (CallReading, ReleaseReading)]:
     standing: Standing
     # Readings stored of the same call or release, this one included.
     made: int
+    # Why the transcript it rests on is held; see RESTS_ON_A_HELD_ONE.
+    held: HoldReason | None = None
 
     @property
     def reading(self) -> Reading | None:
@@ -119,12 +118,20 @@ def choose_reading[Reading: (CallReading, ReleaseReading)](
 
     No deadline is needed: the earliest reading made before it, or else the earliest made after
     it, is the earliest of all. A later one takes its place only when the texts stored of the call
-    changed or one of them is held, never because of what either reading says."""
+    changed or one of them is held, never because of what either reading says. One made with the
+    previous call goes before those made without it, which can count again when that call's
+    good transcript is replaced by a held one or by none."""
 
     def standing(logged: LoggedReading[Reading]) -> Standing:
         reading = logged.reading
-        if transcripts.was_held_at(logged.read_at):
-            return Standing.WRONG_CALL
+        if transcripts.held_at(logged.read_at):
+            return Standing.HELD_TRANSCRIPT
+        if (
+            isinstance(reading, CallReading)
+            and reading.had_previous_call
+            and previous_transcripts.held_at(logged.read_at)
+        ):
+            return Standing.HELD_PREVIOUS_TRANSCRIPT
         if reading is None:
             return Standing.OLDER_FORMAT
         if reading.model != model:
@@ -138,17 +145,11 @@ def choose_reading[Reading: (CallReading, ReleaseReading)](
             or (not reading.had_previous_call and previous_call_stored)
         ):
             return Standing.MISSED_A_TEXT
-        if (
-            isinstance(reading, CallReading)
-            and reading.had_previous_call
-            and previous_transcripts.was_held_at(logged.read_at)
-        ):
-            return Standing.WRONG_PREVIOUS_CALL
         return Standing.COUNTS
 
     def worth_showing(logged: LoggedReading[Reading]) -> tuple[bool, bool, bool, bool, datetime]:
         reading = logged.reading
-        of_the_call = standing(logged) is not Standing.WRONG_CALL
+        of_the_call = standing(logged) is not Standing.HELD_TRANSCRIPT
         read_again = standing(logged) in READ_AGAIN
         of_stored = reading is not None and _is_of_release(reading, release_accession)
         return of_the_call, read_again, reading is not None, of_stored, logged.read_at
@@ -157,10 +158,22 @@ def choose_reading[Reading: (CallReading, ReleaseReading)](
         return None
     counting = [logged for logged in readings if standing(logged) is Standing.COUNTS]
     if counting:
-        chosen = min(counting, key=lambda logged: logged.read_at)
+        complete = [
+            logged
+            for logged in counting
+            if previous_transcripts.versions
+            and isinstance(logged.reading, CallReading)
+            and logged.reading.had_previous_call
+        ]
+        chosen = min(complete or counting, key=lambda logged: logged.read_at)
     else:
         chosen = max(readings, key=worth_showing)
-    return ChosenReading(chosen, standing(chosen), len(readings))
+    found = standing(chosen)
+    held = {
+        Standing.HELD_TRANSCRIPT: transcripts,
+        Standing.HELD_PREVIOUS_TRANSCRIPT: previous_transcripts,
+    }.get(found, NONE_STORED)
+    return ChosenReading(chosen, found, len(readings), held.held_at(chosen.read_at))
 
 
 def _is_of_release(reading: CallReading | ReleaseReading, accession: str | None) -> bool:

@@ -5,6 +5,7 @@ import type {
   ComingCall,
   ComingCalls,
   Freshness,
+  Hold,
   LatestCalls,
   ListedCall,
   PublishedNumbers,
@@ -75,6 +76,7 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     fiscal_quarter: "2026Q4",
     announced_at: "2027-01-26T21:05:00Z",
     state: "read",
+    hold: null,
     caution_score: 0,
     flagged: false,
     signals: [],
@@ -94,6 +96,13 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     ...changes,
   };
 }
+
+export const HOLD: Hold = {
+  fiscal_quarter: "2026Q4",
+  reason: "no_prepared_remarks",
+  what: "the source sent another call's transcript",
+  why: "it has few words before the questions",
+};
 
 export const unread = (state: Exclude<ListedCall["state"], "read">): Partial<ListedCall> => ({
   state,
@@ -131,6 +140,7 @@ export function listing(changes: Partial<LatestCalls> = {}): LatestCalls {
     ],
     hand_check: null,
     unreadable: 0,
+    held: [],
     calls: [listedCall()],
     ...changes,
   };

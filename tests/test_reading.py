@@ -7,10 +7,18 @@ import pytest
 import yaml
 from google.auth.exceptions import RefreshError, TransportError
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from psycopg.types.json import Jsonb
 from pydantic_ai.exceptions import ModelAPIError, ModelConnectionError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, as_before_the_logs, call, change_log
+from signals_fixtures import (
+    DELAY_QUOTE,
+    OTHER_CALL,
+    OUTLOOK_QUOTE,
+    as_before_the_logs,
+    call,
+    change_log,
+)
 from test_release_reader import figures, money, outlook
 
 from earnings_signals import reading as reading_module
@@ -785,8 +793,8 @@ def test_a_database_from_before_the_log_is_brought_up_to_date_before_anything_is
         conn.execute("DELETE FROM earnings.readings WHERE fiscal_quarter = '2027Q3'")
     gemini = FakeGemini(found())
 
-    assert read(gemini, "--dry-run") == 0
-    assert "Would read 1 call," in capfd.readouterr().out
+    assert read(gemini, "--dry-run") == 2
+    assert "run `uv run signals-update` first" in capfd.readouterr().err
     assert read(gemini) == 0
 
     assert len(gemini.requests) == 1
@@ -1042,6 +1050,21 @@ def test_output_writes_the_same_calls_to_a_file_and_stores_nothing(
     assert [r.fiscal_quarter for r in written] == ["2027Q2", "2027Q3"]
     assert {r.model for r in written} == {"other-model"}
     assert readings(three_calls) == before
+
+
+def test_output_judges_an_unchecked_transcript_before_it_reads_it(three_calls, tmp_path):
+    with psycopg.connect(three_calls) as conn:
+        # As a version from before the rule stores one.
+        conn.execute(
+            "UPDATE earnings.transcripts SET turns = %s WHERE fiscal_quarter = '2027Q3'",
+            (Jsonb([{"speaker": "", "title": "", "text": OTHER_CALL}]),),
+        )
+    gemini = FakeGemini(found())
+
+    assert read(gemini, "--output", str(tmp_path / "local" / "out.yaml")) == 0
+
+    assert gemini.requests
+    assert not any(OTHER_CALL in request for request in gemini.requests)
 
 
 def test_output_never_replaces_a_file(three_calls, tmp_path, capfd):

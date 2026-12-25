@@ -101,15 +101,15 @@ Said of a Call Signal that neither the Earnings Release nor the previous Earning
 _Avoid_: Surprise, change
 
 **Held Transcript**:
-A stored transcript of another call than the Earnings Call it was sent for, recognised by its text alone. It is kept with the reason, but counts as not there: it is never read, compared with or measured.
-_Avoid_: Deleted, rejected, invalid transcript
+A stored transcript that is not the whole Earnings Call it was sent for: another call, or only a part. It is recognised by texts alone and kept with the reason, but counts as not there: it is never read, compared with or measured, and no score rests on it.
+_Avoid_: Wrong, deleted, rejected, invalid transcript
 
 **Call Reading**:
 Every Call Signal a model found in one Earnings Call. It holds no price and no opinion on the share. A call read again has several, and none is ever changed or removed.
 _Avoid_: Analysis, summary, rating
 
 **Reading That Counts**:
-The one Call Reading or Release Reading of a call that is shown and measured: the earliest made by the validated model, under the current instructions, from the release stored now and with every text stored now. A later one takes its place only when a text it was made without is stored since, or its release is replaced. While a text stays missing, a reading made without it counts, and what was missing is named.
+The one Call Reading or Release Reading of a call that is shown and measured: the earliest made by the validated model, under the current instructions, from the release stored now and with every text stored now. A later one takes its place only when a text it was made without is stored since, its release is replaced, or a transcript it was made from is a Held Transcript. While a text stays missing, a reading made without it counts, and what was missing is named.
 _Avoid_: Latest reading, current reading, final reading
 
 **Release Reading**:

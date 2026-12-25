@@ -9,12 +9,12 @@ from decimal import Decimal
 import httpx
 import psycopg
 import pytest
-from signals_fixtures import call
+from signals_fixtures import OTHER_CALL, call
 
 from earnings_signals import call_ingestion, store
 from earnings_signals.calls import EASTERN, Announcement, EpsResult, Transcript, previous_quarter
 from earnings_signals.groups import Group, companies
-from earnings_signals.wrong_call import HoldReason
+from earnings_signals.held_transcript import HoldReason
 from stock_agent.db import Company
 
 KEY = "TESTKEY123"
@@ -1269,9 +1269,6 @@ def test_a_company_announcing_past_the_calendar_fails_alone(nvidia, run, source,
     assert source.asked[0] == "NVDA 2027Q3"
 
 
-OTHER_CALL = "Welcome to the post-earnings call with analysts."
-
-
 def test_a_transcript_of_another_call_is_held_and_asked_for_until_the_giving_up_rule(
     earnings_database, run, source, capsys
 ):
@@ -1280,7 +1277,10 @@ def test_a_transcript_of_another_call_is_held_and_asked_for_until_the_giving_up_
     assert run("OKLO") == 0
     out = capsys.readouterr().out
     assert out.startswith("stored 0 transcripts and ")
-    assert out.endswith("; held as the transcript of another call: OKLO 2027Q3\n")
+    assert out.endswith(
+        "; held and not used: OKLO 2027Q3 (the source sent another call's transcript, as it calls "
+        "itself a post-earnings or follow-up call)\n"
+    )
     with psycopg.connect(earnings_database) as conn:
         assert store.held_transcripts(conn) == {("OKLO", "2027Q3"): HoldReason.FOLLOW_UP_CALL}
         assert store.find_transcript(conn, "OKLO", "2027Q3") is None
