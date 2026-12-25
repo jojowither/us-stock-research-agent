@@ -42,9 +42,9 @@ ZERO_CAVEAT = "An interval that includes zero shows no difference."
 FIRST_CHECKS = list(Check)[:3]
 
 
-def checks(*improvements: dict, calls: int = 40) -> list[dict]:
+def checks(*improvements: dict, calls: int = 40, used: int = 7) -> list[dict]:
     return [
-        {"check": check.value, "calls": calls, "improvement": changed}
+        {"check": check.value, "calls": calls, "used": used, "improvement": changed}
         for check, changed in zip(FIRST_CHECKS, improvements, strict=True)
     ]
 
@@ -104,11 +104,46 @@ def test_the_checks_stand_below_the_main_answer(api):
 
 
 def test_every_check_has_a_name_on_the_page(api):
-    every = [{"check": check.value, "calls": 0, "improvement": UNMEASURED} for check in Check]
+    every = [
+        {"check": check.value, "calls": 0, "used": 0, "improvement": UNMEASURED} for check in Check
+    ]
 
     (table,) = (element.value for element in open_report(api, checks=every).table)
 
     assert list(table["Check"])[3:] == ["New-period outlook", "Earnings per share from the release"]
+
+
+def test_a_check_that_used_nothing_is_not_compared_with_the_main_result(api):
+    # The third is the main result again: the same change, but nothing was tested.
+    unused = checks(HELPED, HURT, HELPED)
+    unused[2]["used"] = 0
+
+    page = open_report(api, improvements=[HELPED], checks=unused)
+
+    (table,) = (element.value for element in page.table)
+    assert list(table["Calls tested"]) == [7, 7, 0]
+    assert list(table["Change in spread"]) == ["+0.60", "-0.70", "Nothing tested yet"]
+    assert list(table["95% interval"])[2] == "–"
+    shown = words(page)
+    assert "main result: 1 of the 2 that can be compared; 1 cannot." in shown
+    assert "differs from it in its calls too, not only in its rule" in shown
+
+
+def test_checks_that_all_used_nothing_are_not_compared(api):
+    page = open_report(api, improvements=[HELPED], checks=checks(HELPED, HELPED, HELPED, used=0))
+
+    shown = words(page)
+    assert "None of the checks can be compared" in shown
+    assert "tested nothing yet" in shown
+    assert ZERO_CAVEAT not in shown
+
+
+def test_an_estimate_without_a_reported_figure_is_in_the_csv(measured_calls):
+    only = measured(eps={"reported": None, "estimated": "1.00"}, release_eps="0.90")
+    (row,) = rows_of(measured_calls, only | {"release_eps_basis": "non_gaap"})
+
+    assert (row["eps_reported"], row["eps_estimated"]) == ("", "1.00")
+    assert (row["eps_from_release"], row["eps_from_release_basis"]) == ("0.90", "non_gaap")
 
 
 def test_a_check_below_the_minimum_shows_its_counts_only(api):

@@ -87,7 +87,8 @@ class PublishedNumbers(BaseModel):
     opening_gap: float | None = Field(
         default=None,
         description="The part of the reaction that was over before anyone could trade on the "
-        "news: percent from its starting close to the next open. Null when it is not known.",
+        "news: percent from its starting close to the next open. Null when it is not known, and "
+        "when the release came while the market was open.",
     )
     reported_earlier: bool = Field(
         default=False,

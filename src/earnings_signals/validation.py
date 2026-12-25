@@ -14,8 +14,8 @@ from pydantic import ValidationError
 
 from earnings_signals import macro_events, store
 from earnings_signals.calls import (
+    EPS_MATCH_DAYS,
     Announcement,
-    EpsAgainstEstimate,
     EpsResult,
     FiscalQuarter,
     eastern_date,
@@ -27,12 +27,13 @@ from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.readings import instructions_hash, require_tables
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_numbers import (
+    EpsBasis,
     OutlookState,
     next_quarter_change,
     outlook_state,
     release_eps,
 )
-from earnings_signals.release_reading import ReleaseReading, current_reading
+from earnings_signals.release_reading import FigureName, ReleaseReading, current_reading
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
@@ -73,6 +74,7 @@ from earnings_signals.validation_report import (
     Rule,
     RuleResult,
     SignalSeen,
+    StoredEps,
     ValidationReport,
     Weeks,
 )
@@ -305,9 +307,9 @@ def _measure_call(
     baseline = baseline_avoids(eps, reading.release_guidance, reaction.relative)
 
     outlook = outlook_state(reading.release_guidance, release)
-    change = next_quarter_change(release)
-    outlook_warns = new_period_outlook_warns(outlook, change)
+    outlook_warns = new_period_outlook_warns(outlook, release)
     own_eps = release_eps(release)
+    estimate = _stored_estimate(stored.eps_results[ticker], announced_on, eps_result)
 
     announced_peers = {
         peer
@@ -346,11 +348,14 @@ def _measure_call(
             SignalSeen(kind=signal.kind, new_in_call=signal.new_in_call)
             for signal in reading.signals
         ],
-        eps=None if eps is None else EpsAgainstEstimate(reported=eps[0], estimated=eps[1]),
+        eps=None
+        if estimate is None
+        else StoredEps(reported=None if eps is None else eps[0], estimated=estimate),
         release_guidance=reading.release_guidance,
         outlook=outlook,
-        next_quarter_change=change,
+        next_quarter_change=next_quarter_change(release),
         release_eps=own_eps,
+        release_eps_basis=_release_eps_basis(release),
         reaction=reaction.own,
         reaction_vs_peers=reaction.relative,
         caution_score=caution_score(reading),
@@ -361,7 +366,7 @@ def _measure_call(
         avoided_with_release_eps=None
         if own_eps is None
         else baseline_avoids(
-            None if eps is None else (own_eps, eps[1]),
+            None if estimate is None else (own_eps, estimate),
             reading.release_guidance,
             reaction.relative,
         ),
@@ -442,6 +447,37 @@ def _usable_release_reading(
     return reading
 
 
+def _gives_next_quarter_revenue(release: ReleaseReading) -> bool:
+    """Whether the model found an outlook for it, also one that was refused."""
+    name = FigureName.NEXT_QUARTER_REVENUE
+    return name in release.refused or release.figure(name) is not None
+
+
+def _release_eps_basis(release: ReleaseReading | None) -> EpsBasis | None:
+    """Which figure `release_eps` takes."""
+    if release is None or release_eps(release) is None:
+        return None
+    return EpsBasis.GAAP if release.eps_non_gaap is None else EpsBasis.NON_GAAP
+
+
+def _stored_estimate(
+    results: Sequence[EpsResult], announced_on: date, matched: EpsResult | None
+) -> Decimal | None:
+    """The estimate the main baseline uses, or else the nearest one stored without a reported
+    figure, which only the Check with the release's own EPS can use."""
+    if matched is not None:
+        return matched.estimated_eps
+    near = [
+        (abs(result.reported_on - announced_on), result.estimated_eps)
+        for result in results
+        if result.estimated_eps is not None
+    ]
+    distance, estimate = min(near, default=(None, None))
+    if distance is None or distance > timedelta(days=EPS_MATCH_DAYS):
+        return None
+    return estimate
+
+
 def _secondary_return(
     stored: Stored, announcement: Announcement, industry: Sequence[str], entry: date
 ) -> HorizonReturn | NoReturn:
@@ -476,16 +512,20 @@ def _two_warn(eps: bool, outlook: bool, reaction: bool) -> bool:
     return eps + outlook + reaction >= BASELINE_NEGATIVES
 
 
-def new_period_outlook_warns(outlook: OutlookState, change: float | None) -> bool | None:
-    """The outlook condition of the New-period outlook Check, `change` being the one to the next
-    quarter in percent. None when a figure it needs is not known."""
+def new_period_outlook_warns(outlook: OutlookState, release: ReleaseReading | None) -> bool | None:
+    """The outlook condition of the New-period outlook Check. None when a figure it needs is not
+    known. A first outlook that gives no revenue for the next quarter is known to give none, so
+    it does not warn."""
     match outlook:
         case OutlookState.LOWERED:
             return True
         case OutlookState.RAISED | OutlookState.MAINTAINED | OutlookState.NONE:
             return False
         case OutlookState.NEW_PERIOD:
-            return None if change is None else change < 0
+            change = next_quarter_change(release)
+            if change is not None:
+                return change < 0
+            return None if release is None or _gives_next_quarter_revenue(release) else False
         case OutlookState.NOT_KNOWN:
             return None
 
@@ -503,6 +543,7 @@ def build_report(
     calls: list[MeasuredCall], excluded: dict[str, int], created_at: datetime
 ) -> ValidationReport:
     in_time = [call for call in calls if call.result.in_time]
+    checks = check_results([call.result for call in calls], MAIN_HORIZON)
     return ValidationReport(
         created_at=created_at,
         announced_from=VALIDATED_FROM,
@@ -519,11 +560,11 @@ def build_report(
         improvements=[_improvement(calls, weeks, horizon) for horizon, weeks in REPORTED],
         in_time_results=[_rule_result(in_time, rule, Weeks.ALL, MAIN_HORIZON) for rule in Rule],
         in_time_improvement=_improvement(in_time, Weeks.ALL, MAIN_HORIZON),
-        checks=check_results([call.result for call in calls], MAIN_HORIZON),
+        checks=checks,
         measured=sorted(
             (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
         ),
-        notes=_notes(calls),
+        notes=[*_notes(calls), *_check_notes(checks, len(calls)), *NOT_CORRECTED_FOR],
     )
 
 
@@ -640,10 +681,6 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "new period), so the baseline is weaker there: "
         f"{sum(call.guidance_missing for call in calls)} of {len(calls)}. The Check with the "
         "reaction-only baseline does not use guidance.",
-        "The two Checks on the release each leave out a call with a figure not known. A missing "
-        "estimate still counts as not negative in them.",
-        "An outlook for the next quarter below the quarter just reported can be the season alone. "
-        "The Check with the New-period outlook cannot tell.",
         "Not In Time, so a backtest (the reading was not stored between the announcement and the "
         "close the validation enters at, so nobody could have acted on it): "
         f"{sum(not call.result.in_time for call in calls)} of {len(calls)}.",
@@ -656,8 +693,31 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "cost twice the share's own Trading Cost, whatever the Peers' would be.",
         "A Peer counts as announcing on the day the SEC accepted its release. One that reported by "
         "the exit day but was accepted after it stays in the Check without announcing Peers.",
-        *NOT_CORRECTED_FOR,
+        "A Check that measures fewer calls than the main result differs from it in its calls too, "
+        "not only in its rule.",
     ]
+
+
+def _check_notes(checks: Sequence[CheckResult], measured: int) -> list[str]:
+    """How much the two Checks on the release tested, of the `measured` calls."""
+    notes = []
+    for found in checks:
+        name, left_out = CHECK_NAMES[found.check], measured - found.calls
+        if found.check is Check.NEW_PERIOD_OUTLOOK:
+            notes.append(
+                f"Check {name}: {found.used} of its {found.calls} calls used a first outlook for "
+                "the next quarter; the others are as in the main result. Left out because a figure "
+                f"is not known: {left_out}. An outlook below the quarter just reported can be the "
+                "season alone, which the Check cannot tell."
+            )
+        elif found.check is Check.RELEASE_EPS:
+            notes.append(
+                f"Check {name}: {found.used} of its {found.calls} calls used the release's figure; "
+                "the others have no estimate, which counts as not negative, as in the main result: "
+                f"{found.calls - found.used}. Left out because the release's figure is not known: "
+                f"{left_out}."
+            )
+    return notes
 
 
 def summarize(report: ValidationReport, prices_until: date) -> str:
@@ -727,10 +787,17 @@ def _answer(result: RuleResult) -> list[str]:
 
 def _check_answer(result: CheckResult) -> list[str]:
     """Under the minimum sample a Check shows its counts and no change."""
+    name = CHECK_NAMES[result.check]
+    if not result.calls:
+        return [f"- {name} (0 calls)", f"  {TESTED_NOTHING}: it can measure no call."]
+    if not result.used:
+        return [
+            f"- {name} ({result.calls} calls, none used what the Check changes)",
+            f"  {TESTED_NOTHING}: in each of its calls it is the same as the main result.",
+        ]
     improvement = result.improvement
     line = (
-        f"- {CHECK_NAMES[result.check]} ({result.calls} calls, {improvement.newly_avoided} "
-        "avoided by the signals alone)"
+        f"- {name} ({result.calls} calls, {improvement.newly_avoided} avoided by the signals alone)"
     )
     if improvement.low is not None:
         line += (
@@ -741,6 +808,7 @@ def _check_answer(result: CheckResult) -> list[str]:
     return [line, f"  {_improvement_in_words(improvement, baseline)}"]
 
 
+TESTED_NOTHING = "This Check has tested nothing yet"
 TOO_SMALL = (
     f"The sample is too small to tell: an interval needs {MIN_CALLS_PER_SIDE} calls on each side, "
     f"spread over enough weeks (at least {MIN_WEEKS})."

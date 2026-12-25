@@ -12,6 +12,7 @@ from earnings_signals.validation_report import (
     Check,
     CheckResult,
     HorizonReturn,
+    PeerReturn,
     Rule,
     Weeks,
 )
@@ -152,9 +153,22 @@ def test_a_call_a_check_cannot_measure_drops_out_of_that_check_alone():
     assert without.spread_change == pytest.approx(2)
 
 
+def test_a_check_counts_the_calls_that_used_what_it_changes():
+    peer = PeerReturn(ticker="AMD", percent=1, announced=False)
+    alone, beside = one_week(0)[:2]
+    alone = alone.model_copy(update={"peers": [peer]})
+    beside = beside.model_copy(update={"peers": [peer.model_copy(update={"announced": True})]})
+
+    found = by_check([alone, beside])
+
+    # A Peers' mean without announcing Peers is the same mean when none announced.
+    assert [result.used for result in found.values()] == [2, 1, 2, 0, 0]
+    assert by_check([alone])[Check.WITHOUT_ANNOUNCING_PEERS].used == 0
+
+
 def test_without_any_call_the_checks_say_nothing():
     for result in by_check([]).values():
-        assert (result.calls, result.improvement.newly_avoided) == (0, 0)
+        assert (result.calls, result.used, result.improvement.newly_avoided) == (0, 0, 0)
         assert result.improvement.spread_change is None
 
 

@@ -267,6 +267,7 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "outlook": "new_period",
         "next_quarter_change": -2.5,
         "release_eps": "0.90",
+        "release_eps_basis": "gaap",
         "avoided_with_new_period_outlook": True,
         "avoided_with_release_eps": False,
     }
@@ -299,6 +300,7 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "eps_reported": "1.10",
         "eps_estimated": "1.00",
         "eps_from_release": "0.90",
+        "eps_from_release_basis": "gaap",
         "release_guidance": "maintained",
         "outlook": "new_period",
         "next_quarter_change_percent": "-2.5",

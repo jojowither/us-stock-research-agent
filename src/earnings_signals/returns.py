@@ -101,6 +101,11 @@ def first_open_after(
     )
 
 
+def _is_during_trading(trading_days: Sequence[date], announced_at: datetime) -> bool:
+    moment = announced_at.astimezone(EASTERN)
+    return moment.date() in trading_days and MARKET_OPEN <= moment.time() < MARKET_CLOSE
+
+
 def opening_gap(
     prices: Mapping[date, DailyPrice],
     trading_days: Sequence[date],
@@ -108,9 +113,16 @@ def opening_gap(
     eps_result: EpsResult | None,
 ) -> float | None:
     """The Opening Gap in percent, from the close the reaction starts from to the first open after
-    the release. None without either price, or when the results were reported on an earlier day
-    than the SEC accepted the release: that close may already hold the news."""
+    the release.
+
+    None without either price; for a release that came while the market was open, since anyone
+    could trade on it before that open; and when the results were reported on an earlier day than
+    the SEC accepted the release, since that close may already hold the news."""
     if reported_earlier(eps_result, eastern_date(announced_at)):
+        return None
+    if _is_during_trading(trading_days, announced_at) and not _known_pre_market(
+        announced_at, eps_result
+    ):
         return None
     before, _ = reaction_start(trading_days, announced_at, eps_result)
     opening = first_open_after(trading_days, announced_at, eps_result)
