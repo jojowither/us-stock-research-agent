@@ -589,8 +589,13 @@ def show_definitions(report: Report) -> None:
 - **Checks:** the reaction-only baseline avoids a call when the share did worse than its peers
   from the last close before the announcement to the entry. Without announcing peers leaves out
   those that announced from the announcement to the exit day. Beta is measured on daily returns
-  over the 120 trading days before the announcement. A call that a check cannot measure is left
-  out of that check only.
+  over the 120 trading days before the announcement. New-period outlook looks at a release that
+  compares no outlook with an earlier one: it warns when the middle of the outlook for the next
+  quarter's revenue is below the revenue just reported, which can be the season alone. A release
+  without any outlook is no warning. Earnings per share from the release takes the company's own
+  non-GAAP figure, or its GAAP one when there is no other, against the same estimate; without an
+  estimate it is no warning either. A call that a check cannot measure, or for which a figure it
+  needs is not known, is left out of that check only.
 - **Trading cost** of buying and selling one share position: 0.05% plus twice the daily
   volatility times the square root of the position divided by the daily dollar volume, both from
   the 20 trading days before the announcement.

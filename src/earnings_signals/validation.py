@@ -25,7 +25,14 @@ from earnings_signals.calls import (
 from earnings_signals.checks import check_results, improvement_between
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.readings import instructions_hash, require_tables
-from earnings_signals.release_numbers import outlook_state
+from earnings_signals.release_instructions import release_instructions_hash
+from earnings_signals.release_numbers import (
+    OutlookState,
+    next_quarter_change,
+    outlook_state,
+    release_eps,
+)
+from earnings_signals.release_reading import ReleaseReading, current_reading
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
@@ -134,6 +141,8 @@ class Stored:
     announcements: dict[str, list[Announcement]]
     readings: dict[str, list[CallReading]]
     reading_times: dict[str, dict[FiscalQuarter, datetime]]
+    # None for one in an older format.
+    release_readings: dict[str, dict[FiscalQuarter, ReleaseReading | None]]
     eps_results: dict[str, list[EpsResult]]
     prices: dict[str, dict[date, DailyPrice]]
     # The Adjusted Closes among them.
@@ -162,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         with db.connect(settings.database_url) as conn:
-            summary = _validate(conn, instructions_hash())
+            summary = _validate(conn, instructions_hash(), release_instructions_hash())
     except db.DatabaseUnreachable as error:
         print(f"signals-validate: {error}", file=sys.stderr)
         return 2
@@ -176,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _validate(conn: psycopg.Connection, instructions: str) -> str:
+def _validate(conn: psycopg.Connection, instructions: str, release_instructions: str) -> str:
     """Store a new Validation Report. Returns its summary; raises Failure."""
     require_tables(conn)
     try:
@@ -195,7 +204,9 @@ def _validate(conn: psycopg.Connection, instructions: str) -> str:
         raise Failure(
             "no Validation Group prices are stored; run `uv run stock-ingest-prices` first"
         )
-    calls, excluded = measure(stored, instructions=instructions)
+    calls, excluded = measure(
+        stored, instructions=instructions, release_instructions=release_instructions
+    )
     report = build_report(calls, excluded, datetime.now(UTC))
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
@@ -224,6 +235,7 @@ def _load(conn: psycopg.Connection) -> Stored:
         readings=readings,
         # Loaded after the readings: a call read again in between then looks late, never early.
         reading_times={ticker: store.reading_times(conn, ticker) for ticker in tickers},
+        release_readings={ticker: store.find_release_readings(conn, ticker) for ticker in tickers},
         eps_results={ticker: store.find_eps_results(conn, ticker) for ticker in tickers},
         prices=prices,
         closes={
@@ -239,7 +251,9 @@ def _load(conn: psycopg.Connection) -> Stored:
     )
 
 
-def measure(stored: Stored, *, instructions: str) -> tuple[list[MeasuredCall], dict[str, int]]:
+def measure(
+    stored: Stored, *, instructions: str, release_instructions: str
+) -> tuple[list[MeasuredCall], dict[str, int]]:
     """Every call that can be measured at the main horizon, and the others counted by the
     first reason that rules each one out."""
     calls: list[MeasuredCall] = []
@@ -250,7 +264,9 @@ def measure(stored: Stored, *, instructions: str) -> tuple[list[MeasuredCall], d
         for ticker in industry:
             for announcement in stored.announcements[ticker]:
                 try:
-                    calls.append(_measure_call(stored, announcement, industry, instructions))
+                    reading = _usable_reading(stored.readings[ticker], announcement, instructions)
+                    release = _usable_release_reading(stored, announcement, release_instructions)
+                    calls.append(_measure_call(stored, announcement, industry, reading, release))
                 except Unmeasurable as reason:
                     excluded[str(reason)] += 1
     return calls, dict(excluded)
@@ -260,12 +276,13 @@ def _measure_call(
     stored: Stored,
     announcement: Announcement,
     industry: Sequence[str],
-    instructions: str,
+    reading: CallReading,
+    release: ReleaseReading | None,
 ) -> MeasuredCall:
-    """Measure one call; raises Unmeasurable with the reason it is left out."""
+    """Measure one call; raises Unmeasurable with the reason it is left out. `release` counts in
+    the Checks alone, never in the main result."""
     ticker = announcement.ticker
     announced_on = eastern_date(announcement.announced_at)
-    reading = _usable_reading(stored.readings[ticker], announcement, instructions)
 
     days = stored.trading_days
     entry = day_after_announcement(days, announcement.announced_at)
@@ -286,6 +303,11 @@ def _measure_call(
     reaction = compare_with_peers(stored.closes, ticker, industry, before, entry)
     eps = None if eps_result is None else eps_result.numbers
     baseline = baseline_avoids(eps, reading.release_guidance, reaction.relative)
+
+    outlook = outlook_state(reading.release_guidance, release)
+    change = next_quarter_change(release)
+    outlook_warns = new_period_outlook_warns(outlook, change)
+    own_eps = release_eps(release)
 
     announced_peers = {
         peer
@@ -326,16 +348,23 @@ def _measure_call(
         ],
         eps=None if eps is None else EpsAgainstEstimate(reported=eps[0], estimated=eps[1]),
         release_guidance=reading.release_guidance,
-        # No Release Reading is used yet, so what rests on one is not known.
-        outlook=outlook_state(reading.release_guidance, None),
-        next_quarter_change=None,
-        release_eps=None,
+        outlook=outlook,
+        next_quarter_change=change,
+        release_eps=own_eps,
         reaction=reaction.own,
         reaction_vs_peers=reaction.relative,
         caution_score=caution_score(reading),
         avoided_by=[rule for rule in Rule if rule in avoided_by],
-        avoided_with_new_period_outlook=None,
-        avoided_with_release_eps=None,
+        avoided_with_new_period_outlook=None
+        if outlook_warns is None
+        else _two_warn(_eps_warns(eps), outlook_warns, reaction.relative < 0),
+        avoided_with_release_eps=None
+        if own_eps is None
+        else baseline_avoids(
+            None if eps is None else (own_eps, eps[1]),
+            reading.release_guidance,
+            reaction.relative,
+        ),
         read_at=read_at,
         in_time=is_in_time(read_at, announcement.announced_at, entry),
         opening_gap=opening_gap(stored.prices[ticker], days, announcement.announced_at, eps_result),
@@ -395,6 +424,24 @@ def _usable_reading(
     return reading
 
 
+def _usable_release_reading(
+    stored: Stored, announcement: Announcement, instructions: str
+) -> ReleaseReading | None:
+    """The Release Reading of the release stored now, or None when there is none made with the
+    validated model and the current instructions."""
+    reading = current_reading(
+        stored.release_readings[announcement.ticker].get(announcement.fiscal_quarter),
+        announcement.accession_number,
+    )
+    if (
+        reading is None
+        or reading.model != VALIDATED_MODEL
+        or reading.instructions_hash != instructions
+    ):
+        return None
+    return reading
+
+
 def _secondary_return(
     stored: Stored, announcement: Announcement, industry: Sequence[str], entry: date
 ) -> HorizonReturn | NoReturn:
@@ -418,12 +465,29 @@ def baseline_avoids(
     eps: tuple[Decimal, Decimal] | None, guidance: Guidance, reaction: float
 ) -> bool:
     """Whether the published numbers alone warn. A missing EPS counts as not negative."""
-    negatives = [
-        eps is not None and eps[0] < eps[1],
-        guidance is Guidance.LOWERED,
-        reaction < 0,
-    ]
-    return sum(negatives) >= BASELINE_NEGATIVES
+    return _two_warn(_eps_warns(eps), guidance is Guidance.LOWERED, reaction < 0)
+
+
+def _eps_warns(eps: tuple[Decimal, Decimal] | None) -> bool:
+    return eps is not None and eps[0] < eps[1]
+
+
+def _two_warn(eps: bool, outlook: bool, reaction: bool) -> bool:
+    return eps + outlook + reaction >= BASELINE_NEGATIVES
+
+
+def new_period_outlook_warns(outlook: OutlookState, change: float | None) -> bool | None:
+    """The outlook condition of the New-period outlook Check, `change` being the one to the next
+    quarter in percent. None when a figure it needs is not known."""
+    match outlook:
+        case OutlookState.LOWERED:
+            return True
+        case OutlookState.RAISED | OutlookState.MAINTAINED | OutlookState.NONE:
+            return False
+        case OutlookState.NEW_PERIOD:
+            return None if change is None else change < 0
+        case OutlookState.NOT_KNOWN:
+            return None
 
 
 def rules_avoiding(*, baseline: bool, flagged: bool) -> frozenset[Rule]:
@@ -572,9 +636,14 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "Accepted by the SEC on a later day than the results were reported, so the reaction may "
         "miss the first move and no Opening Gap is given: "
         f"{sum(call.accepted_later for call in calls)} of {len(calls)}.",
-        f"With no guidance in the release (`none`), so the baseline is weaker there: "
+        "With no outlook compared in the release (`none`: it gives none, or only a first one for a "
+        "new period), so the baseline is weaker there: "
         f"{sum(call.guidance_missing for call in calls)} of {len(calls)}. The Check with the "
         "reaction-only baseline does not use guidance.",
+        "The two Checks on the release each leave out a call with a figure not known. A missing "
+        "estimate still counts as not negative in them.",
+        "An outlook for the next quarter below the quarter just reported can be the season alone. "
+        "The Check with the New-period outlook cannot tell.",
         "Not In Time, so a backtest (the reading was not stored between the announcement and the "
         "close the validation enters at, so nobody could have acted on it): "
         f"{sum(not call.result.in_time for call in calls)} of {len(calls)}.",

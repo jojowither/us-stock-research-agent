@@ -421,6 +421,25 @@ def test_without_enough_peers_a_watch_group_call_is_against_the_rest_of_the_grou
     assert listed["published"] == numbers
 
 
+def test_each_watch_group_call_is_compared_over_its_own_days(announced_call, save):
+    watch_group_call(save)
+    # Announced on Wednesday at 16:00, so from Tuesday's 10 to Thursday's 12.
+    save("RGTI", 6, "2026Q3", WEDNESDAY)
+    thursday = date(2026, 11, 19)
+    store_prices("RGTI", 6, {TUESDAY: "10", WEDNESDAY: "11", thursday: "12"})
+    for cik, (ticker, close) in enumerate(OTHERS.items(), 20):
+        days = {MONDAY: "100", TUESDAY: "500", WEDNESDAY: close, thursday: "550"}
+        store_prices(ticker, cik, days)
+
+    calls = get("/signals/calls?group=watch").json()["calls"]
+
+    # 20 minus 10, as every other share rose from 500 to 550; OKLO has no price on Thursday.
+    assert {c["ticker"]: c["published"]["reaction_vs_watch_group"] for c in calls} == {
+        "OKLO": pytest.approx(7),
+        "RGTI": pytest.approx(10),
+    }
+
+
 def test_four_others_are_too_few_for_the_watch_group_too(announced_call, save):
     watch_group_call(save)
     store_others(dict(list(OTHERS.items())[:4]))

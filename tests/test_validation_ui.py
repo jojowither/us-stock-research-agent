@@ -315,6 +315,8 @@ def test_the_definitions_say_how_to_work_the_decisions_out(api):
     assert "at least two of these three" in text
     assert f"{BETA_DAYS} trading days" in text
     assert "A missing estimate is no warning" in text
+    assert "below the revenue just reported, which can be the season alone" in text
+    assert "without an estimate it is no warning either" in text
     assert (
         "Without announcing peers leaves out those that announced from the announcement to the "
         "exit day" in text
