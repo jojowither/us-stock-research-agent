@@ -26,6 +26,8 @@ export const allFresh: Freshness = {
   prices_until: "2027-01-26",
   prices_due_until: "2027-01-25",
   prices_behind: [],
+  prices_checked_from: "2026-01-01",
+  prices_with_gaps: [],
 };
 
 export const nothingPublished: PublishedNumbers = { reported_earlier: false };

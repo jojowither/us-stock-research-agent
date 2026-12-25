@@ -19,11 +19,13 @@ from pydantic import (
     WrapValidator,
 )
 
+from earnings_signals.trading_calendar import LISTED_FROM, missing_trading_days
 from stock_agent import db
 from stock_agent.db import Company, DailyPrice, StoredHistory
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
 from stock_agent.passing import Failure, database_passes, status_passes
+from stock_agent.price_checks import find_doubts, lost_days
 from stock_agent.settings import PriceIngestSettings, explain
 
 PRICES_URL = "https://api.tiingo.com/tiingo/daily/{ticker}/prices"
@@ -33,6 +35,11 @@ HISTORY_START = "1900-01-01"
 # This many Companies in one run without a newer Trading Day show that there is none, as on a
 # weekend or holiday. One could have stopped trading, and would then hide every later day.
 NO_NEWER_DAY_SHOWN_BY = 3
+# Older errors are known and stay, so a warning about them on every run would hide a new one.
+WARN_FROM = LISTED_FROM
+# A warning names this many days, and otherwise only the first and the last.
+NAMED_DAYS = 5
+ACCEPT_LOST_DAYS = "--accept-lost-days"
 
 
 # The largest a Postgres bigint holds: one figure above it would cost the whole history.
@@ -80,6 +87,8 @@ class StoredPrices:
     ticker: str
     trading_days: int
     newest: date
+    # What looks wrong in them, each in one line that starts with the ticker.
+    warnings: tuple[str, ...] = ()
 
     def __str__(self) -> str:
         return f"{self.ticker}: stored the prices of {self.trading_days} Trading Days"
@@ -125,7 +134,15 @@ def main(
         metavar="TICKER",
         help="Companies to ingest, already ingested by stock-ingest (default: all of them)",
     )
+    parser.add_argument(
+        ACCEPT_LOST_DAYS,
+        action="store_true",
+        help="replace the prices of the given Companies even when Tiingo's new history lacks days "
+        "that are stored; without it they are kept and the Company fails",
+    )
     args = parser.parse_args(argv)
+    if args.accept_lost_days and not args.tickers:
+        parser.error(f"{ACCEPT_LOST_DAYS} needs the tickers it is meant for")
 
     try:
         settings = settings or PriceIngestSettings()
@@ -178,8 +195,12 @@ def main(
                 up_to_date += 1
                 continue
             try:
-                prices = _ingest_ticker(tiingo, conn, ticker)
+                prices = _ingest_ticker(
+                    tiingo, conn, ticker, accept_lost_days=args.accept_lost_days
+                )
                 print(prices)
+                for warning in prices.warnings:
+                    print(f"stock-ingest-prices: {warning}", file=sys.stderr)
                 latest.fetched(prices.newest)
             except HourlyLimitReached:
                 left = tickers[index:]
@@ -205,7 +226,8 @@ def ingest_company(
     settings: PriceIngestSettings | None = None,
 ) -> str:
     """Ingest one Company's prices, as an Airflow task does: set up, then ingest. Returns
-    what was stored; raises PriceIngestionFailure, whose message starts with the ticker."""
+    what was stored and a line for each warning; raises PriceIngestionFailure, whose message
+    starts with the ticker."""
     try:
         settings = settings or PriceIngestSettings()
     except ValidationError as error:
@@ -218,10 +240,13 @@ def ingest_company(
         raise PriceIngestionFailure(f"{ticker}: {error}", passing=True, setup=True) from error
     headers = {"Authorization": f"Token {settings.tiingo_api_key.get_secret_value()}"}
     with conn, httpx.Client(headers=headers, transport=transport, timeout=30) as tiingo:
-        return str(_ingest_ticker(tiingo, conn, ticker))
+        prices = _ingest_ticker(tiingo, conn, ticker)
+        return "\n".join([str(prices), *prices.warnings])
 
 
-def _ingest_ticker(tiingo: httpx.Client, conn: psycopg.Connection, ticker: str) -> StoredPrices:
+def _ingest_ticker(
+    tiingo: httpx.Client, conn: psycopg.Connection, ticker: str, *, accept_lost_days: bool = False
+) -> StoredPrices:
     """Ingest one Company's prices. Raises PriceIngestionFailure, whose message starts with the
     ticker."""
     try:
@@ -231,7 +256,7 @@ def _ingest_ticker(tiingo: httpx.Client, conn: psycopg.Connection, ticker: str) 
     try:
         company = _stored_company(conn, valid)
         if company is not None:
-            return _ingest(tiingo, conn, company)
+            return _ingest(tiingo, conn, company, accept_lost_days=accept_lost_days)
     except PriceIngestionFailure as error:
         raise type(error)(
             f"{valid}: {error}, so its previous prices were kept", passing=error.passing
@@ -254,9 +279,12 @@ def _stored_company(conn: psycopg.Connection, ticker: str) -> Company | None:
         ) from error
 
 
-def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) -> StoredPrices:
+def _ingest(
+    tiingo: httpx.Client, conn: psycopg.Connection, company: Company, *, accept_lost_days: bool
+) -> StoredPrices:
     """Replace the Company's stored prices with Tiingo's full history. Raises
-    PriceIngestionFailure."""
+    PriceIngestionFailure, also when that would lose stored days: a full history never gets
+    shorter, so the answer is cut short or has a gap."""
     days = _history(tiingo, company.ticker)
     if not days:
         raise PriceIngestionFailure("Tiingo has no prices for it")
@@ -265,13 +293,49 @@ def _ingest(tiingo: httpx.Client, conn: psycopg.Connection, company: Company) ->
         for day in days
     ]
     try:
+        # In a savepoint of its own, as every Company's work is.
+        with conn.transaction():
+            stored = db.price_days(conn, company.cik)
+        lost = lost_days(stored, [price.trading_day for price in prices])
+        if lost is not None and not accept_lost_days:
+            raise PriceIngestionFailure(
+                f"Tiingo's new history lacks {lost} (to store it anyway, run `uv run "
+                f"stock-ingest-prices {company.ticker} {ACCEPT_LOST_DAYS}`)"
+            )
         db.save_share_prices(conn, company.cik, prices)
     except psycopg.Error as error:
         raise PriceIngestionFailure(
             f"the database refused its prices ({first_line(error)})",
             passing=database_passes(error),
         ) from error
-    return StoredPrices(company.ticker, len(prices), max(price.trading_day for price in prices))
+    newest = max(price.trading_day for price in prices)
+    return StoredPrices(company.ticker, len(prices), newest, _warnings(company.ticker, prices))
+
+
+def _warnings(ticker: str, prices: list[DailyPrice]) -> tuple[str, ...]:
+    """What looks wrong in the prices since WARN_FROM. They are stored all the same: a real price
+    can look odd, and whatever uses one checks it again."""
+    prices = sorted(prices, key=lambda price: price.trading_day)
+    doubts = find_doubts(prices)
+    doubtful = sorted(day for day in doubts.days | doubts.breaks if day >= WARN_FROM)
+    # A price of zero counts as none.
+    priced = [price.trading_day for price in prices if price.adjusted_close > 0]
+    missing = missing_trading_days(priced, prices[-1].trading_day)
+    lines = []
+    if doubtful:
+        lines.append(
+            f"{ticker}: warning: check the adjusted close of {_days(doubtful)}: it jumps where the "
+            "close does not, or jumps back the next day; returns that need it are not shown"
+        )
+    if missing:
+        lines.append(f"{ticker}: warning: Tiingo has no price for {_days(missing)}")
+    return tuple(lines)
+
+
+def _days(days: list[date]) -> str:
+    if len(days) <= NAMED_DAYS:
+        return ", ".join(map(str, days))
+    return f"{len(days)} Trading Days from {days[0]} to {days[-1]}"
 
 
 def _history(tiingo: httpx.Client, ticker: str) -> list[TiingoDay]:

@@ -650,7 +650,9 @@ def test_a_call_read_without_its_previous_one_says_so(run, sec, capsys):
     )
 
 
-def announce_new(database: str, cik: int, ticker: str, at: datetime) -> None:
+def announce_new(
+    database: str, cik: int, ticker: str, at: datetime, quarter: str = "2026Q4"
+) -> None:
     with psycopg.connect(database) as conn:
         store.apply_schema(conn)
         store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
@@ -659,7 +661,7 @@ def announce_new(database: str, cik: int, ticker: str, at: datetime) -> None:
             cik,
             Announcement(
                 ticker=ticker,
-                fiscal_quarter="2026Q4",
+                fiscal_quarter=quarter,
                 period_end=at.date() - timedelta(days=20),
                 announced_at=at,
                 accession_number=f"{cik:010d}-26-000099",
@@ -911,3 +913,46 @@ def test_a_run_says_when_it_looked_and_a_later_dry_run_that_this_was_long_ago(ru
         f"Warning: announcements were last looked for on {looked}, more than 24 hours ago, so new "
         "ones may be missing."
     ) in capsys.readouterr().out.splitlines()
+
+
+def changes(capsys) -> list[str]:
+    return [line for line in capsys.readouterr().out.splitlines() if " changed" in line]
+
+
+def test_what_a_source_changed_since_the_run_before_is_listed_once(run, empty_database, capsys):
+    assert run() == 0
+    assert changes(capsys) == []
+    with psycopg.connect(empty_database) as conn:
+        # Whichever command stored them.
+        conn.execute("UPDATE earnings.eps_results SET reported_eps = 7.5")
+        conn.execute(
+            "UPDATE earnings.announcements SET announced_at = announced_at + interval '1 hour'"
+            " WHERE fiscal_quarter = '2027Q3'"
+        )
+        periods = conn.execute("SELECT period_end FROM earnings.eps_results").fetchall()
+    assert periods
+
+    # A dry run lists them and leaves them for the next run.
+    for argv in (["--dry-run"], []):
+        assert run(*argv, now=NOW + timedelta(hours=1)) == 0
+        lines = changes(capsys)
+        assert (
+            "NVDA 2027Q3: the time of the announcement changed: was 2026-11-17 16:20 US Eastern "
+            "(2026-11-18 05:20 Taiwan), now 2026-11-17 17:20 US Eastern (2026-11-18 06:20 Taiwan)"
+        ) in lines
+        assert len([line for line in lines if "now 7.5 against an estimate of" in line]) == len(
+            periods
+        )
+
+    assert run(now=NOW + timedelta(hours=2)) == 0
+    assert [line for line in changes(capsys) if "now 7.5" in line] == []
+
+
+def test_a_change_during_the_first_run_is_listed(run, empty_database, capsys):
+    # Stored by another command before, with another release.
+    announce_new(empty_database, NVDA, "NVDA", ANNOUNCED - timedelta(hours=2), "2027Q3")
+
+    assert run() == 0
+
+    [line] = [line for line in changes(capsys) if "NVDA 2027Q3" in line]
+    assert "now 2026-11-17 16:20 US Eastern" in line

@@ -3,20 +3,17 @@
 
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import psycopg
 from pydantic import BaseModel, Field
 
 from earnings_signals import store
-from earnings_signals.calls import EASTERN, eastern_date
+from earnings_signals.calls import EASTERN, TAIWAN, eastern_date
 from earnings_signals.groups import Group, companies
-from earnings_signals.trading_calendar import is_trading_day
+from earnings_signals.trading_calendar import LISTED_FROM, is_trading_day, missing_trading_days
 from stock_agent.facts import Ticker
 
 LOOK_EVERY = timedelta(hours=24)
-# Where the developer who runs the commands lives.
-TAIWAN = ZoneInfo("Asia/Taipei")
 # A line names the Companies up to this many, and otherwise only counts them.
 NAMED = 5
 
@@ -43,6 +40,13 @@ class Freshness(BaseModel):
     prices_behind: list[Ticker] = Field(
         description="Companies without a price of `prices_due_until` or a later day."
     )
+    prices_checked_from: date = Field(
+        description="From this day on the prices are checked for missing Trading Days."
+    )
+    prices_with_gaps: list[Ticker] = Field(
+        description="Companies without a price of a Trading Day between their first one since "
+        "`prices_checked_from` and their last one."
+    )
 
 
 def prices_due_until(now: datetime) -> date:
@@ -60,7 +64,7 @@ def find_freshness(conn: psycopg.Connection, now: datetime) -> Freshness:
     """Raises Failure when the calendar does not reach `now`."""
     tickers = [ticker for group in Group for ticker in companies(group)]
     looks, prices = store.last_looks(conn), store.last_price_days(conn)
-    due = prices_due_until(now)
+    days, due = store.price_days(conn, LISTED_FROM), prices_due_until(now)
     return Freshness(
         companies=len(tickers),
         looked_for_at=max((looks[t] for t in tickers if t in looks), default=None),
@@ -68,12 +72,17 @@ def find_freshness(conn: psycopg.Connection, now: datetime) -> Freshness:
         prices_until=max((prices[t] for t in tickers if t in prices), default=None),
         prices_due_until=due,
         prices_behind=[t for t in tickers if t not in prices or prices[t] < due],
+        prices_checked_from=LISTED_FROM,
+        prices_with_gaps=[
+            t for t in tickers if t in days and missing_trading_days(days[t], max(days[t]))
+        ],
     )
 
 
 def describe(found: Freshness) -> list[str]:
-    """A line about the announcements and one about the prices; one that is behind is a warning."""
-    return [_announcements(found), _prices(found)]
+    """A line about the announcements and one or two about the prices; what is behind or missing is
+    a warning."""
+    return [_announcements(found), *_prices(found)]
 
 
 def _announcements(found: Freshness) -> str:
@@ -94,12 +103,25 @@ def _announcements(found: Freshness) -> str:
     )
 
 
-def _prices(found: Freshness) -> str:
+def _prices(found: Freshness) -> list[str]:
+    since, gaps = found.prices_checked_from, found.prices_with_gaps
+    if not gaps:
+        return [_last_prices(found)]
+    return [
+        _last_prices(found),
+        f"Warning: share prices of {_some(gaps, found)} lack a Trading Day since {since}"
+        f"{_named(gaps)}; `uv run stock-ingest-prices TICKER` names the days.",
+    ]
+
+
+def _last_prices(found: Freshness) -> str:
     due, command = found.prices_due_until, "run `uv run stock-ingest-prices`"
     if found.prices_until is None:
         return f"Warning: no share prices are stored; {command}."
     if not found.prices_behind:
-        return f"Share prices are complete up to {due}."
+        if found.prices_with_gaps:
+            return f"Share prices are stored up to {due}."
+        return f"Share prices since {found.prices_checked_from} are complete up to {due}."
     if len(found.prices_behind) == found.companies:
         return (
             f"Warning: share prices end on {found.prices_until}, but {due} was the last finished "

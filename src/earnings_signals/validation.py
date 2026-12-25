@@ -72,6 +72,7 @@ from earnings_signals.signals import (
     caution_score,
     is_flagged,
 )
+from earnings_signals.source_changes import SourceChange, find_changes
 from earnings_signals.stopping_rule import (
     DecisionMade,
     KnownCall,
@@ -101,6 +102,7 @@ from stock_agent import db
 from stock_agent.db import DailyPrice
 from stock_agent.error_text import first_line
 from stock_agent.passing import Failure
+from stock_agent.price_checks import ByDay, by_day, closes_of
 from stock_agent.settings import DatabaseSettings, explain
 
 # None of these is an option of the command: trying values until one looks good would fit the
@@ -147,10 +149,15 @@ class MeasuredCall:
     # The SEC accepted the release on a later day than the EPS source says it was reported, so
     # the reaction may start after the news.
     accepted_later: bool
-    # The source's EPS is neither of the Company's own two figures.
-    eps_is_neither: bool
-    # The release does not say whether one of the two is GAAP.
-    eps_basis_not_stated: bool
+    # The source's EPS is neither of the Company's own two figures; None without a Release Reading
+    # that counts.
+    eps_is_neither: bool | None
+    # The release does not say whether one of the two is GAAP; None as above.
+    has_unstated_eps: bool | None
+    # The source has since given another EPS, or another time of the announcement, than when the
+    # call was read.
+    eps_changed: bool
+    announcement_changed: bool
     model: str
 
     def return_at(self, horizon: int) -> float | None:
@@ -183,7 +190,7 @@ class Stored:
     eps_complete_since: dict[str, dict[date, datetime]]
     # When the source answered a request for the EPS results.
     eps_answers: dict[str, list[datetime]]
-    prices: dict[str, dict[date, DailyPrice]]
+    prices: dict[str, ByDay[DailyPrice]]
     # The Adjusted Closes among them.
     closes: Closes
     # Days on which any of the Companies has a price; oldest first.
@@ -194,6 +201,16 @@ class Stored:
     held: Mapping[store.CallKey, HoldReason] = field(default_factory=dict)
     # Those whose transcript is used although something speaks against it.
     doubted: Mapping[store.CallKey, HoldReason | Doubt] = field(default_factory=dict)
+    # Every version the sources gave, by ticker.
+    source_versions: Mapping[store.Source, Mapping[str, list[store.SourceVersion]]] = field(
+        default_factory=dict
+    )
+
+    def changes_after(
+        self, read_at: datetime, source: store.Source, ticker: str
+    ) -> list[SourceChange]:
+        versions = self.source_versions.get(source, {}).get(ticker, [])
+        return find_changes(versions, lambda version: version.recorded_at <= read_at)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -292,12 +309,7 @@ def _decision_made(conn: psycopg.Connection) -> DecisionMade | None:
 
 def _load(conn: psycopg.Connection) -> Stored:
     tickers = [ticker for industry in VALIDATION_GROUP.values() for ticker in industry]
-    prices = {
-        ticker: {
-            price.trading_day: price for price in store.daily_prices(conn, ticker, PRICES_FROM)
-        }
-        for ticker in tickers
-    }
+    prices = {ticker: by_day(store.daily_prices(conn, ticker, PRICES_FROM)) for ticker in tickers}
     announcements = {ticker: store.find_announcements(conn, ticker) for ticker in tickers}
     readings = chosen_call_readings(conn, tickers)
     dated = {(a.ticker, a.fiscal_quarter) for found in announcements.values() for a in found}
@@ -316,14 +328,12 @@ def _load(conn: psycopg.Connection) -> Stored:
         eps_complete_since={ticker: store.eps_complete_since(conn, ticker) for ticker in tickers},
         eps_answers={ticker: store.eps_answers(conn, ticker) for ticker in tickers},
         prices=prices,
-        closes={
-            ticker: {day: price.adjusted_close for day, price in days.items()}
-            for ticker, days in prices.items()
-        },
+        closes={ticker: closes_of(days) for ticker, days in prices.items()},
         trading_days=sorted({day for days in prices.values() for day in days}),
         undated_readings=len(readings.keys() - dated),
         held=store.held_transcripts(conn, tickers),
         doubted=store.doubted_transcripts(conn),
+        source_versions={source: store.source_versions(conn, source) for source in store.Source},
     )
 
 
@@ -552,9 +562,29 @@ def _measure_call(
         peer_announced=bool(announced_peers),
         pre_market_start=pre_market_start,
         accepted_later=accepted_later,
-        eps_is_neither=eps_basis(None if eps is None else eps[0], release) is EpsBasis.NEITHER,
-        eps_basis_not_stated=bool(eps_basis_not_stated(release, announcement)),
+        eps_is_neither=None
+        if release is None
+        else eps_basis(None if eps is None else eps[0], release) is EpsBasis.NEITHER,
+        has_unstated_eps=None
+        if release is None
+        else bool(eps_basis_not_stated(release, announcement)),
+        eps_changed=_eps_changed(stored, announcement, chosen.read_at),
+        announcement_changed=any(
+            change.item == announcement.fiscal_quarter
+            for change in stored.changes_after(chosen.read_at, store.Source.ANNOUNCEMENTS, ticker)
+        ),
         model=reading.model,
+    )
+
+
+def _eps_changed(stored: Stored, announcement: Announcement, read_at: datetime) -> bool:
+    announced_on = eastern_date(announcement.announced_at)
+    return any(
+        abs(date.fromisoformat(str(value["reported_on"])) - announced_on)
+        <= timedelta(days=EPS_MATCH_DAYS)
+        for change in stored.changes_after(read_at, store.Source.EPS_RESULTS, announcement.ticker)
+        for value in (change.old, change.new)
+        if value is not None
     )
 
 
@@ -905,10 +935,14 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"{sum(call.eps_missing for call in calls)} of {len(calls)}.",
         "Uncertain EPS: the source's reported figure is neither the GAAP nor the non-GAAP figure "
         "of the Company's own release, so it may not compare with the estimate. The baseline uses "
-        f"it as it is: {_calls_with(calls, lambda call: call.eps_is_neither)}.",
+        f"it as it is: {_known_calls_with(calls, lambda call: call.eps_is_neither)}.",
         "Uncertain EPS: the release does not say whether a figure of its own is GAAP or non-GAAP, "
         "so that is the model's word alone: "
-        f"{_calls_with(calls, lambda call: call.eps_basis_not_stated)}.",
+        f"{_known_calls_with(calls, lambda call: call.has_unstated_eps)}.",
+        "The source changed its EPS result after the call was read; the baseline uses the new one: "
+        f"{_calls_with(calls, lambda call: call.eps_changed)}.",
+        "The time of the announcement changed after the call was read; the reaction is measured "
+        f"from the new one: {_calls_with(calls, lambda call: call.announcement_changed)}.",
         f"With a Peer announcing between the announcement and the {MAIN_HORIZON}-day exit: "
         f"{sum(call.peer_announced for call in calls)} of {len(calls)}.",
         f"Published before the open but accepted by the SEC later, so the reaction starts from "
@@ -964,6 +998,19 @@ def _calls_with(calls: Sequence[MeasuredCall], holds: Callable[[MeasuredCall], b
     names = [f"{call.result.ticker} {call.result.fiscal_quarter}" for call in calls if holds(call)]
     named = f" ({', '.join(sorted(names))})" if 0 < len(names) <= NAMED_CALLS else ""
     return f"{len(names)} of {len(calls)}{named}"
+
+
+def _known_calls_with(
+    calls: Sequence[MeasuredCall], holds: Callable[[MeasuredCall], bool | None]
+) -> str:
+    """As `_calls_with`, over the calls for which the answer is known."""
+    known = [call for call in calls if holds(call) is not None]
+    if not known:
+        return "not known, as no call has a current Release Reading"
+    found = _calls_with(known, lambda call: bool(holds(call)))
+    if not (unknown := len(calls) - len(known)):
+        return found
+    return f"{found}, and not known for {unknown} without a current Release Reading"
 
 
 def _check_notes(checks: Sequence[CheckResult], measured: Sequence[CallResult]) -> list[str]:

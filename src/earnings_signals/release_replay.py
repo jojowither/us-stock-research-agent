@@ -5,7 +5,7 @@ answers and figures, so it stays in local/; the output names neither (ADR 0008).
 import argparse
 import re
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from itertools import combinations_with_replacement
@@ -25,16 +25,13 @@ from pydantic import (
 
 from earnings_signals import store
 from earnings_signals.calls import Announcement, FiscalQuarter
-from earnings_signals.readings import find_release, require_tables
+from earnings_signals.readings import find_release, from_database
 from earnings_signals.release_instructions import ReleaseFigures, Unit
 from earnings_signals.release_reader import checked_reading
 from earnings_signals.release_reading import Amount, FigureName, Range, ReleaseReading
 from earnings_signals.release_text import find_expressions
-from stock_agent import db
-from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
 from stock_agent.passing import Failure
-from stock_agent.settings import DatabaseSettings, explain
 
 COMMAND = "signals-replay-releases"
 # Relative to the working directory, as for `signals-label`: git ignores local/.
@@ -245,7 +242,7 @@ def main(argv: list[str] | None = None, *, path: Path = DEFAULT_LIST) -> int:
 
 def _export(path: Path, cases: list[ReplayCase]) -> None:
     added, incomplete = 0, []
-    for reading, release in _from_database(_newest_readings):
+    for reading, release in from_database(_newest_readings, "list the readings", read_only=True):
         if any(_covers(case, reading, release) for case in cases):
             continue
         try:
@@ -278,7 +275,7 @@ def _compare(cases: Sequence[ReplayCase]) -> int:
         releases = [find_release(conn, case.ticker, case.fiscal_quarter) for case in cases]
         return releases, _newest_readings(conn)
 
-    releases, readings = _from_database(stored)
+    releases, readings = from_database(stored, "list the readings", read_only=True)
     replayed = changed = 0
     for case, release in zip(cases, releases, strict=True):
         if release is None or not case.is_of(release):
@@ -337,24 +334,6 @@ def _newest_readings(conn: psycopg.Connection) -> list[tuple[ReleaseReading, Ann
         if readings:
             found.append((readings[-1], release))
     return found
-
-
-def _from_database[T](query: Callable[[psycopg.Connection], T]) -> T:
-    """What `query` reads; raises Failure when it cannot."""
-    try:
-        settings = DatabaseSettings()
-    except ValidationError as error:
-        problems = "; ".join(explain(problem) for problem in error.errors())
-        raise Failure(problems, setup=True) from None
-    try:
-        with db.connect(settings.database_url) as conn:
-            conn.read_only = True
-            require_tables(conn)
-            return query(conn)
-    except db.DatabaseUnreachable as error:
-        raise Failure(str(error), setup=True) from error
-    except psycopg.Error as error:
-        raise Failure(f"the database could not list the readings ({first_line(error)})") from error
 
 
 def _load(path: Path) -> list[ReplayCase]:

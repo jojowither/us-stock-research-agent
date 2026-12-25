@@ -2183,3 +2183,124 @@ def test_a_call_read_again_after_a_hold_counts_on_the_card_by_the_time_of_that_r
     assert [call.read_at for call in report.measured] == [again]
     found = card(report)
     assert (found.increment.flagged, found.read_too_late) == (on_the_card, 1 - on_the_card)
+
+
+def two_chip_calls(conn: psycopg.Connection, last: date = date(2026, 5, 12)) -> Market:
+    market = Market(conn, last=last)
+    market.announce("NVDA", MONDAYS[0])
+    market.announce("AMD", MONDAYS[0])
+    return market
+
+
+def spike(market: Market, ticker: str, day: date) -> None:
+    """The Adjusted Close is ten times too high on that day alone."""
+    after = market.days[market.days.index(day) + 1]
+    market.step(ticker, day, "10")
+    market.step(ticker, after, "0.1")
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        pytest.param(date(2026, 4, 6), id="the close its reaction starts from"),
+        pytest.param(date(2026, 4, 7), id="its entry"),
+        pytest.param(date(2026, 4, 14), id="its exit"),
+    ],
+)
+def test_a_call_whose_return_needs_a_doubtful_price_is_left_out_with_the_reason(conn, day):
+    market = two_chip_calls(conn)
+    spike(market, "AMD", day)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.ticker for call in report.measured] == ["NVDA"]
+    assert report.excluded == {"a stored price it needs looks wrong": 1}
+    # Nor is it a Peer of the other over days that need that price.
+    is_peer = "AMD" in [peer.ticker for peer in report.measured[0].peers]
+    assert is_peer is (day == date(2026, 4, 6))
+
+
+def test_a_doubtful_price_between_the_needed_days_changes_nothing_but_the_beta(conn):
+    market = two_chip_calls(conn)
+    spike(market, "AMD", date(2026, 4, 9))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert (report.calls, report.excluded) == (2, {})
+
+
+def test_a_doubtful_price_at_the_later_horizon_only_leaves_that_one_out(conn):
+    market = two_chip_calls(conn)
+    # 20 Trading Days after the entry on 04-07.
+    spike(market, "AMD", date(2026, 5, 5))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert report.calls == 2
+    assert report.notes[0] == (
+        "Measured at 5 days but not at 20: a stored price it needs looks wrong (1)."
+    )
+
+
+def test_a_trading_cost_is_not_known_with_a_doubtful_price_among_its_days(conn):
+    market = two_chip_calls(conn)
+    spike(market, "AMD", date(2026, 3, 25))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    costs = {call.ticker: call.cost_percent for call in latest_report(conn).measured}
+    assert costs["AMD"] is None
+    assert costs["NVDA"] is not None
+
+
+def test_uncertain_eps_is_not_known_without_a_release_reading(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    uncertain = [n for n in latest_report(conn).notes if n.startswith("Uncertain EPS: ")]
+    assert [note.rsplit(": ", 1)[1] for note in uncertain] == [
+        "not known, as no call has a current Release Reading."
+    ] * 2
+
+    market.read_release("NVDA", own_eps("0.70", "1.20"))
+    assert validation.main([]) == 0
+
+    [neither, _] = [n for n in latest_report(conn).notes if n.startswith("Uncertain EPS: ")]
+    assert neither.endswith(
+        ": 1 of 1 (NVDA 2026Q2), and not known for 1 without a current Release Reading."
+    )
+
+
+def changed_notes(conn: psycopg.Connection) -> list[str]:
+    assert validation.main([]) == 0
+    return [
+        note.rsplit(": ", 1)[1]
+        for note in latest_report(conn).notes
+        if "after the call was read" in note
+    ]
+
+
+def test_calls_whose_sources_changed_after_their_reading_are_named(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    unchanged = ["0 of 2."] * 2
+    assert changed_notes(conn) == unchanged
+
+    conn.execute(
+        "UPDATE earnings.eps_results SET reported_eps = 1.2 WHERE cik = %s", (CIKS["AMD"],)
+    )
+    conn.execute(
+        "UPDATE earnings.announcements SET announced_at = announced_at + interval '1 minute'"
+        " WHERE cik = %s",
+        (CIKS["NVDA"],),
+    )
+    assert changed_notes(conn) == ["1 of 2 (AMD 2026Q2).", "1 of 2 (NVDA 2026Q2)."]

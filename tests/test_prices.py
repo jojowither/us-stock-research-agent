@@ -168,8 +168,7 @@ async def test_a_rerun_replaces_restated_adjusted_closes(
 ):
     # A dividend after 2026-07-06 restates every earlier Adjusted Close.
     tiingo_prices["AAPL"] = [
-        tiingo_day("2026-06-26", 201.5, 199.25),
-        tiingo_day("2026-07-06", 208.0, 205.75),
+        {**day, "adjClose": day["adjClose"] - 1.0} for day in tiingo_prices["AAPL"]
     ]
     assert ingest_prices("AAPL") == 0
 

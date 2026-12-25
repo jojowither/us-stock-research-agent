@@ -236,6 +236,8 @@ def eps_in_words(eps: tuple[Decimal, Decimal] | None) -> str:
 
 
 def reaction_in_words(numbers: Published) -> str:
+    if numbers.doubtful_price_on:
+        return f"not known: the stored price of {numbers.doubtful_price_on} looks wrong"
     if numbers.reaction is None:
         # Without an entry day there is no close to wait for.
         return (

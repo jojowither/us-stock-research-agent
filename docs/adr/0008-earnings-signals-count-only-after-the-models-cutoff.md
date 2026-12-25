@@ -68,6 +68,8 @@ It stands beside the main result with the other Checks and replaces nothing. Onl
 
 **An uncertain EPS is marked, not left out** (#90). The baseline goes on using the source's figure when it is neither of the Company's own two, and the validation names such calls in a note. Whether a release states the basis of its own figure is worked out from the stored release and quote each time, beside the checks of the Release Reading and not as one of them: it refuses nothing, so no release is read again for it.
 
+**A return that needs a Doubtful Price is left out** (#90, since 2026-12-26). A missing price already was. The rule sees the prices alone, never a score, and none of the 10 calls measured that day changed by it. A crash that recovers most of its loss the next day would be left out wrongly, and an error in both closes shows only once the next day is stored. An error both closes share for good is not found.
+
 The entry day of a New Call is found in a list of NYSE holidays, since its price is not stored yet. The validation still takes its Trading Days from the stored prices.
 
 ## Considered Options

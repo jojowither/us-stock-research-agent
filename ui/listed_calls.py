@@ -59,6 +59,8 @@ class Published:
     against_watch_group: float | None
     reaction_days: int | None
     opening_gap: float | None
+    # Why there is no reaction, when a stored price looks wrong.
+    doubtful_price_on: str | None = None
 
 
 NOT_COMPARED = {
@@ -170,6 +172,7 @@ def parse_published(body: dict[str, Any]) -> Published:
         entry_day=body["entry_day"],
         deadline=in_new_york(body["deadline"]),
         reaction=body["reaction"],
+        doubtful_price_on=body.get("doubtful_price_on"),
         against_peers=body["reaction_vs_peers"],
         reported_earlier=bool(body["reported_earlier"]),
         trading_cost=None

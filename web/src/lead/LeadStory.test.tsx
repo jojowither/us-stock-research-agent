@@ -351,6 +351,12 @@ test.each<[string, Partial<PublishedNumbers>, string, string]>([
     "not known until the entry day’s close is stored",
   ],
   [
+    "a stored price that looks wrong",
+    { reaction: null, doubtful_price_on: "2027-01-26" },
+    "Share’s reaction",
+    "not known: the stored price of Tue 26 Jan 2027 looks wrong",
+  ],
+  [
     "too few peers and reported earlier",
     { reaction: 2, reaction_vs_peers: null, reported_earlier: true },
     "Share’s reaction",

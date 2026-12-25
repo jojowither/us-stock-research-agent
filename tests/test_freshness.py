@@ -111,6 +111,40 @@ def test_each_company_whose_prices_end_too_early_is_named(conn):
     assert found.prices_until == MONDAY + timedelta(days=1)
 
 
+def days_of(conn: psycopg.Connection, ticker: str, *days: date) -> None:
+    prices = [DailyPrice(day, Decimal(10), Decimal(10), None, None) for day in days]
+    db.save_share_prices(conn, CIKS[ticker], prices)
+
+
+def test_prices_with_a_gap_are_not_called_complete(conn):
+    look(conn, NOW)
+    price(conn, MONDAY)
+    # Thursday, then Monday: the Friday between is missing.
+    days_of(conn, "AMD", MONDAY - timedelta(days=4), MONDAY)
+
+    found = find_freshness(conn, NOW)
+
+    assert (found.prices_behind, found.prices_with_gaps) == ([], ["AMD"])
+    assert freshness.describe(found)[1:] == [
+        "Share prices are stored up to 2026-12-14.",
+        "Warning: share prices of 1 of 3 Companies lack a Trading Day since 2026-01-01: AMD; "
+        "`uv run stock-ingest-prices TICKER` names the days.",
+    ]
+
+
+def test_a_gap_before_2026_and_a_weekend_are_no_gaps(conn):
+    price(conn, MONDAY)
+    days_of(
+        conn,
+        "AMD",
+        date(2025, 6, 2),
+        date(2025, 6, 27),
+        *(MONDAY - timedelta(days=n) for n in (4, 3, 0)),
+    )
+
+    assert find_freshness(conn, NOW).prices_with_gaps == []
+
+
 def test_with_nothing_stored_every_company_is_named_and_no_time_made_up(conn):
     conn.execute("DELETE FROM companies")
 
@@ -159,7 +193,7 @@ def test_without_the_tables_the_address_is_a_503(empty_database):
             [
                 "Announcements were last looked for on 2026-12-15 07:00 US Eastern "
                 "(2026-12-15 20:00 Taiwan).",
-                "Share prices are complete up to 2026-12-14.",
+                "Share prices since 2026-01-01 are complete up to 2026-12-14.",
             ],
             id="fresh",
         ),

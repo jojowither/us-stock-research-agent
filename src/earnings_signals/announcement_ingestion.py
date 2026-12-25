@@ -6,18 +6,17 @@ import sys
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from enum import IntEnum
 from html.parser import HTMLParser
-from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
 from pydantic import BaseModel, ValidationError, field_validator
 
 from earnings_signals import store
-from earnings_signals.calls import Announcement, FiscalQuarter
+from earnings_signals.calls import EASTERN, Announcement, FiscalQuarter
 from earnings_signals.groups import Group, companies, group_of
 from stock_agent import db
 from stock_agent.db import Company
@@ -51,8 +50,6 @@ SAME_REPORT = timedelta(days=4)
 MAX_QUARTER_DAYS = 120
 # A 53rd week moves a quarter's end by up to a week from 13 weeks after the last one.
 PERIOD_END_MARGIN = 8
-
-EASTERN = ZoneInfo("America/New_York")
 
 COMMAND = "signals-ingest-announcements"
 
@@ -455,7 +452,16 @@ class ReportedQuarter:
         )
 
     def describe(self, announcement: Announcement, refused: list[str]) -> str:
-        """The quarter's name; for one without a release also the Filings `refused` as such."""
+        """The quarter's name; for one without a release also the Filings `refused` as such, and
+        for a release from another Filing than usual that one, for a person to look at."""
+        accession = announcement.accession_number
+        other = next((f for f in self.others if f.accession_number == accession), None)
+        if other is not None:
+            at = announcement.announced_at.astimezone(EASTERN)
+            return (
+                f"{self.name} (from {other.form} {accession} of {other.filed_on}, "
+                f"announced {at:%Y-%m-%d %H:%M} ET)"
+            )
         if announcement.release_text or self.periodic is None:
             return self.name
         looked = f"; looked at {', '.join(refused)}" if refused else ""
@@ -616,12 +622,14 @@ def _announcement(sec: httpx.Client, company: Company, quarter: ReportedQuarter)
     amendments looked at, so that an amendment never replaces the original."""
     refused: list[str] = []
     releases: list[_Release] = []
+    unreadable: list[ListedFiling] = []
     missing: _NoRelease | None = None
     for filing in quarter.candidates:
         try:
             release = _release(sec, company.cik, filing)
         except _NoRelease as error:
             missing = error
+            unreadable.append(filing)
             continue
         releases.append(release)
         if quarter.merit_of(filing, release.text)[0] is Rank.STATEMENTS:
@@ -646,6 +654,12 @@ def _announcement(sec: httpx.Client, company: Company, quarter: ReportedQuarter)
                 ]
             other, reasons = _other_release(sec, company, quarter, dated)
             refused += reasons
+            if other is not None and other.filing.form == "8-K/A":
+                # It brings the exhibit its original lacked, which announced the results.
+                before = [f for f in unreadable if f.filed_on <= other.filing.filed_on]
+                if before:
+                    original = _index(sec, company.cik, before[-1]).accepted_at
+                    other = replace(other, announced_at=min(original, other.announced_at))
             if other is None and dated is None and not releases and missing is not None:
                 raise missing
             release = other or dated
@@ -706,10 +720,10 @@ def _not_the_results(text: str, company: Company, period_end: date) -> str | Non
     if not has_statements(text):
         return _NO_STATEMENTS
     opening = text[:OPENING_LENGTH]
+    if _PRELIMINARY.search(opening) or _EXPECTED.search(opening):
+        return "Exhibit 99 holds only preliminary results"
     if not _reports_results(opening, company):
         return "Exhibit 99 does not open as a report of its results"
-    if _PRELIMINARY.search(opening):
-        return "Exhibit 99 holds only preliminary results"
     named = _stated_near(text, period_end).total()
     quarter = timedelta(days=QUARTER_DAYS)
     # The quarter before may be a column of the same tables, as often as the quarter itself.
@@ -721,19 +735,56 @@ def _not_the_results(text: str, company: Company, period_end: date) -> str | Non
     return None
 
 
+# Words a Company uses for its own results and their period, and for nothing else.
+_OWN_WORDS = (
+    r"(?:(?:its|the|a|and|of|for|in|strong|solid|record|unaudited|consolidated|financial|fiscal"
+    r"|operating|operations|business|first|second|third|fourth|full|half|quarter(?:ly)?|years?"
+    r"|annual|months?|three|six|nine|twelve|ended|FY|Q[1-4]|\d+(?:st|nd|rd|th)?)\b[\s,-]*)*"
+)
+# "Reports Third Quarter Fiscal 2026 Financial Results", "announced results for the quarter".
+_REPORTS = r"\b(?:reports|reported|announces|announced|releases|released)\b"
+_ANY_REPORT = re.compile(rf"{_REPORTS}(?=.{{0,200}}?\bresults\b)", re.IGNORECASE | re.DOTALL)
+_OWN_REPORT = re.compile(
+    rf"{_REPORTS}\s+(?P<before>{_OWN_WORDS})results\b\s*+(?P<after>(?>{_OWN_WORDS}))(?!from\b|at\b|by\b)",
+    re.IGNORECASE,
+)
+_PERIOD = re.compile(r"\b(?:quarter|year|half|annual|months|Q[1-4])\b", re.IGNORECASE)
+# "results of" and "results for its" go on with someone else's name.
+_UNFINISHED = re.compile(r"\b(?:of|for|in|its|the|a)[\s,-]*$", re.IGNORECASE)
+_EXPECTED = re.compile(
+    rf"\b(?:expected|anticipated|projected|estimated)\s+{_OWN_WORDS}results\b", re.IGNORECASE
+)
+_LEGAL_ENDING = (
+    r"(?:inc|incorporated|corp|corporation|company|co|ltd|limited|plc|pbc|llc|ag|n\.?v"
+    r"|holdings?|group)\b\.?"
+)
+
+
 def _reports_results(opening: str, company: Company) -> bool:
-    """Whether the opening says that the Company itself "reports third quarter results". Words
-    of a deal in between make it news of a merger."""
-    names = "|".join(re.escape(name) for name in (company.name.split()[0], company.ticker))
-    period = r"\b(?:quarter|year|half|Q[1-4])\b"
-    no_deal = r"(?:(?!\b(?:acqui|merge|combin|clos|complet|pro forma)).)"
-    # The Company often describes itself between its name and the verb.
-    verb = rf"\b(?:{names})\b{no_deal}{{0,300}}?\b(?:report|announce|release)(?:s|ed)?\b"
-    near = rf"{no_deal}{{0,150}}?"
-    results = rf"(?:{period}{near}\bresults\b|\bresults\b{near}{period})"
-    # As one line: a title may be broken over two.
-    line = " ".join(opening.split())
-    return re.search(rf"{verb}{near}{results}", line, re.IGNORECASE) is not None
+    """Whether the first who "reports third quarter results" in the opening is the Company
+    itself. A Company that was bought names its owner there too, so anything unclear is a no."""
+    first = _ANY_REPORT.search(opening)
+    if first is None:
+        return False
+    # "INTEL CORP", "QUALCOMM INC/DE", "Credo Technology Group Holding Ltd".
+    name = re.sub(r"\s*(?:/\w+/?|\(.*\))$", "", company.name)
+    name = re.sub(rf"(?:[\s,]+{_LEGAL_ENDING})+$", "", name, flags=re.IGNORECASE)
+    names = rf"(?i:{re.escape(name)})|{re.escape(company.ticker)}"
+    subject = re.compile(
+        # At the start of its line, or after "San Jose, Calif. (December 1, 2025) - ".
+        rf"^(?:[^\n]{{0,200}}\b20\d\d\b[^\n]{{0,60}}?[-–—]\s*)?(?:{names})"
+        rf"(?i:[\s,]+{_LEGAL_ENDING})*(?:\s*\([^)\n]*\))*"
+        # The Company often describes itself: ", a maker of chips, today reported".
+        r"(?:,\s+(?:an?|the)\b[^\n]*,)?(?:,?\s+today,?)?\s+$",
+        re.MULTILINE,
+    )
+    own = _OWN_REPORT.match(opening, first.start())
+    return (
+        subject.search(opening[: first.start()]) is not None
+        and own is not None
+        and _PERIOD.search(own["before"] + own["after"]) is not None
+        and _UNFINISHED.search(own["after"]) is None
+    )
 
 
 class _NoRelease(IngestionFailure):

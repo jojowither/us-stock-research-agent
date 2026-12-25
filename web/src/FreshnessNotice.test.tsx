@@ -53,6 +53,11 @@ test.each<[string, Partial<Freshness>, string]>([
     { prices_behind: ["A", "B", "C", "D", "E", "F"] },
     "Share prices of 6 of 90 companies end before Mon 25 Jan 2027, the last finished trading day. Run uv run stock-ingest-prices.",
   ],
+  [
+    "a price in the middle is missing",
+    { prices_with_gaps: ["KAT"] },
+    "Share prices of 1 of 90 companies (KAT) lack a trading day since Thu 1 Jan 2026, so a number may be missing.",
+  ],
 ])("one warning when %s", async (_, changes, warning) => {
   expect((await shown(changes)).warnings).toEqual([warning]);
 });
