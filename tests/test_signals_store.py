@@ -165,6 +165,25 @@ def test_the_database_refuses_to_change_a_reading(
         assert (store.call_reading_log(conn), store.release_reading_log(conn)) == before
 
 
+@pytest.mark.parametrize(
+    "change", ["UPDATE {} SET report = '{{}}'", "DELETE FROM {}", "TRUNCATE {}"]
+)
+def test_the_database_refuses_to_change_a_validation_report(earnings_database, change):
+    reports = sql.Identifier("earnings", "validation_reports")
+    rows = sql.SQL("SELECT * FROM {}").format(reports)
+    with psycopg.connect(earnings_database, autocommit=True) as conn:
+        # As in a database made before the reports were protected, which holds some already.
+        conn.execute(sql.SQL("DROP TRIGGER only_adds_rows ON {}").format(reports))
+        conn.execute(sql.SQL("INSERT INTO {} VALUES (now(), '{{\"calls\": 1}}')").format(reports))
+        store.apply_schema(conn)
+        before = conn.execute(rows).fetchall()
+
+        with pytest.raises(psycopg.errors.RaiseException, match="never changed or deleted"):
+            conn.execute(sql.SQL(change).format(reports))
+
+        assert conn.execute(rows).fetchall() == before
+
+
 def test_eps_results_say_when_their_figures_were_first_fetched(earnings_database, eps_result):
     later = datetime(2026, 12, 30, tzinfo=UTC)
     other = eps_result.model_copy(update={"period_end": date(2026, 7, 31)})

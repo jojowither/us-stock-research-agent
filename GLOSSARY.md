@@ -180,6 +180,10 @@ _Avoid_: Commission, fee, slippage (each is only a part)
 The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.
 _Avoid_: Backtest, performance report
 
+**Validation Export**:
+Files with the measured calls, the returns and the result of the newest Validation Report, and hashes of the readings, from which somebody else can compute the result again. It holds no word of a call and no Share Price.
+_Avoid_: Evidence (the quotes behind a Call Signal), backup, dump
+
 ## Evaluation
 
 **Golden Dataset**:

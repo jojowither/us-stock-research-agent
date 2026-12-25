@@ -206,7 +206,8 @@ def test_a_backup_from_before_the_logs_restores_and_its_readings_move_over(
     assert (moved.reading, moved.read_at, moved.migrated) == (reading, NOW, True)
 
 
-def test_a_backup_of_the_logs_restores_them_as_protected_as_before(filled, folder, restored):
+@pytest.mark.parametrize("table", ["call_reading_log", "validation_reports"])
+def test_a_backup_restores_a_table_as_protected_as_before(filled, folder, restored, table):
     assert run() == 0
     assert run("restore", NAME) == 0
 
@@ -214,7 +215,7 @@ def test_a_backup_of_the_logs_restores_them_as_protected_as_before(filled, folde
         psycopg.connect(restored) as conn,
         pytest.raises(psycopg.errors.RaiseException, match="never changed or deleted"),
     ):
-        conn.execute("DELETE FROM earnings.call_reading_log")
+        conn.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier("earnings", table)))
 
 
 def test_without_labels_a_backup_restores_none(filled, folder, restored):

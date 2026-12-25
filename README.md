@@ -198,6 +198,16 @@ docker compose --profile airflow up -d --build   # if you use Airflow
 
 The next run of `signals-update`, `signals-read` or one of the ingestion steps makes the logs and copies the readings of the two old tables, `earnings.readings` and `earnings.release_readings`, with their own times. The old tables stay as they were, and nothing writes to them any more. Drop them only when all of these hold: no older version runs anywhere, each of their rows is in the logs, and a [backup](#back-up-and-restore) made since then holds the logs. A backup from before the logs brings the old tables back, and the next command copies them again.
 
+### Let somebody else check the validation
+
+```bash
+uv run signals-export ~/validation-2026-12-26   # a new or empty directory that git does not track
+```
+
+It writes the newest Validation Report's measured calls, their Peers' returns, the published numbers behind the baseline and the result as CSV files, with `DESCRIPTION.txt` on every column. `python3 -I recompute.py` in that directory computes the 5-day result and the Increment again from the files alone; it needs only Python 3.9 or newer. There is no transcript, quote or price in it. The returns and the EPS still come from sources for your own use, so ask what their terms allow before you pass the files on.
+
+`SHA256SUMS` holds a hash of each file, and `reading_log.csv` one of each stored reading. By themselves they prove little: whoever holds the database can rewrite rows and hashes together. So keep an earlier export where you cannot change it, for example with somebody else. `python3 -I recompute.py EARLIER_EXPORT` then lists each reading that was changed, deleted, or slipped in with an earlier time since. The database also refuses to change or delete a stored Validation Report, as it does for the readings.
+
 ### Daily backup
 
 `signals-update` also makes the daily [backup](#back-up-and-restore) before its other work, when the newest is more than 20 hours old. A failed backup, a missing `BACKUP_DIR` included, is reported and gives exit code 1, and the rest still runs.
