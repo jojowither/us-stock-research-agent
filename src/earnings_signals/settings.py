@@ -27,3 +27,13 @@ class ReadingSettings(DatabaseSettings, ModelSettings):
 
     # Not the agent's model: the validation rests on this one's knowledge cutoff (ADR 0008).
     signals_model: str = VALIDATED_MODEL
+
+    @field_validator("signals_model")
+    @classmethod
+    def must_not_name_a_provider(cls, value: str) -> str:
+        if ":" in value or not value.strip():
+            raise ValueError(
+                "SIGNALS_MODEL must be a model name without a provider, like "
+                f"{VALIDATED_MODEL}; STOCK_AGENT_MODEL's prefix picks the provider"
+            )
+        return value

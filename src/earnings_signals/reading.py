@@ -53,7 +53,7 @@ from earnings_signals.readings import (
     valid_quarter,
 )
 from earnings_signals.settings import ReadingSettings
-from earnings_signals.signals import VALIDATED_FROM, VALIDATED_MODEL, CallReading, Guidance
+from earnings_signals.signals import VALIDATED_FROM, CallReading, Guidance
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -62,6 +62,7 @@ from stock_agent.revision import git_commit
 from stock_agent.settings import LangfuseSettings, Settings, explain
 from stock_agent.tracing import Tracing
 
+COMMAND = "signals-read"
 TRACE_NAME = "signals-read"
 DEFAULT_CONCURRENCY = 3
 # Each correction sends every text again: three requests for a call at most, or twelve when
@@ -197,6 +198,11 @@ class ReadingTracing(Tracing):
 
 
 type Sleep = Callable[[float], Awaitable[None]]
+type Clock = Callable[[], datetime]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 @dataclass
@@ -210,6 +216,9 @@ class Run:
     # Where the readings go instead of the database, when set.
     output: Path | None
     sleep: Sleep
+    clock: Clock
+    # Named in front of each failure.
+    command: str
     written: list[CallReading] = field(default_factory=list)
     usage: RunUsage = field(default_factory=RunUsage)
     read: int = 0
@@ -259,7 +268,7 @@ class Run:
 
     def _keep(self, texts: CallTexts, reading: CallReading) -> None:
         if self.output is None:
-            store.save_reading(self.conn, texts.cik, reading, datetime.now(UTC))
+            store.save_reading(self.conn, texts.cik, reading, self.clock())
             return
         # Sorted, so the files of two models can be compared side by side.
         self.written.append(reading)
@@ -299,7 +308,7 @@ class Run:
         self.failed_in_a_row = 0 if answered else self.failed_in_a_row + 1
         if self.stopped:
             return
-        _complain(problem)
+        _complain(self.command, problem)
         if self.failed_in_a_row == MAX_FAILURES_IN_A_ROW:
             self._halt(f"{MAX_FAILURES_IN_A_ROW} calls in a row were refused.")
 
@@ -310,7 +319,7 @@ class Run:
     def _halt(self, reason: str) -> None:
         # Calls already with the model finish; only the first reason is worth a line.
         if not self.stopped:
-            _complain(f"{reason} The run stopped; the readings made so far are kept.")
+            _complain(self.command, f"{reason} The run stopped; the readings made so far are kept.")
         self.stopped = True
 
 
@@ -337,10 +346,7 @@ def main(
     sleep: Sleep = asyncio.sleep,
     today: date | None = None,
 ) -> int:
-    """Read the stored calls. Tests replace Langfuse: `span_exporter` receives the traces, and
-    is used only when keys are set; `sleep`, which waits before a retry; and `today`, whose
-    prices the estimates use."""
-    today = today or datetime.now(UTC).date()
+    """Read the stored calls. Tests replace what `read_stored_calls` lets them replace."""
     args = _parser().parse_args(argv)
     try:
         tickers = [_valid_ticker(ticker) for ticker in args.tickers]
@@ -351,24 +357,57 @@ def main(
         if args.output is not None and not _is_local(args.output):
             raise ValueError(f"--output must name a file in {LOCAL_FOLDER}/, which git ignores")
         settings = TracedReadingSettings()
-        if ":" in settings.signals_model or not settings.signals_model.strip():
-            raise ValueError(
-                "SIGNALS_MODEL must be a model name without a provider, like "
-                f"{VALIDATED_MODEL}; "
-                "STOCK_AGENT_MODEL's prefix picks the provider"
-            )
     except ValidationError as error:
         for problem in error.errors():
-            _complain(explain(problem))
+            _complain(COMMAND, explain(problem))
         return 2
     except (ValueError, Failure) as error:
-        _complain(str(error))
+        _complain(COMMAND, str(error))
         return 2
+    return read_stored_calls(
+        settings,
+        tickers=tickers,
+        quarter=quarter,
+        limit=args.limit,
+        redo=args.redo,
+        dry_run=args.dry_run,
+        output=args.output,
+        concurrency=args.concurrency,
+        span_exporter=span_exporter,
+        sleep=sleep,
+        today=today,
+    )
 
+
+def read_stored_calls(
+    settings: TracedReadingSettings,
+    *,
+    tickers: Sequence[str] = (),
+    quarter: FiscalQuarter | None = None,
+    limit: int | None = None,
+    redo: bool = False,
+    dry_run: bool = False,
+    output: Path | None = None,
+    concurrency: int = DEFAULT_CONCURRENCY,
+    estimate_first: bool = False,
+    command: str = COMMAND,
+    span_exporter: SpanExporter | None = None,
+    sleep: Sleep = asyncio.sleep,
+    clock: Clock = _utc_now,
+    today: date | None = None,
+) -> int:
+    """Read the stored calls that are ready, as the options of `signals-read` say, and print what
+    was done, failures under `command`'s name. `estimate_first` prints the estimated cost before
+    the first request. Returns the exit code. Tests replace Langfuse: `span_exporter` receives the
+    traces, and is used only when keys are set; `sleep`, which waits before a retry; `clock`; and
+    `today`, whose prices the estimates use."""
+    today = today or clock().date()
+    # The options the lines below name are this command's, whatever command prints them.
+    option = "" if command == COMMAND else f"`{COMMAND}` "
     try:
         conn = db.connect(settings.database_url)
     except db.DatabaseUnreachable as error:
-        _complain(str(error))
+        _complain(command, str(error))
         return 2
     with conn:
         # Each reading is then committed as it is saved, and no transaction stays open while
@@ -387,14 +426,14 @@ def main(
             left_out: list[StoredCall] = []
             if quarter is None:
                 stored = [call for call in stored if can_be_validated(call)]
-                waiting, never_complete = _incomplete(conn, stored)
+                waiting, never_complete = incomplete_calls(conn, stored)
                 left_out = [call for call in stored if _key(call) in never_complete]
                 stored = [call for call in stored if _key(call) not in never_complete]
-                if args.output is None:
+                if output is None:
                     # One read with --quarter needs no more attention.
                     left_out = [call for call in left_out if not call.has_reading]
             unread, outdated = _to_read(conn, stored, settings.signals_model)
-            if args.output is not None:
+            if output is not None:
                 # Stored readings do not matter, so two models are given the same calls.
                 unread, outdated = stored, []
             waiting &= {_key(call) for call in unread}
@@ -402,36 +441,38 @@ def main(
                 [call for call in calls if _key(call) not in waiting]
                 for calls in (unread, outdated)
             )
-            chosen = _newest_first([*unread, *outdated] if args.redo else unread)
-            calls = [_texts(conn, call) for call in chosen[: args.limit]]
+            chosen = _newest_first([*unread, *outdated] if redo else unread)
+            calls = [_texts(conn, call) for call in chosen[:limit]]
         except Failure as error:
-            _complain(str(error))
+            _complain(command, str(error))
             return 2 if error.setup else 1
         except psycopg.Error as error:
-            _complain(f"the database could not list the stored calls ({first_line(error)})")
+            _complain(
+                command, f"the database could not list the stored calls ({first_line(error)})"
+            )
             return 1
 
         for problem in missing:
-            _complain(problem)
+            _complain(command, problem)
         if waiting:
             print(
                 f"{_count(len(waiting), 'call')} {'waits' if len(waiting) == 1 else 'wait'} for "
-                "the previous quarter's transcript; --quarter reads without it"
+                f"the previous quarter's transcript; {option}--quarter reads without it"
             )
         if left_out:
             print(
                 f"{_count(len(left_out), 'call')} left out, as "
                 f"{'its previous call is' if len(left_out) == 1 else 'their previous calls are'} "
-                "older than those ingested; --quarter reads without it"
+                f"older than those ingested; {option}--quarter reads without it"
             )
-        if outdated and not args.redo:
+        if outdated and not redo:
             print(
                 f"{_count(len(outdated), 'outdated reading')} left as is (another model, other "
                 "instructions, a replaced release or an older format); "
-                "--redo reads those calls again"
+                f"{option}--redo reads those calls again"
             )
-        if args.dry_run:
-            print(_estimate(calls, settings.signals_model, today))
+        if dry_run:
+            print(_estimate(calls, settings.signals_model, today, "Would read"))
             return 1 if missing else 0
         if not calls:
             print("No calls to read.")
@@ -442,35 +483,38 @@ def main(
                 settings.signals_model, provider=answering.google_provider(settings)
             )
         except ValueError as error:
-            _complain(str(error))
+            _complain(command, str(error))
             return 2
-        if args.output is not None:
+        if output is not None:
             try:
-                args.output.parent.mkdir(parents=True, exist_ok=True)
+                output.parent.mkdir(parents=True, exist_ok=True)
                 # Created before anything is paid for, and never over another file.
-                args.output.touch(exist_ok=False)
+                output.touch(exist_ok=False)
             except FileExistsError:
-                _complain(f"{args.output} already exists; name a new file")
+                _complain(command, f"{output} already exists; name a new file")
                 return 2
             except OSError as error:
-                _complain(f"cannot write {args.output} ({error.strerror})")
+                _complain(command, f"cannot write {output} ({error.strerror})")
                 return 2
         if (key := settings.missing_langfuse_key) is not None:
-            _complain(f"{key} is not set, so this run is not traced")
+            _complain(command, f"{key} is not set, so this run is not traced")
         langfuse = settings.langfuse
         tracing = None if langfuse is None else ReadingTracing(langfuse, span_exporter)
-        run = Run(conn, model, settings.signals_model, tracing, args.output, sleep)
-        asyncio.run(run.read_all(calls, args.concurrency))
+        if estimate_first:
+            # Flushed, so that it is seen before the money is spent.
+            print(_estimate(calls, settings.signals_model, today, "Reading"), flush=True)
+        run = Run(conn, model, settings.signals_model, tracing, output, sleep, clock, command)
+        asyncio.run(run.read_all(calls, concurrency))
 
     print(_summary(run, len(calls), today))
     if tracing is not None and not tracing.flush():
-        _complain("some traces were not sent to Langfuse; the readings are unaffected")
+        _complain(command, "some traces were not sent to Langfuse; the readings are unaffected")
     return 1 if run.failed or missing else 0
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="signals-read",
+        prog=COMMAND,
         description="Read the stored earnings calls with Gemini and store the signals found, "
         "the newest announcement first.",
     )
@@ -547,7 +591,7 @@ def _without_transcript(
     return problems
 
 
-def _incomplete(
+def incomplete_calls(
     conn: psycopg.Connection, calls: Sequence[StoredCall]
 ) -> tuple[set[_Key], set[_Key]]:
     """The calls whose previous call was announced but never asked for: those that wait for it,
@@ -632,12 +676,12 @@ def _texts(conn: psycopg.Connection, call: StoredCall) -> CallTexts:
     )
 
 
-def _estimate(calls: Sequence[CallTexts], model_name: str, today: date) -> str:
+def _estimate(calls: Sequence[CallTexts], model_name: str, today: date, verb: str) -> str:
     characters = sum(len(reading_instructions()) + len(call.prompt()) for call in calls)
     input_tokens = characters // CHARACTERS_PER_TOKEN
     output_tokens = OUTPUT_TOKENS_PER_CALL * len(calls)
     return (
-        f"Would read {_count(len(calls), 'call')}, "
+        f"{verb} {_count(len(calls), 'call')}, "
         f"{sum(call.previous_call is None for call in calls)} without the previous call and "
         f"{sum(call.release is None for call in calls)} without the release.\n"
         f"About {input_tokens:,} input tokens (characters / {CHARACTERS_PER_TOKEN}) and "
@@ -678,5 +722,5 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}{'' if number == 1 else 's'}"
 
 
-def _complain(problem: str) -> None:
-    print(f"signals-read: {problem}", file=sys.stderr)
+def _complain(command: str, problem: str) -> None:
+    print(f"{command}: {problem}", file=sys.stderr)

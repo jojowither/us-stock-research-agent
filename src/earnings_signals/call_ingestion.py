@@ -9,7 +9,7 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -30,16 +30,19 @@ from earnings_signals.calls import (
     Turn,
     eastern_date,
     matching_result,
+    previous_quarter,
 )
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.signals import VALIDATED_FROM
+from earnings_signals.trading_calendar import is_new_call
 from stock_agent import db
 from stock_agent.db import Company
 from stock_agent.error_text import first_line
 from stock_agent.passing import Failure, database_passes, status_passes
 from stock_agent.settings import explain
 
+COMMAND = "signals-ingest-calls"
 URL = "https://www.alphavantage.co/query"
 TIMEOUT_SECONDS = 30.0
 # The free plan's limits: 25 requests a day, and one a second.
@@ -49,6 +52,8 @@ REQUEST_GAP = 1.2
 QUARTERS = {Group.VALIDATION: 4, Group.WATCH: 2}
 # A transcript can appear days after its call; a month later it is not coming.
 TRANSCRIPT_RECHECK_DAYS = 3
+# For a New Call, whose reading helps only until its deadline.
+NEW_CALL_RECHECK = timedelta(hours=3)
 TRANSCRIPT_EXPECTED_DAYS = 30
 EPS_RECHECK_DAYS = 7
 EPS_EXPECTED_DAYS = 60
@@ -109,7 +114,7 @@ def main(
 ) -> int:
     """Run one day's Ingestion. Tests replace the source and the clock."""
     parser = argparse.ArgumentParser(
-        prog="signals-ingest-calls",
+        prog=COMMAND,
         description="Copy earnings call transcripts and EPS results from Alpha Vantage, for "
         "the quarters signals-ingest-announcements has stored.",
     )
@@ -121,30 +126,40 @@ def main(
     )
     parser.add_argument(
         "--limit",
-        type=_request_count,
+        type=count_argument,
         default=DAILY_REQUESTS,
         metavar="N",
         help="most requests to make today, earlier runs' included (default: %(default)s, the "
         "free plan's daily limit)",
     )
     args = parser.parse_args(argv)
-    try:
-        result = ingest_calls(
+    return print_result(
+        lambda: ingest_calls(
             args.tickers, limit=args.limit, transport=transport, request_gap=request_gap, now=now
-        )
+        ),
+        COMMAND,
+    )
+
+
+def print_result(ingest: Callable[[], CallIngestion], command: str) -> int:
+    """Run `ingest` and print what it did, its failures under `command`'s name. Returns the exit
+    code."""
+    try:
+        result = ingest()
     except Failure as error:
-        print(f"signals-ingest-calls: {error}", file=sys.stderr)
+        print(f"{command}: {error}", file=sys.stderr)
         return 2 if error.setup else 1
     if result.summary:
         print(result.summary)
     for failure in result.failures:
-        print(f"signals-ingest-calls: {failure}", file=sys.stderr)
+        print(f"{command}: {failure}", file=sys.stderr)
     if any(failure.setup for failure in result.failures):
         return 2
     return 1 if result.failures else 0
 
 
-def _request_count(text: str) -> int:
+def count_argument(text: str) -> int:
+    """A command's --limit."""
     count = int(text)
     if count < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
@@ -158,15 +173,18 @@ def ingest_calls(
     transport: httpx.BaseTransport | None = None,
     request_gap: float = REQUEST_GAP,
     now: datetime | None = None,
+    settings: CallIngestSettings | None = None,
+    dry_run: bool = False,
 ) -> CallIngestion:
     """Fetch and store missing items, the most useful first, until `limit` requests were made
-    today (US Eastern), earlier runs' included. Raises Failure when nothing could be tried;
-    what fails later is in the result."""
+    today (US Eastern), earlier runs' included. A dry run only sums up which items those are, and
+    needs the tables to exist. Raises Failure when nothing could be tried; what fails later is in
+    the result."""
     # httpx logs each request's URL, which holds the API key.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     now = now or datetime.now(UTC)
     try:
-        settings = CallIngestSettings()
+        settings = settings or CallIngestSettings()
     except ValidationError as error:
         problems = "; ".join(explain(problem) for problem in error.errors())
         raise Failure(problems, setup=True) from None
@@ -178,7 +196,8 @@ def ingest_calls(
     result = CallIngestion()
     with conn:
         try:
-            store.apply_schema(conn)
+            if not dry_run:
+                store.apply_schema(conn)
         except psycopg.Error as error:
             raise Failure(
                 f"the database refused the schema ({first_line(error)})",
@@ -196,6 +215,9 @@ def ingest_calls(
                 f"the database could not list the missing calls ({first_line(error)})",
                 passing=database_passes(error),
             ) from error
+        if dry_run:
+            result.summary = "" if work is None else _planned(work, allowance)
+            return result
         key = settings.alpha_vantage_key.get_secret_value().strip()
         with httpx.Client(transport=transport, timeout=TIMEOUT_SECONDS) as http:
             source = _AlphaVantage(http, key, request_gap)
@@ -235,6 +257,10 @@ def _plan(
             )
             planned = True
             continue
+        except Failure as error:
+            result.failures.append(Failure(f"{ticker}: {error}"))
+            planned = True
+            continue
         if company is None or not announcements:
             if not wanted:
                 result.unannounced += 1
@@ -257,12 +283,13 @@ def _plan(
     return [item for _, item in ranked] if planned else None
 
 
-# The order of work. A newest call is read against its previous one, so both come before
-# anything older.
+# The order of work, first for New Calls and then for the rest. A newest call is read against
+# its previous one, so both come before anything older.
 _TRANSCRIPT_RANKS = {Group.VALIDATION: (0, 1, 5, 6), Group.WATCH: (2, 3)}
 _EPS_RANK = 4
-# Whether the item failed before, when it was last asked for if so, and its rank.
-type _Place = tuple[bool, datetime, int]
+# Whether the item failed before, when it was last asked for if so, whether no New Call needs
+# it, and its rank.
+type _Place = tuple[bool, datetime, bool, int]
 _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
@@ -277,24 +304,32 @@ def _missing_from(
     history = store.request_history(conn, company.ticker)
     checks = store.transcript_checks(conn, company.ticker)
     newest_first = announcements[::-1][: QUARTERS[group]]
-    items = [
-        (rank, _Item(company, announcement.fiscal_quarter))
-        for rank, announcement in zip(_TRANSCRIPT_RANKS[group], newest_first, strict=False)
-        if _transcript_is_due(checks.get(announcement.fiscal_quarter), announcement, now)
-    ]
+    new = [call for call in newest_first if is_new_call(call.announced_at, now)]
+    new_quarters = {call.fiscal_quarter for call in new}
+    # A New Call is read only once its previous call was asked for.
+    needed = new_quarters | {previous_quarter(quarter) for quarter in new_quarters}
+    items: list[tuple[bool, int, _Item]] = []
+    for rank, announcement in zip(_TRANSCRIPT_RANKS[group], newest_first, strict=False):
+        quarter = announcement.fiscal_quarter
+        if _transcript_is_due(
+            checks.get(quarter), announcement, now, is_new=quarter in new_quarters
+        ):
+            items.append((quarter not in needed, rank, _Item(company, quarter)))
     if group is Group.VALIDATION:
         results = store.find_eps_results(conn, company.ticker)
         asked = history.get(store.EPS_ITEM)
-        if _eps_is_due(results, asked.last_answered if asked else None, announcements, now):
-            items.append((_EPS_RANK, _Item(company, None)))
+        answered = asked.last_answered if asked else None
+        if _eps_is_due(results, answered, announcements, now):
+            for_new_call = _eps_is_due(results, answered, new, now)
+            items.append((not for_new_call, _EPS_RANK, _Item(company, None)))
     return [
-        (_place(history, item, rank), item)
-        for rank, item in items
+        (_place(history, item, older, rank), item)
+        for older, rank, item in items
         if _back_off_is_over(history.get(item.name), now)
     ]
 
 
-def _place(history: dict[str, store.RequestHistory], item: _Item, rank: int) -> _Place:
+def _place(history: dict[str, store.RequestHistory], item: _Item, older: bool, rank: int) -> _Place:
     """Items that failed before go after every other, so they cannot use up each day, and the
     one asked for longest ago goes first, so that none of them stops every run before the rest."""
     asked, unreached = history.get(item.name), history.get(item.name + UNREACHED)
@@ -302,8 +337,9 @@ def _place(history: dict[str, store.RequestHistory], item: _Item, rank: int) -> 
         unreached is not None and unreached.failures_since >= UNREACHED_SUSPECT
     )
     if not failed:
-        return (False, _NEVER, rank)
-    return (True, max(past.last_asked for past in (asked, unreached) if past is not None), rank)
+        return (False, _NEVER, older, rank)
+    last_asked = max(past.last_asked for past in (asked, unreached) if past is not None)
+    return (True, last_asked, older, rank)
 
 
 def _back_off_is_over(asked: store.RequestHistory | None, now: datetime) -> bool:
@@ -314,13 +350,15 @@ def _back_off_is_over(asked: store.RequestHistory | None, now: datetime) -> bool
 
 
 def _transcript_is_due(
-    check: tuple[bool, datetime] | None, announcement: Announcement, now: datetime
+    check: tuple[bool, datetime] | None, announcement: Announcement, now: datetime, *, is_new: bool
 ) -> bool:
     if check is None:
         return True
     found, asked_at = check
     if found or now - announcement.announced_at >= timedelta(days=TRANSCRIPT_EXPECTED_DAYS):
         return False
+    if is_new:
+        return now - asked_at >= NEW_CALL_RECHECK
     return _days_since(asked_at, now) >= TRANSCRIPT_RECHECK_DAYS
 
 
@@ -352,6 +390,16 @@ def _days_since(moment: datetime, now: datetime) -> int:
     """Days by date, not by hours: a daily run that starts a second early must not wait one
     day more."""
     return (eastern_date(now) - eastern_date(moment)).days
+
+
+def _planned(work: list[_Item], allowance: int) -> str:
+    """What a run would ask for now."""
+    chosen = work[:allowance]
+    items = f": {', '.join(map(str, chosen))}" if chosen else ""
+    return (
+        f"Would ask Alpha Vantage for {len(chosen)} of {len(work)} missing items, with "
+        f"{allowance} of today's requests left{items}"
+    )
 
 
 class _Outcome(Enum):
