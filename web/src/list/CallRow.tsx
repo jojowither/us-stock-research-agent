@@ -23,6 +23,9 @@ export interface CallRowProps {
 /** One call, as a row whose link covers all of it. */
 export function CallRow({ call, weights, leads, address, now, lead }: CallRowProps) {
   const { deadline, reaction_vs_peers: againstPeers } = call.published;
+  const left = deadline ? timeLeft(deadline, now) : null;
+  // The headline names one new signal, if there is any.
+  const more = (call.signals ?? []).filter((signal) => signal.new_in_call).length - 1;
   const follow = (event: MouseEvent) => {
     // The browser opens a tab or a window itself.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -37,21 +40,26 @@ export function CallRow({ call, weights, leads, address, now, lead }: CallRowPro
       <th scope="row">
         <a href={address} aria-current={leads ? "true" : undefined} onClick={follow}>
           {call.name}
-        </a>
+        </a>{" "}
         <small>
           {call.ticker}, {readable(call.industry)}
         </small>
       </th>
       <td className="announced">
-        {call.announced_at === null ? "Unknown" : day(newYorkDate(call.announced_at))}
+        {call.announced_at === null ? "Unknown" : day(newYorkDate(call.announced_at))}{" "}
         <small>{call.fiscal_quarter}</small>
       </td>
       <td className="headline">
-        {headline(call, weights)}
+        {headline(call, weights)}{" "}
+        {more > 0 && (
+          <span className="more">
+            and {more} more new {more === 1 ? "signal" : "signals"}{" "}
+          </span>
+        )}
         <small>{stateBeside(call)}</small>
       </td>
-      <td className="deadline">
-        {deadline ? (timeLeft(deadline, now) ?? "Passed") : <Missing words="Not known" />}
+      <td className={left === null ? "deadline" : "deadline running"}>
+        {left ?? (deadline ? "Passed" : <Missing words="Not known" />)}
       </td>
       <td className="peers">
         {againstPeers == null ? <Missing words="Not known" /> : `${percent.format(againstPeers)}%`}

@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { addressOf, type Choices, choicesIn, useChoices } from "./choices";
 
 const atFirst: Choices = {
@@ -88,4 +88,26 @@ test("only a Company or a group adds a step to the history", () => {
   expect(window.history.length).toBe(steps + 1);
   act(() => result.current[1]({ group: "watch" }));
   expect(window.history.length).toBe(steps + 1);
+});
+
+test("a position the API refuses does not stay in the address", () => {
+  const { result } = renderHook(useChoices);
+  act(() => result.current[1]({ positionUsd: 20_000 }));
+  for (const positionUsd of [5, 20_000.5, 10_000_001]) {
+    act(() => result.current[1]({ positionUsd }));
+    // Still asked for, so that the API can say what is wrong.
+    expect(result.current[0].positionUsd).toBe(positionUsd);
+    expect(window.location.search).toBe("");
+  }
+});
+
+test("a page that is gone no longer listens for back and forward", () => {
+  const added = vi.spyOn(window, "addEventListener");
+  const removed = vi.spyOn(window, "removeEventListener");
+  const { unmount } = renderHook(useChoices);
+  const listener = added.mock.calls.find(([name]) => name === "popstate")?.[1];
+  unmount();
+  expect(listener).toBeDefined();
+  expect(removed).toHaveBeenCalledWith("popstate", listener);
+  vi.restoreAllMocks();
 });

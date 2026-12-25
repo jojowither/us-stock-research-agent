@@ -29,12 +29,16 @@ const AT_FIRST: Choices = {
   unreadOnly: false,
 };
 
+const isAccepted = (position: number) =>
+  Number.isInteger(position) && position >= POSITION.least && position <= POSITION.most;
+
 function positionIn(text: string | null): number {
   const position = /^\d+$/.test(text ?? "") ? Number(text) : 0;
-  return position >= POSITION.least && position <= POSITION.most ? position : AT_FIRST.positionUsd;
+  return isAccepted(position) ? position : AT_FIRST.positionUsd;
 }
 
-function dateIn(text: string | null): string | null {
+/** `text` when it is a day as YYYY-MM-DD, else null. */
+export function dateIn(text: string | null): string | null {
   if (text === null || !/^\d{4}-\d\d-\d\d$/.test(text)) return null;
   const date = new Date(`${text}T00:00Z`);
   // 30 February becomes a day in March.
@@ -56,11 +60,12 @@ export function choicesIn(search: string): Choices {
   };
 }
 
-/** The address that holds these choices, without those that are as at first. */
+/** The address that holds these choices, without those that are as at first and a
+ * position the API refuses. */
 export function addressOf(choices: Choices): string {
   const query = new URLSearchParams();
   if (choices.group !== AT_FIRST.group) query.set("group", choices.group);
-  if (choices.positionUsd !== AT_FIRST.positionUsd)
+  if (choices.positionUsd !== AT_FIRST.positionUsd && isAccepted(choices.positionUsd))
     query.set("position", String(choices.positionUsd));
   if (choices.company) query.set("company", choices.company);
   if (choices.industry) query.set("industry", choices.industry);

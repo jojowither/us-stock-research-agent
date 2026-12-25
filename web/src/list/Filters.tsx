@@ -1,5 +1,5 @@
 import type { LatestCalls } from "../api/api";
-import type { Choices } from "../choices";
+import { type Choices, dateIn } from "../choices";
 import { readable } from "../words";
 import { industryIn } from "./shown";
 
@@ -7,9 +7,11 @@ export interface FiltersProps {
   listing: LatestCalls;
   choices: Choices;
   choose: (change: Partial<Choices>) => void;
+  /** How many calls fit the choices. */
+  shown: number;
 }
 
-export function Filters({ listing, choices, choose }: FiltersProps) {
+export function Filters({ listing, choices, choose, shown }: FiltersProps) {
   const { industries } = listing;
   const chosen = industryIn(listing, choices);
   const sum = (of: "companies" | "unread") => industries.reduce((all, i) => all + i[of], 0);
@@ -25,10 +27,17 @@ export function Filters({ listing, choices, choose }: FiltersProps) {
             key={industry}
             type="button"
             aria-pressed={industry === chosen}
-            onClick={() => choose({ industry })}
+            onClick={() =>
+              // While another group is on its way, an industry of this one goes back to it.
+              choose(industry === null ? { industry } : { group: listing.group, industry })
+            }
           >
             {industry === null ? "All" : readable(industry)}{" "}
-            <span className="read-count">
+            <span className="read-count" aria-hidden="true">
+              {companies - unread}/{companies}
+              {industry === null && " read"}
+            </span>
+            <span className="unseen">
               {companies - unread} of {companies} read
             </span>
           </button>
@@ -38,8 +47,10 @@ export function Filters({ listing, choices, choose }: FiltersProps) {
         Announced on or after
         <input
           type="date"
+          // Without it, the year takes six digits.
+          max="9999-12-31"
           value={choices.since ?? ""}
-          onChange={(event) => choose({ since: event.target.value || null })}
+          onChange={(event) => choose({ since: dateIn(event.target.value) })}
         />
       </label>
       <button
@@ -49,6 +60,9 @@ export function Filters({ listing, choices, choose }: FiltersProps) {
       >
         Not read yet
       </button>
+      <p className="count" aria-live="polite">
+        {shown} of {listing.calls.length} calls shown
+      </p>
     </div>
   );
 }
