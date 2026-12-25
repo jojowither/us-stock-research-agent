@@ -388,6 +388,121 @@ def test_a_watch_group_call_has_its_numbers_too(announced_call, save):
     assert (numbers["reaction"], numbers["reaction_vs_peers"]) == (pytest.approx(10), None)
 
 
+def watch_group_call(save, ticker: str = "OKLO") -> None:
+    """Announced on Tuesday at 16:00, so its reaction runs from Monday: from 10 to 11."""
+    save(ticker, 5, "2026Q3", TUESDAY)
+    store_prices(ticker, 5, {MONDAY: "10", TUESDAY: "10", WEDNESDAY: "11"})
+
+
+# One of them is of OKLO's own industry.
+OTHERS = {"SMR": "101", "LMT": "102", "IONQ": "103", "TEM": "104", "JOBY": "105"}
+
+
+def store_others(others: dict[str, str]) -> None:
+    """From 100 on Monday to the given close on Wednesday."""
+    for cik, (ticker, close) in enumerate(others.items(), 20):
+        store_prices(ticker, cik, {MONDAY: "100", TUESDAY: "500", WEDNESDAY: close})
+
+
+def test_without_enough_peers_a_watch_group_call_is_against_the_rest_of_the_group(
+    announced_call, save
+):
+    watch_group_call(save)
+    store_others(OTHERS)
+    # Of the other group, so in no mean.
+    store_peer_prices(PEERS)
+
+    numbers = published("OKLO")
+
+    # 10 minus the mean of 1 to 5. With OKLO's own 10 in the mean it would be 5.83.
+    assert numbers["reaction_vs_watch_group"] == pytest.approx(7)
+    assert numbers["reaction_vs_peers"] is None
+    (listed,) = get("/signals/calls?group=watch").json()["calls"]
+    assert listed["published"] == numbers
+
+
+def test_four_others_are_too_few_for_the_watch_group_too(announced_call, save):
+    watch_group_call(save)
+    store_others(dict(list(OTHERS.items())[:4]))
+    # A price on one of the two days is not enough.
+    store_prices("ACHR", 30, {MONDAY: "100", TUESDAY: "100"})
+
+    numbers = published("OKLO")
+
+    assert numbers["reaction"] == pytest.approx(10)
+    assert numbers["reaction_vs_watch_group"] is None
+
+
+def test_with_enough_peers_there_is_no_comparison_with_the_watch_group(announced_call, save):
+    watch_group_call(save, "RKLB")
+    store_others(dict(zip(("SPCX", "ASTS", "LUNR", "PL", "RDW"), OTHERS.values(), strict=True)))
+    store_prices("LMT", 40, {MONDAY: "100", WEDNESDAY: "200"})
+
+    numbers = published("RKLB")
+
+    assert numbers["reaction_vs_peers"] == pytest.approx(7)
+    assert numbers["reaction_vs_watch_group"] is None
+
+
+def test_a_validation_group_call_is_never_against_the_watch_group(announced_call):
+    store_others(OTHERS)
+
+    numbers = published()
+
+    assert (numbers["reaction_vs_peers"], numbers["reaction_vs_watch_group"]) == (None, None)
+
+
+def test_a_price_the_share_lacks_leaves_both_comparisons_unknown(announced_call, save):
+    save("OKLO", 5, "2026Q3", TUESDAY)
+    # SMR's prices make Monday a Trading Day.
+    store_prices("OKLO", 5, {TUESDAY: "10", WEDNESDAY: "11"})
+    store_others(OTHERS)
+
+    numbers = published("OKLO")
+
+    assert numbers["reaction_from"] == "2026-11-16"
+    assert (numbers["reaction"], numbers["reaction_vs_watch_group"]) == (None, None)
+
+
+def store_opens(opens: dict[date, str]) -> None:
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        for day, adjusted_open in opens.items():
+            conn.execute(
+                "UPDATE share_prices SET adjusted_open = %s WHERE cik = 1 AND trading_day = %s",
+                (adjusted_open, day),
+            )
+
+
+@pytest.mark.parametrize(
+    ("changes", "gap"),
+    [
+        # From Tuesday's 100 to Wednesday's 95.
+        pytest.param({}, -5, id="after the close"),
+        # From Monday's 80 to Tuesday's 88.
+        pytest.param({"report_time": "pre-market"}, 10, id="before the open"),
+        pytest.param({"reported_on": MONDAY}, None, id="reported on an earlier day"),
+    ],
+)
+def test_the_opening_gap_is_the_part_nobody_could_trade(announced_call, eps_result, changes, gap):
+    store_opens({TUESDAY: "88", WEDNESDAY: "95"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_eps_results(conn, 1, [eps_result.model_copy(update=changes)])
+
+    assert published()["opening_gap"] == (None if gap is None else pytest.approx(gap))
+
+
+def test_there_is_no_opening_gap_before_the_reaction_is_over(announced_call, eps_result):
+    early = eps_result.model_copy(update={"report_time": "pre-market"})
+    store_opens({TUESDAY: "88"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_eps_results(conn, 1, [early])
+        conn.execute("DELETE FROM share_prices WHERE trading_day = %s", (WEDNESDAY,))
+
+    numbers = published()
+
+    assert (numbers["reaction_from"], numbers["opening_gap"]) == (None, None)
+
+
 def test_an_unread_call_is_listed_with_what_is_known_and_no_score(save, announce):
     save("AMD", 2, "2026Q2", date(2026, 8, 4), SignalKind.CUSTOMER_DELAY)
     save("INTC", 3, "2026Q3", date(2026, 10, 22))

@@ -21,7 +21,14 @@ from earnings_signals.calls import (
     matching_result,
     reported_earlier,
 )
-from earnings_signals.groups import VALIDATION_GROUP, WATCH_GROUP, industry_of
+from earnings_signals.groups import (
+    VALIDATION_GROUP,
+    WATCH_GROUP,
+    Group,
+    companies,
+    group_of,
+    industry_of,
+)
 from earnings_signals.returns import (
     MARKET_CLOSE,
     Closes,
@@ -29,6 +36,7 @@ from earnings_signals.returns import (
     close_before,
     day_after_announcement,
     last_day_before,
+    opening_gap,
     peer_relative_return,
     price_change,
     reaction_start,
@@ -121,7 +129,37 @@ def published_numbers(
             numbers[a.ticker, a.fiscal_quarter] = _numbers(
                 a, eps_results[a.ticker], prices, position_usd
             )
+    _compare_with_watch_group(conn, numbers)
     return numbers
+
+
+def _compare_with_watch_group(
+    conn: psycopg.Connection, numbers: Mapping[tuple[str, FiscalQuarter], PublishedNumbers]
+) -> None:
+    """Fill in `reaction_vs_watch_group`, over the days each reaction covers already."""
+    lacking = [
+        (ticker, found, found.reaction_from, found.entry_day)
+        for (ticker, _), found in numbers.items()
+        if group_of(ticker) is Group.WATCH
+        and found.reaction is not None
+        and found.reaction_vs_peers is None
+        and found.reaction_from is not None
+        and found.entry_day is not None
+    ]
+    if not lacking:
+        return
+    since = min(start for _, _, start, _ in lacking)
+    closes = {
+        ticker: {p.trading_day: p.adjusted_close for p in store.daily_prices(conn, ticker, since)}
+        for ticker in companies(Group.WATCH)
+    }
+    for ticker, found, start, entry in lacking:
+        try:
+            found.reaction_vs_watch_group = peer_relative_return(
+                closes, ticker, list(closes), start, entry
+            )
+        except Unmeasurable:
+            pass
 
 
 def _eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
@@ -190,6 +228,9 @@ def _numbers(
     numbers.reaction_from = start
     numbers.reaction_days = bisect_left(days, entry) - bisect_left(days, start)
     numbers.reaction = price_change(closes, ticker, start, entry)
+    numbers.opening_gap = opening_gap(
+        stored.prices[ticker], days, announcement.announced_at, result
+    )
     try:
         numbers.reaction_vs_peers = peer_relative_return(closes, ticker, list(closes), start, entry)
     except Unmeasurable:

@@ -645,6 +645,9 @@ def test_the_opening_gap_ends_at_the_first_open_after_the_release(conn, at, pre_
     assert validation.main([]) == 0
 
     assert only_call(conn).opening_gap == pytest.approx(gap)
+    # The page says the same of the same call.
+    (own,) = get("/signals/calls/NVDA").json()
+    assert own["published"]["opening_gap"] == only_call(conn).opening_gap
 
 
 def test_without_the_next_open_there_is_no_gap(conn):

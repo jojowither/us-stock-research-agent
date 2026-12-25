@@ -39,10 +39,10 @@ from earnings_signals.returns import (
     beta,
     compare_with_peers,
     day_after_announcement,
-    first_open_after,
     is_in_time,
     last_day_before,
     mean,
+    opening_gap,
     reaction_start,
     spread,
     spread_interval,
@@ -297,14 +297,11 @@ def _measure_call(
     secondary = _secondary_return(stored, announcement, industry, entry)
     avoided_by = rules_avoiding(baseline=baseline, flagged=is_flagged(reading))
     read_at = stored.reading_times[ticker][reading.fiscal_quarter]
-    opening = first_open_after(days, announcement.announced_at, eps_result)
-    opening_gap = _opening_gap(stored.prices[ticker], before, opening)
     # The last close before the news: neither the Trading Cost nor Beta may see a later one.
     quiet_until: date | None = before
     accepted_later = reported_earlier(eps_result, announced_on)
     if eps_result is not None and accepted_later:
         # The close the reaction starts from may already hold the news.
-        opening_gap = None
         quiet_until = last_day_before(days, eps_result.reported_on)
     own_beta = (
         None if quiet_until is None else beta(days, stored.closes, ticker, industry, quiet_until)
@@ -341,7 +338,7 @@ def _measure_call(
         avoided_with_release_eps=None,
         read_at=read_at,
         in_time=is_in_time(read_at, announcement.announced_at, entry),
-        opening_gap=opening_gap,
+        opening_gap=opening_gap(stored.prices[ticker], days, announcement.announced_at, eps_result),
         cost_percent=None
         if quiet_until is None
         else trading_cost(days, stored.prices[ticker], quiet_until),
@@ -358,17 +355,6 @@ def _measure_call(
         accepted_later=accepted_later,
         model=reading.model,
     )
-
-
-def _opening_gap(
-    prices: dict[date, DailyPrice], before: date, opening: date | None
-) -> float | None:
-    """Percent from the close of `before` to the open of `opening`, or None without either."""
-    start = prices.get(before)
-    end = None if opening is None else prices.get(opening)
-    if start is None or not start.adjusted_close or end is None or not end.adjusted_open:
-        return None
-    return float((end.adjusted_open / start.adjusted_close - 1) * 100)
 
 
 def _relative_without(comparison: PeerComparison, left_out: set[str]) -> float | None:
