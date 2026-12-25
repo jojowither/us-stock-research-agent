@@ -28,7 +28,11 @@
   --light-text: #15171a;
   --light-quiet: #4a4d52;
   --light-warning: #c42a10;
-  --wave: #8a8f97;
+  /* The waveform, on the light band: a long speech, the quick exchange, and a slice with a new
+     warning. Red is close to the light shade in brightness, so a marked slice needs a second cue
+     besides its colour, such as an outline of the full height behind the bar. */
+  --wave-speech: #2c3036;
+  --wave-exchange: #858a92;
   --wave-warning: #e5391b;
 
   --last-ground: #cf2a10;

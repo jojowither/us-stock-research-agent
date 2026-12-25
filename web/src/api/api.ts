@@ -21,10 +21,11 @@ type Body<P extends Path> = paths[P]["get"]["responses"][200]["content"]["applic
  * - `unreachable`: nothing answered.
  * - `unavailable`: the API works but cannot read its data (503).
  * - `missing`: the API works and does not have this (404).
+ * - `rejected`: the API does not accept what was asked, such as a position out of range (422).
  * - `unexpected`: any other answer.
  */
 export interface Problem {
-  kind: "unreachable" | "unavailable" | "missing" | "unexpected";
+  kind: "unreachable" | "unavailable" | "missing" | "rejected" | "unexpected";
   /** A whole sentence for the reader. Commands stand in backticks: show it with `Sentence`. */
   text: string;
 }
@@ -32,10 +33,12 @@ export interface Problem {
 export interface Ready<P extends Path> {
   state: "ready";
   data: Body<P>;
-  /** What `data` answers. While `stale`, not yet what was asked last. */
+  /** What `data` answers: not what was asked last while `stale` or when there is a `problem`. */
   params: Params<P>;
-  /** Another query of the same address is on its way; `data` still answers the one before. */
+  /** Another query of the same address is on its way; `data` still answers an earlier one. */
   stale: boolean;
+  /** Why the last query of this address failed; `data` still answers an earlier one. */
+  problem: Problem | null;
 }
 
 export type Answer<P extends Path> =
@@ -56,9 +59,23 @@ const asSentence = (detail: string) => {
 
 const failed = (kind: Problem["kind"], text: string): Reply => ({ problem: { kind, text } });
 
+/** FastAPI's reasons for a 422 as one sentence; undefined when they are not in its shape. */
+function rejection(detail: unknown): string | undefined {
+  if (!Array.isArray(detail) || detail.length === 0) return undefined;
+  const reasons: string[] = [];
+  for (const reason of detail as Partial<Schemas["ValidationError"]>[]) {
+    if (typeof reason?.msg !== "string" || !Array.isArray(reason.loc)) return undefined;
+    const name = String(reason.loc.at(-1)).replaceAll("_", " ");
+    reasons.push(`${name}: ${reason.msg.toLowerCase()}`);
+  }
+  return `The API does not accept this choice (${reasons.join("; ")}).`;
+}
+
 function problemOf(status: number, body: unknown): Reply {
   const detail =
     typeof body === "object" && body !== null && "detail" in body ? body.detail : undefined;
+  const rejected = status === 422 ? rejection(detail) : undefined;
+  if (rejected !== undefined) return failed("rejected", rejected);
   if (typeof detail !== "string") {
     return failed(
       "unexpected",
@@ -110,8 +127,9 @@ function queryOf(values: Record<string, unknown> = {}): string {
 }
 
 /**
- * Asks the API for `path` and asks again when `params` change. A new query keeps the last data
- * on the page as `stale`; another address (another Company) starts at `loading`.
+ * Asks the API for `path` and asks again when `params` change. A new query keeps the last good
+ * data on the page, as `stale` while it runs and with its `problem` when it fails; another
+ * address (another Company) starts at `loading`.
  */
 export function useApi<P extends Path>(path: P, params: Params<P>): Answer<P> {
   const address = addressOf(path, params.path);
@@ -120,24 +138,40 @@ export function useApi<P extends Path>(path: P, params: Params<P>): Answer<P> {
   const [last, setLast] = useState<{
     url: string;
     address: string;
-    params: Params<P>;
-    reply: Reply;
+    good: { data: unknown; params: Params<P> } | null;
+    problem: Problem | null;
   }>();
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `url` stands for `address` and `params`, which is a new object at each render.
   useEffect(() => {
     const request = new AbortController();
     ask(url, request.signal).then((reply) => {
-      if (!request.signal.aborted) setLast({ url, address, params, reply });
+      if (request.signal.aborted) return;
+      setLast((before) =>
+        "data" in reply
+          ? { url, address, good: { data: reply.data, params }, problem: null }
+          : {
+              url,
+              address,
+              good: before?.address === address ? before.good : null,
+              problem: reply.problem,
+            },
+      );
     });
     return () => request.abort();
   }, [url]);
 
   if (last === undefined || last.address !== address) return { state: "loading" };
   const stale = last.url !== url;
-  if ("problem" in last.reply) {
-    return stale ? { state: "loading" } : { state: "failed", problem: last.reply.problem };
-  }
+  // The problem of an earlier query says nothing about the one that is on its way.
+  const problem = stale ? null : last.problem;
+  if (last.good === null) return problem ? { state: "failed", problem } : { state: "loading" };
   // The one place that trusts the API to send what its description promises.
-  return { state: "ready", data: last.reply.data as Body<P>, params: last.params, stale };
+  return {
+    state: "ready",
+    data: last.good.data as Body<P>,
+    params: last.good.params,
+    stale,
+    problem,
+  };
 }

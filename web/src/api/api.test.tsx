@@ -132,3 +132,46 @@ test("another Company never shows the last one's data, whichever answer comes la
   rerender({ ticker: "NEXT" });
   expect(result.current.state).toBe("loading");
 });
+
+test("a problem of an earlier query is not shown for the next one", async () => {
+  stubApi((_, query) =>
+    query.get("position_usd") === "1" ? problem(503, "no data") : new Promise(() => {}),
+  );
+  const { result, rerender } = renderHook(
+    ({ position_usd }) =>
+      useApi("/signals/calls/{ticker}", { path: { ticker: "A" }, query: { position_usd } }),
+    { initialProps: { position_usd: 1 } },
+  );
+  await waitFor(() => expect(result.current.state).toBe("failed"));
+  rerender({ position_usd: 2 });
+  expect(result.current.state).toBe("loading");
+});
+
+test("a query that fails keeps the last good data beside its problem, until one works", async () => {
+  stubApi((_, query) => (Number(query.get("position_usd")) < 10 ? problem(503, "no data") : []));
+  const { result, rerender } = renderHook(
+    ({ position_usd }) =>
+      useApi("/signals/calls/{ticker}", { path: { ticker: "A" }, query: { position_usd } }),
+    { initialProps: { position_usd: 10 } },
+  );
+  await waitFor(() => expect(result.current.state).toBe("ready"));
+  for (const position_usd of [1, 2]) {
+    rerender({ position_usd });
+    expect(result.current).toMatchObject({ state: "ready", stale: true, problem: null });
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        state: "ready",
+        stale: false,
+        params: { query: { position_usd: 10 } },
+        problem: { kind: "unavailable" },
+      }),
+    );
+  }
+  rerender({ position_usd: 20 });
+  await waitFor(() =>
+    expect(result.current).toMatchObject({
+      params: { query: { position_usd: 20 } },
+      problem: null,
+    }),
+  );
+});

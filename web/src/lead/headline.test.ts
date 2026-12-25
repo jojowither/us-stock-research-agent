@@ -14,8 +14,13 @@ test("the headline names the heaviest new signal, whatever is known already", ()
   expect(of()).toBe("No warning in this call");
 });
 
-test("the headline of an unread call is what it waits for", () => {
-  expect(headline(listedCall(unread("waiting_for_transcript")), weights)).toBe(
-    "Waits for its transcript",
-  );
+test.each([
+  ["ready_to_read", "Ready to read"],
+  ["waiting_for_previous_transcript", "Waits for the previous transcript"],
+  ["waiting_for_transcript", "Waits for its transcript"],
+  ["no_transcript_expected", "No transcript expected"],
+  ["left_out", "Left out"],
+  ["older_format", "Older format"],
+] as const)("the headline of a call that is %s is %j", (state, words) => {
+  expect(headline(listedCall(unread(state)), weights)).toBe(words);
 });
