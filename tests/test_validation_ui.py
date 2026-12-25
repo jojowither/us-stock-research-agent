@@ -32,8 +32,13 @@ api = shared.api
 HELPED = improvement(0.6, 0.1, 1.5)
 HURT = improvement(-0.7, -1.5, 0.2)
 SMALL = improvement(7.77, None, None, newly_avoided=2)
+# The signals avoided other calls, and it made no difference at all.
+ZERO = improvement(0.0, -0.5, 0.5)
 NOTHING_NEW = improvement(0.0, None, None, newly_avoided=0)
 UNMEASURED = improvement(None, None, None, newly_avoided=0)
+
+
+ZERO_CAVEAT = "An interval that includes zero shows no difference."
 
 
 def checks(*improvements: dict, calls: int = 40) -> list[dict]:
@@ -72,6 +77,21 @@ def test_the_checks_stand_below_the_main_answer(api):
     # The change of the main result stays the only large figure.
     assert [metric.value for metric in page.metric] == ["+0.60 pts"]
     (table,) = (element.value for element in page.table)
+    assert list(table["Check"]) == [
+        "Reaction-only baseline",
+        "Without announcing peers",
+        "Adjusted for beta",
+    ]
+    for changes, expected in zip(
+        table["What changes"],
+        (
+            "warn whenever the share did worse than its peers right after the announcement",
+            "Peers that announced their own results in the same days are left out",
+            "The peers' mean is multiplied by beta",
+        ),
+        strict=True,
+    ):
+        assert expected in changes
     assert list(table["Calls"]) == [40, 40, 40]
     assert list(table["Avoided only by the signals"]) == [14, 14, 2]
     assert list(table["Change in spread"]) == ["+0.60", "-0.70", "–"]
@@ -79,6 +99,7 @@ def test_the_checks_stand_below_the_main_answer(api):
     shown = words(page)
     assert "added on 2026-12-25, after a first result had been seen" in shown
     assert "do not replace the main result" in shown
+    assert "only calls announced after that date are an honest test of them" in shown
 
 
 def test_a_check_below_the_minimum_shows_its_counts_only(api):
@@ -99,8 +120,9 @@ def test_a_check_below_the_minimum_shows_its_counts_only(api):
         (HURT, (HURT, HURT, HURT), "3 of the 3 that can be compared."),
         (HURT, (HELPED, HURT, HELPED), "1 of the 3 that can be compared."),
         (HELPED, (HURT, HURT, HURT), "0 of the 3 that can be compared."),
-        (HELPED, (HELPED, SMALL, HURT), "1 of the 2 that can be compared; 1 cannot yet."),
-        (HELPED, (HURT, SMALL, NOTHING_NEW), "0 of the 1 that can be compared; 2 cannot yet."),
+        (HELPED, (HELPED, SMALL, HURT), "1 of the 2 that can be compared; 1 cannot."),
+        (HELPED, (HURT, SMALL, NOTHING_NEW), "0 of the 1 that can be compared; 2 cannot."),
+        (HELPED, (HELPED, ZERO, HURT), "1 of the 2 that can be compared; 1 cannot."),
     ],
 )
 def test_one_sentence_says_whether_the_checks_point_the_same_way(
@@ -111,15 +133,20 @@ def test_one_sentence_says_whether_the_checks_point_the_same_way(
 ):
     shown = words(open_report(api, improvements=[main], checks=checks(*others)))
 
-    assert f"Checks that point the same way as the main result: {expected}" in shown.splitlines()
-    assert "on the same side of zero" in shown
-    assert "An interval that includes zero still shows no difference" in shown
+    # In one paragraph, so that a count of agreeing checks is never read without its limits.
+    (paragraph,) = [line for line in shown.splitlines() if line.startswith("Checks that point")]
+    assert paragraph.startswith(f"Checks that point the same way as the main result: {expected} ")
+    assert "on the same side of zero" in paragraph
+    assert ZERO_CAVEAT in paragraph
+    assert "mostly the same calls, so they do not confirm the result independently" in paragraph
 
 
 @pytest.mark.parametrize(
     ("main", "others", "expected"),
     [
         (HELPED, (SMALL, NOTHING_NEW, UNMEASURED), "None of the checks can be compared"),
+        (HELPED, (ZERO, ZERO, ZERO), "or a change of exactly zero"),
+        (ZERO, (HELPED, HURT, ZERO), "The change in the main result is exactly zero"),
         (SMALL, (HELPED, HELPED, HELPED), "The main result has too few calls"),
         (UNMEASURED, (HELPED, HELPED, HELPED), "The main result has too few calls"),
         (NOTHING_NEW, (HELPED, HELPED, HELPED), "The signals changed nothing in the main result"),
@@ -136,6 +163,8 @@ def test_without_an_interval_on_both_sides_nothing_is_compared(
     assert expected in shown
     assert "the same way" not in shown
     assert "same side of zero" not in shown
+    has_interval = any(other["low"] is not None for other in others)
+    assert (ZERO_CAVEAT in shown) == has_interval
 
 
 def test_both_adjusted_returns_are_beside_the_present_one(api):
@@ -276,6 +305,11 @@ def test_the_definitions_say_how_to_work_the_decisions_out(api):
         assert f"{names[kind]} {weight}" in text
     assert "at least two of these three" in text
     assert "120 trading days" in text
+    assert "A missing estimate is no warning" in text
+    assert (
+        "Without announcing peers leaves out those that announced from the announcement to the "
+        "exit day" in text
+    )
 
 
 @pytest.mark.parametrize("missing", ["checks", "signals", "relative_beta_adjusted"])

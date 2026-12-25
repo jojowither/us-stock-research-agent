@@ -358,45 +358,50 @@ def change_cells(improvement: Improvement) -> dict[str, str]:
 
 
 def direction(improvement: Improvement | None) -> int | None:
-    """The side of zero the change is on, or None without an interval to go with it."""
-    if improvement is None or improvement.change is None or not improvement.enough_calls:
+    """The side of zero the change is on; None at zero, or without an interval to go with it."""
+    if improvement is None or not improvement.change or not improvement.enough_calls:
         return None
-    return (improvement.change > 0) - (improvement.change < 0)
+    return 1 if improvement.change > 0 else -1
 
 
-def compare_checks(main: Improvement | None, checks: list[Check]) -> list[str]:
-    """Whether the checks point the same way as the main result, and what that means."""
+def compare_checks(main: Improvement | None, checks: list[Check]) -> str:
+    """Whether the checks point the same way as the main result."""
     main_direction = direction(main)
     if main_direction is None:
         if main is not None and main.nothing_new:
-            return [
+            return (
                 "The signals changed nothing in the main result, so there is nothing to compare "
                 "the checks with."
-            ]
-        return ["The main result has too few calls, so the checks cannot be compared with it yet."]
+            )
+        if main is not None and main.enough_calls:
+            return (
+                "The change in the main result is exactly zero, so it has no direction to "
+                "compare the checks with."
+            )
+        return "The main result has too few calls, so the checks cannot be compared with it yet."
     directions = [d for check in checks if (d := direction(check.improvement)) is not None]
     if not directions:
-        return [
-            "None of the checks can be compared with the main result yet: each has too few "
-            "calls, or no call that only the signals avoided."
-        ]
+        return (
+            "None of the checks can be compared with the main result: each has too few calls, no "
+            "call that only the signals avoided, or a change of exactly zero."
+        )
     missing = len(checks) - len(directions)
-    return [
+    return (
         f"Checks that point the same way as the main result: {directions.count(main_direction)} "
         f"of the {len(directions)} that can be compared"
-        + (f"; {missing} cannot yet." if missing else "."),
-        "The same way means that the change in spread is on the same side of zero. An interval "
-        "that includes zero still shows no difference.",
-    ]
+        + (f"; {missing} cannot. " if missing else ". ")
+        + "The same way means only that the change in spread is on the same side of zero. The "
+        "checks use mostly the same calls, so they do not confirm the result independently."
+    )
 
 
 def show_checks(report: Report) -> None:
     if not report.checks:
         return
     st.markdown("**The same question, checked more strictly**")
-    comparison, *meaning = compare_checks(
-        report.improvement("all", report.main_days), report.checks
-    )
+    comparison = compare_checks(report.improvement("all", report.main_days), report.checks)
+    if any(check.improvement.enough_calls for check in report.checks):
+        comparison += " An interval that includes zero shows no difference."
     st.markdown(comparison)
     st.table(
         [
@@ -412,14 +417,9 @@ def show_checks(report: Report) -> None:
         hide_index=True,
     )
     st.caption(
-        " ".join(
-            [
-                *meaning,
-                "Each check changes one thing about the main question. The checks were added on "
-                "2026-12-25, after a first result had been seen, and do not replace the main "
-                "result.",
-            ]
-        )
+        "Each check changes one thing about the main question. The checks were added on "
+        "2026-12-25, after a first result had been seen, and do not replace the main result: "
+        "only calls announced after that date are an honest test of them."
     )
 
 
