@@ -1,0 +1,101 @@
+.waveform {
+  margin: 0;
+  padding-block: 28px 24px;
+  background: var(--light-ground);
+  color: var(--light-text);
+}
+
+.waveform-bars {
+  display: flex;
+  height: clamp(150px, 18vw, 230px);
+  padding-inline: 1.2vw;
+}
+
+/* A slice takes its whole share of the width, so that the frames of marked neighbours join. */
+.waveform-bars > span {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.waveform-bars > span > span {
+  width: 68%;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--wave-exchange);
+  transition: height 500ms ease-out;
+}
+
+.waveform .speech {
+  background: var(--wave-speech);
+}
+
+/* The second cue beside the red: a frame of the full height, whatever the height of the bar. */
+.waveform .marked {
+  border-block: 4px solid var(--light-text);
+  background: #ffffff;
+}
+
+.waveform-bars > .marked > span {
+  background: var(--wave-warning);
+}
+
+/* One unbroken line, where there is nothing to draw. */
+.waveform-bars.flat > span > span {
+  width: 100%;
+  border-radius: 0;
+}
+
+.waveform figcaption {
+  margin-top: 20px;
+  font-size: var(--small);
+}
+
+.waveform figcaption p {
+  max-width: 90ch;
+  margin: 0;
+  color: var(--light-quiet);
+}
+
+.waveform figcaption .waveform-status {
+  margin-top: 6px;
+  color: var(--light-text);
+  font-weight: 600;
+}
+
+/* Room for a longer answer than "Loading", so that the page below stays where it is. */
+@media (max-width: 899px) {
+  .waveform figcaption .waveform-status {
+    min-height: 3em;
+  }
+}
+
+@media (max-width: 479px) {
+  .waveform figcaption .waveform-status {
+    min-height: 4.5em;
+  }
+}
+
+.waveform .key {
+  white-space: nowrap;
+}
+
+.waveform .swatch {
+  display: inline-block;
+  width: 8px;
+  height: 16px;
+  border-radius: 99px;
+  background: var(--wave-exchange);
+  vertical-align: -3px;
+}
+
+.waveform .swatch.speech {
+  background: var(--wave-speech);
+}
+
+.waveform .swatch.marked {
+  border-radius: 0;
+  background: var(--wave-warning);
+}
