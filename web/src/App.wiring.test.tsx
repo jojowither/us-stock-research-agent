@@ -16,20 +16,20 @@ vi.mock("./lead/LeadStory", () => ({
   ),
 }));
 vi.mock("./list/AllCalls", () => ({
-  AllCalls: ({ leading, positionUsd, choose }: AllCallsProps) => (
+  AllCalls: ({ answer, leading, choose }: AllCallsProps) => (
     <button type="button" onClick={() => choose({ company: "QUIET", positionUsd: 20_000 })}>
-      {leading} for {positionUsd}
+      {leading?.ticker} for {answer.state === "ready" && answer.params.query?.position_usd}
     </button>
   ),
 }));
 
 test("the chosen Company leads, and the position is the one the numbers are for", async () => {
   const calls = [listedCall({ ticker: "FLAG", flagged: true }), listedCall({ ticker: "QUIET" })];
-  let release = () => {};
+  const held: (() => void)[] = [];
   stubApi(async (_, query) => {
     if (query.get("position_usd") === "20000") {
       await new Promise<void>((resolve) => {
-        release = resolve;
+        held.push(resolve);
       });
     }
     return listing({ calls });
@@ -40,7 +40,7 @@ test("the chosen Company leads, and the position is the one the numbers are for"
   fireEvent.click(screen.getByRole("button", { name: "FLAG for 1000000" }));
   expect(screen.getByRole("button", { name: "QUIET for 1000000" })).toBeTruthy();
   expect(screen.getByText("QUIET for 1000000", { selector: "output" })).toBeTruthy();
-  release();
+  for (const release of held) release();
   expect(await screen.findByRole("button", { name: "QUIET for 20000" })).toBeTruthy();
   expect(screen.getByText("QUIET for 20000", { selector: "output" })).toBeTruthy();
 });

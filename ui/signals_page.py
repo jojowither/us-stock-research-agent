@@ -43,8 +43,8 @@ NEXT_STEPS = {
     "requests a day. `uv run signals-update` asks for it when its turn comes.",
     "waiting_for_transcript": "It waits for its transcript. `uv run signals-update` asks for it "
     "and reads the call once it is there.",
-    "no_transcript_expected": "No transcript is expected any more: the source had none in the "
-    "month after the announcement.",
+    "no_transcript_expected": "No transcript is expected any more: the source is not asked again "
+    "after at least two empty answers, the last of them 30 days or more after the announcement.",
     "left_out": "It is left out of the usual reading, because it is too old for the validation or "
     "its previous call is no longer fetched. `uv run signals-read {ticker} --quarter {quarter}` "
     "reads it.",

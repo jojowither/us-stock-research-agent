@@ -1,0 +1,64 @@
+.strip {
+  padding-block: 20px 24px;
+  border-top: var(--rule);
+}
+
+.strip h2 {
+  margin-bottom: 14px;
+  font-size: 25px;
+}
+
+.strip ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 20px 28px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.strip li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+.strip-score {
+  position: relative; /* holds the words that only a screen reader says */
+  color: var(--warning);
+  font: 500 44px / 1 var(--display);
+}
+
+.strip li a {
+  position: relative; /* as above */
+  font: 500 22px / 1.15 var(--display);
+}
+
+.strip p {
+  margin: 0;
+  font-size: var(--small);
+  line-height: 1.4;
+}
+
+.strip li p:first-of-type {
+  position: relative; /* as above */
+  margin-top: 4px;
+  color: var(--quiet);
+}
+
+.strip-why {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.strip .timely {
+  padding: 2px 6px;
+  font-size: 14px;
+}
+
+.strip button {
+  margin-top: 20px;
+}

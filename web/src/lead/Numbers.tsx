@@ -1,76 +1,79 @@
-import type { CompanyCall, PublishedNumbers } from "../api/api";
+import type { Group, PublishedNumbers, ReleaseNumbers } from "../api/api";
 import { day, isoDateIn, newYorkDate, timeLeft, useNow } from "../time";
 import { change } from "../words";
-import type { Details } from "./details";
-
-const NOT_KNOWN = "not known";
-
-const GUIDANCE: Record<CompanyCall["release_guidance"], string[]> = {
-  raised: ["raised"],
-  maintained: ["maintained"],
-  lowered: ["lowered"],
-  none: ["none", "The release gives no outlook, or only a first one for a new period."],
-};
+import { epsLines, type Line, NOT_KNOWN, outlookLines, releaseQuotes } from "./releaseWords";
+import { shorten } from "./Signals";
 
 export interface NumbersProps {
   announcedAt: string | null;
+  group: Group;
   published: PublishedNumbers;
+  release: ReleaseNumbers;
   /** The position the trading cost is for. */
   positionUsd: number;
   /** Null when the previous quarter is not read; undefined where nothing is said about it. */
   previousScore?: number | null;
-  /** Where the outlook in the release stands; undefined when the release has not been read. */
-  outlook?: Details;
 }
 
-/** The numbers around a call. The first of its `lines` is what a reader looks for. */
+/** The numbers around a call: first what the market and the Company said, then the frame. */
 export function Numbers(props: NumbersProps) {
-  const { announcedAt, published, positionUsd, previousScore, outlook } = props;
+  const { announcedAt, group, published, release, positionUsd, previousScore } = props;
   const now = useNow();
+  const quotes = releaseQuotes(release);
   return (
-    <dl className="numbers">
-      <Entry
-        label="Announced"
-        lines={[announcedAt === null ? NOT_KNOWN : day(newYorkDate(announcedAt))]}
-      />
-      <Entry label="Deadline to be read in time" lines={deadline(published, now)} />
-      <Entry
-        label="Entry day"
-        lines={published.entry_day ? [day(published.entry_day), "at the close"] : [NOT_KNOWN]}
-      />
-      {previousScore !== undefined && (
-        <Entry label="Previous score" lines={[String(previousScore ?? NOT_KNOWN)]} />
+    <>
+      <dl className="numbers">
+        <Entry label="Outlook in the release" lines={outlookLines(release)} />
+        <Entry label="Earnings per share" lines={epsLines(published.eps, release)} />
+        <Entry label="Share’s reaction" lines={reaction(published, group)} />
+        <Entry label="Deadline to be read in time" lines={deadline(published, now)} />
+        <Entry
+          label="Announced"
+          lines={[announcedAt === null ? NOT_KNOWN : day(newYorkDate(announcedAt))]}
+        />
+        <Entry
+          label="Entry day"
+          lines={published.entry_day ? [day(published.entry_day), "at the close"] : [NOT_KNOWN]}
+        />
+        {previousScore !== undefined && (
+          <Entry label="Previous score" lines={[String(previousScore ?? NOT_KNOWN)]} />
+        )}
+        <Entry label="Trading cost" lines={cost(published, positionUsd)} />
+      </dl>
+      {quotes.length > 0 && (
+        <details className="release-words">
+          <summary>The release’s own words for these figures</summary>
+          <dl>
+            {quotes.map(({ name, quote }) => (
+              <div key={quote}>
+                <dt>{name}</dt>
+                <dd>“{shorten(quote)}”</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
       )}
-      <Entry label="Earnings per share" lines={earnings(published)} />
-      {outlook !== undefined && (
-        <Entry label="Outlook in the release" lines={outlookInWords(outlook)} />
-      )}
-      <Entry label="Share’s reaction" lines={reaction(published)} />
-      <Entry label="Trading cost" lines={cost(published, positionUsd)} />
-    </dl>
+    </>
   );
 }
 
-function Entry({ label, lines: [first, ...rest] }: { label: string; lines: string[] }) {
+function Entry({ label, lines: [first, ...rest] }: { label: string; lines: Line[] }) {
   return (
     <div>
       <dt>{label}</dt>
       <dd>
-        <strong>{first}</strong>
+        <strong>{first === undefined ? NOT_KNOWN : wordsOf(first)}</strong>
         {rest.map((line) => (
-          <span key={line}>{line}</span>
+          <span key={wordsOf(line)} className={typeof line === "string" ? undefined : "stressed"}>
+            {wordsOf(line)}
+          </span>
         ))}
       </dd>
     </div>
   );
 }
 
-function outlookInWords(details: Details): string[] {
-  if (details.state === "loading") return ["loading"];
-  if (details.state === "failed") return ["could not be loaded"];
-  const { had_release, release_guidance } = details.call;
-  return had_release ? GUIDANCE[release_guidance] : [NOT_KNOWN];
-}
+const wordsOf = (line: Line) => (typeof line === "string" ? line : line.stressed);
 
 /** "Wed 27 Jan 2027, 16:00", in the style of the other dates here. */
 function momentIn(timeZone: string): (moment: Date) => string {
@@ -96,29 +99,22 @@ function deadline({ deadline: moment }: PublishedNumbers, now: Date): string[] {
   ];
 }
 
-function earnings({ eps }: PublishedNumbers): string[] {
-  if (!eps) return [NOT_KNOWN];
-  const { reported, estimated } = eps;
-  // Texts, so that no digit is lost; as numbers only to compare them.
-  const difference = Number(reported) - Number(estimated);
-  if (difference === 0) return [reported, "as estimated"];
-  return [reported, `${difference > 0 ? "above" : "below"} the estimate of ${estimated}`];
-}
-
-function reaction(published: PublishedNumbers): string[] {
-  const { reaction: own, reaction_vs_peers, reaction_from, entry_day } = published;
+function reaction(published: PublishedNumbers, group: Group): Line[] {
+  const { reaction: own, reaction_from, reaction_days, entry_day } = published;
   if (own == null) {
     // Without an entry day there is no close to wait for.
-    return [entry_day ? "not known until the entry day’s close is stored" : NOT_KNOWN];
+    return [
+      entry_day ? "not known until the entry day’s close is stored" : NOT_KNOWN,
+      ...(published.opening_gap == null ? [] : [openingGap(published)]),
+    ];
   }
+  const from = reaction_from && entry_day;
   return [
     change(own),
-    reaction_vs_peers == null
-      ? "not known against its peers, fewer than 5 peers with prices"
-      : `${change(reaction_vs_peers)} against its peers`,
-    ...(reaction_from && entry_day
-      ? [`From the close of ${day(reaction_from)} to the close of ${day(entry_day)}`]
-      : []),
+    compared(published, group),
+    openingGap(published),
+    ...(reaction_days === 2 ? [{ stressed: "Covers two trading days" }] : []),
+    ...(from ? [`From the close of ${day(reaction_from)} to the close of ${day(entry_day)}`] : []),
     ...(published.reported_earlier
       ? [
           "The results were reported on an earlier day than the SEC accepted the release, so this may miss the first move.",
@@ -126,6 +122,23 @@ function reaction(published: PublishedNumbers): string[] {
       : []),
   ];
 }
+
+function compared(published: PublishedNumbers, group: Group): string {
+  const { reaction_vs_peers, reaction_vs_watch_group } = published;
+  if (reaction_vs_peers != null) return `${change(reaction_vs_peers)} against its peers`;
+  // The two are never mixed up: the rest of the group is not in the same industry.
+  if (reaction_vs_watch_group != null) {
+    return `${change(reaction_vs_watch_group)} against the Watch group, a rough comparison: its industries differ`;
+  }
+  return group === "watch"
+    ? "not known against its peers or the Watch group, too few of them with prices"
+    : "not known against its peers, fewer than 5 peers with prices";
+}
+
+const openingGap = ({ opening_gap }: PublishedNumbers) =>
+  opening_gap == null
+    ? "Opening gap: not known"
+    : `Opening gap ${change(opening_gap)}, over before anyone could trade on the news`;
 
 function cost({ trading_cost }: PublishedNumbers, positionUsd: number): string[] {
   if (!trading_cost) return [NOT_KNOWN];

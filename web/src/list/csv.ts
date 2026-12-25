@@ -1,4 +1,4 @@
-/** The list as a CSV file, the same as the Streamlit page's (ui/listed_calls.py). */
+/** The list as a CSV file, with the same columns as the Streamlit page's (ui/listed_calls.py). */
 
 import type { ListedCall, SignalKind } from "../api/api";
 
@@ -43,6 +43,8 @@ function kinds(call: ListedCall, isNew: boolean): string | null {
 }
 
 const truth = (value: boolean) => (value ? "True" : "False");
+const truthOrNull = (value: boolean | null) => (value === null ? null : truth(value));
+const known = (value: string) => (value === "not_known" ? null : value);
 
 type Cell = string | number | null | undefined;
 
@@ -54,7 +56,7 @@ const COLUMNS: [name: string, cell: (call: ListedCall, positionUsd: number) => C
   ["announced_at", (call) => call.announced_at && inNewYork(call.announced_at)],
   ["state", (call) => call.state],
   ["caution_score", (call) => call.caution_score],
-  ["flagged", (call) => (call.flagged === null ? null : truth(call.flagged))],
+  ["flagged", (call) => truthOrNull(call.flagged)],
   ["previous_score", (call) => call.previous_score],
   ["new_signals", (call) => kinds(call, true)],
   ["known_signals", (call) => kinds(call, false)],
@@ -73,6 +75,19 @@ const COLUMNS: [name: string, cell: (call: ListedCall, positionUsd: number) => C
     "position_percent_of_volume",
     (call) => floatOrNull(call.published.trading_cost?.share_of_volume),
   ],
+  ["read_at", (call) => call.read_at && inNewYork(call.read_at)],
+  ["in_time", (call) => truthOrNull(call.in_time)],
+  ["model", (call) => call.model],
+  ["instructions_hash", (call) => call.instructions_hash],
+  ["reaction_days", (call) => call.published.reaction_days],
+  ["opening_gap_percent", (call) => floatOrNull(call.published.opening_gap)],
+  [
+    "reaction_vs_watch_group_percent",
+    (call) => floatOrNull(call.published.reaction_vs_watch_group),
+  ],
+  ["outlook", (call) => known(call.release.outlook)],
+  ["next_quarter_change_percent", (call) => floatOrNull(call.release.next_quarter_change)],
+  ["eps_basis", (call) => known(call.release.eps_basis)],
 ];
 
 const quoted = (cell: Cell) => {

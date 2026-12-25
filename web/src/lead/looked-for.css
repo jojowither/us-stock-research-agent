@@ -1,0 +1,32 @@
+.looked-for {
+  margin-bottom: 28px;
+}
+
+.looked-for ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 16px 24px;
+  margin: 20px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.looked-for li {
+  padding-top: 8px;
+  border-top: var(--rule);
+}
+
+.looked-for li strong {
+  display: block;
+  font: 500 22px / 1.2 var(--display);
+}
+
+.looked-for li span {
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.looked-for .found span {
+  color: inherit;
+  font-weight: 600;
+}

@@ -43,6 +43,12 @@ export function taiwanTime(moment: Date): string {
   return `${weekday} ${day} ${month} ${year}, ${hour}:${minute}`;
 }
 
+/** "28 January 2027" in Taiwan, for a moment from the API. */
+export function taiwanDay(moment: string): string {
+  const { day, month, year } = inTaiwan(new Date(moment));
+  return `${day} ${month} ${year}`;
+}
+
 /** "8 h left" until a moment from the API; null once it has passed. */
 export function timeLeft(deadline: string, now: Date): string | null {
   const minutes = (Date.parse(deadline) - now.getTime()) / MINUTE;
