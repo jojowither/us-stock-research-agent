@@ -92,6 +92,8 @@ def test_revenue_is_kept_in_whole_dollars_without_an_exponent():
         pytest.param({"gives_outlook": True, "year": Outlook(period="2029")}, id="two years on"),
         pytest.param({"gives_outlook": True, "year": Outlook(period="2027Q4")}, id="quarter"),
         pytest.param({"year": Outlook(period="2027")}, id="an outlook in a release without one"),
+        pytest.param({"refused": [FigureName.NEXT_QUARTER_REVENUE]}, id="refused outlook of none"),
+        pytest.param({"refused": [FigureName.YEAR_EPS_GAAP]}, id="refused year of none"),
         pytest.param(
             {"eps_gaap": amount("1"), "refused": [FigureName.EPS_GAAP]}, id="refused and there"
         ),
@@ -100,6 +102,15 @@ def test_revenue_is_kept_in_whole_dollars_without_an_exponent():
 def test_a_contradiction_is_refused(wrong):
     with pytest.raises(ValidationError):
         release(**wrong)
+
+
+def test_a_refused_outlook_leaves_it_not_known_whether_there_is_one():
+    reading = release(gives_outlook=None, refused=[FigureName.NEXT_QUARTER_REVENUE])
+
+    assert outlook_state(Guidance.NONE, reading) is OutlookState.NOT_KNOWN
+    # Another figure says nothing about the outlook.
+    without = release(gives_outlook=False, refused=[FigureName.EPS_GAAP])
+    assert outlook_state(Guidance.NONE, without) is OutlookState.NONE
 
 
 def test_a_range_goes_from_low_to_high():
@@ -205,6 +216,11 @@ def test_a_missing_side_leaves_the_change_not_known(reading):
         ("1.1049", "1.10", "1.30", EpsBasis.GAAP),
         ("1.095", "1.10", "1.30", EpsBasis.GAAP),
         ("1.1051", "1.10", "1.30", EpsBasis.NEITHER),
+        # Near both of two different figures: the nearer one, if there is one.
+        ("1.101", "1.10", "1.104", EpsBasis.GAAP),
+        ("1.103", "1.10", "1.104", EpsBasis.NON_GAAP),
+        ("1.105", "1.10", "1.11", EpsBasis.NOT_KNOWN),
+        ("1.102", "1.10", "1.100", EpsBasis.BOTH),
         # The Company gives no non-GAAP figure.
         ("1.10", "1.10", None, EpsBasis.GAAP),
         ("1.20", "1.10", None, EpsBasis.NEITHER),

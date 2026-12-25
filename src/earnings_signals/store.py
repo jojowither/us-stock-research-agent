@@ -51,7 +51,10 @@ class HandCheck(BaseModel):
         description="Calls checked by hand. They were not chosen at random: calls with a "
         "guidance cut or a customer delay are over-represented."
     )
-    missed: int = Field(description="Signals that these calls have and the readings do not.")
+    missed: int = Field(
+        description="Kinds of signal that these calls have and their readings lack, each kind "
+        "counted once a call."
+    )
     checked_at: AwareDatetime
 
 

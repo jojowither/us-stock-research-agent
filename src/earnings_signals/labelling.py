@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None, *, labels: Path = DEFAULT_LABELS) -> int
     args = parser.parse_args(argv)
     try:
         if args.command == "score":
-            print(_score(labels))
+            _score(labels)
         else:
             print(_export(labels, args.count, valid_quarter(args.quarter), args.force))
     except Failure as error:
@@ -341,18 +341,18 @@ def _explain_entry(raw: object, loc: tuple[int | str, ...], message: str) -> str
     return f"{where}: {name}: {message}"
 
 
-def _score(labels: Path) -> str:
+def _score(labels: Path) -> None:
+    """Print the score, then store its counts for the page. Raises Failure."""
     try:
         calls = load_sheet(labels)
     except ValueError as error:
         raise Failure(str(error), setup=True) from error
-    _from_database(lambda conn: _compare_and_keep(conn, calls))
-    return score_report(calls)
+    _from_database(lambda conn: _print_and_keep(conn, calls))
 
 
-def _compare_and_keep(conn: psycopg.Connection, calls: Sequence[LabelledCall]) -> None:
-    """Store the counts of the finished calls, for the page: the sheet itself quotes transcripts
-    and never leaves local/. Raises Failure when a call was read again since the export."""
+def _print_and_keep(conn: psycopg.Connection, calls: Sequence[LabelledCall]) -> None:
+    """Raises Failure when a call was read again since the export, or when the counts cannot be
+    stored; the score is printed by then."""
     readings = stored_readings(conn)
     changed = [
         f"{call.ticker} {call.fiscal_quarter}"
@@ -365,17 +365,43 @@ def _compare_and_keep(conn: psycopg.Connection, calls: Sequence[LabelledCall]) -
             "remove those entries, or write a new sheet with `signals-label export --force`",
             setup=True,
         )
+    print(score_report(calls), flush=True)
     finished = [call for call in calls if call.labelled]
-    if finished:
-        store.apply_schema(conn)
+    if not finished:
+        return
+    try:
+        kept = _keep(conn, finished)
+        conn.commit()
+    except psycopg.Error as error:
+        raise Failure(
+            f"the score could not be stored for the page ({first_line(error)})"
+        ) from error
+    for line in kept:
+        print(line)
+
+
+def _keep(conn: psycopg.Connection, finished: Sequence[LabelledCall]) -> list[str]:
+    """Store the counts of the finished calls: the sheet itself quotes transcripts and never
+    leaves local/. A sheet with fewer calls than were checked before replaces nothing. Returns a
+    line for each such case."""
+    store.apply_schema(conn)
+    kept = []
     for model, instructions in {(call.model, call.instructions_hash) for call in finished}:
         checked = [c for c in finished if (c.model, c.instructions_hash) == (model, instructions)]
+        before = store.find_hand_check(conn, model, instructions)
+        if before is not None and before.calls > len(checked):
+            kept.append(
+                f"The page keeps the earlier hand check of {before.calls} calls, since this sheet "
+                f"has only {len(checked)} finished (model {model}, instructions {instructions})"
+            )
+            continue
         found = store.HandCheck(
             calls=len(checked),
             missed=sum(len(set(call.missed)) for call in checked),
             checked_at=datetime.now(UTC),
         )
         store.save_hand_check(conn, model, instructions, found)
+    return kept
 
 
 def score_report(calls: Sequence[LabelledCall]) -> str:
