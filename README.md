@@ -189,7 +189,7 @@ To be in time, a call has to be ingested and read before 16:00 US Eastern on the
 
 ### A wrong transcript is held
 
-The source sometimes has another call under a quarter's name, such as the analysts' follow-up call. A transcript that calls itself one, or in which management says almost nothing before the first analyst, is kept but never used; the source is asked again, and the page says so. Every value the sources send for transcripts, announcements and EPS results stays in `earnings.source_history`, also after it was replaced.
+The source sometimes has another call under a quarter's name, such as the analysts' follow-up call. A transcript that shows signs of another call, quarter or Company, or that is too short to be the whole call, is kept but never used; the source is asked again, and the page shows the call without a score and says why. A transcript that has not been checked yet is not used either: `uv run signals-update` checks it, and until then the pages and `signals-validate` say so. Every value the sources send for transcripts, announcements and EPS results stays in `earnings.source_history`, also after it was replaced.
 
 ### Test the checks of releases on the real ones
 

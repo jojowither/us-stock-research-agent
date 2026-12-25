@@ -357,19 +357,13 @@ def test_a_reading_that_does_not_count_says_why(stored_call):
     assert [call["record"]["standing"] for call in both()] == ["other_model"] * 2
 
 
-def test_a_reading_from_before_the_logs_says_so_moved_or_not(
-    earnings_database, counting, announcement
-):
+def test_a_reading_from_before_the_logs_says_so(earnings_database, counting, announcement):
     # NVDA 2027Q3 as it was read again on 2026-12-24; schema.sql names it.
     again = datetime(2026, 12, 24, 15, 22, 24, 959043, tzinfo=UTC)
     with psycopg.connect(earnings_database) as conn:
         store.save_announcement(conn, 1, announcement)
         store.save_reading(conn, 1, counting, again)
         as_before_the_logs(conn)
-
-    assert [call["record"]["migrated"] for call in both()] == [True, True]
-
-    with psycopg.connect(earnings_database) as conn:
         store.apply_schema(conn)
     for call in both():
         assert call["record"] == {

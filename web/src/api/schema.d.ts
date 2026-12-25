@@ -302,7 +302,7 @@ export interface components {
          * CallState
          * @enum {string}
          */
-        CallState: "read" | "older_format" | "ready_to_read" | "waiting_for_previous_transcript" | "not_asked_yet" | "waiting_for_transcript" | "no_transcript_expected" | "wrong_transcript" | "source_has_wrong_call" | "left_out";
+        CallState: "read" | "older_format" | "ready_to_read" | "waiting_for_previous_transcript" | "not_asked_yet" | "waiting_for_transcript" | "no_transcript_expected" | "held_transcript" | "held_for_good" | "transcript_not_checked" | "held_previous_transcript" | "left_out";
         /**
          * Check
          * @description One thing changed about the main question, at the main horizon and in all weeks. Added
@@ -628,6 +628,47 @@ export interface components {
             checked_at: string;
         };
         /**
+         * HeldCall
+         * @description An announced call without a Call Reading that counts, as its transcript is held.
+         */
+        HeldCall: {
+            /** Ticker */
+            ticker: string;
+            /**
+             * Announced At
+             * Format: date-time
+             */
+            announced_at: string;
+            hold: components["schemas"]["Hold"];
+        };
+        /**
+         * Hold
+         * @description Why a transcript is held: kept, but never used.
+         */
+        Hold: {
+            /**
+             * Fiscal Quarter
+             * @description The quarter it is stored for.
+             */
+            fiscal_quarter: string;
+            reason: components["schemas"]["HoldReason"];
+            /**
+             * What
+             * @description What is wrong with it, to stand after a colon.
+             */
+            what: string;
+            /**
+             * Why
+             * @description How that shows.
+             */
+            why: string;
+        };
+        /**
+         * HoldReason
+         * @enum {string}
+         */
+        HoldReason: "follow_up_call" | "other_quarter" | "stored_elsewhere" | "too_short" | "no_prepared_remarks" | "no_questions" | "not_checked";
+        /**
          * HorizonReturn
          * @description What one share did from the entry day's close, in percent.
          */
@@ -772,9 +813,14 @@ export interface components {
             unreadable: number;
             /**
              * Calls
-             * @description The calls `quarters` names, newest announcement first; one without an announcement comes last. Only `newest` holds unread calls, one for each Company.
+             * @description The calls `quarters` names, newest announcement first; one without an announcement comes last. `newest` holds unread calls too, one for each Company, and `read` those that a held transcript keeps from being read.
              */
             calls: components["schemas"]["ListedCall"][];
+            /**
+             * Held
+             * @description Every announced call of the group, of any quarter, that has no reading because its transcript is held.
+             */
+            held: components["schemas"]["HeldCall"][];
         };
         /**
          * ListedCall
@@ -795,8 +841,10 @@ export interface components {
              * @description When the Earnings Release was public; null when none is stored, which only a read call can lack.
              */
             announced_at: string | null;
-            /** @description Whether the call is read, and otherwise what it waits for. `older_format`: its reading must be made again. `left_out`: it is read only when its quarter is named. `wrong_transcript`: the source sent another call's transcript, which is held, and is asked again. `source_has_wrong_call`: it kept sending one and is not asked again. */
+            /** @description Whether the call is read, and otherwise what it waits for. `older_format`: its reading must be made again. `left_out`: it is read only when its quarter is named. `held_transcript`: what the source sent is not this whole call, so it is held, and the source is asked again. `held_for_good`: it kept sending one and is not asked again. `transcript_not_checked`: `signals-update` has yet to check it. `held_previous_transcript`: the call was read, but with a held transcript as the previous call, so its score is not shown and it is read again. */
             state: components["schemas"]["CallState"];
+            /** @description The transcript that these last four states are about; null for the others. */
+            hold: components["schemas"]["Hold"] | null;
             /**
              * Caution Score
              * @description Null, never 0, unless `state` is `read`.
@@ -1032,7 +1080,7 @@ export interface components {
          *     validated model, under the current instructions and with the texts stored now, counts.
          */
         ReadingRecord: {
-            /** @description `counts`, or why no reading of the call does; the one shown is then outdated and shown only until the call is read again. `missed_a_text`: it was made without the previous call or the release, which is stored by now. `wrong_previous_call`: the transcript it took for the previous call is of another call. `wrong_call`, for a reading made from another call's transcript, is never shown. */
+            /** @description `counts`, or why no reading of the call does; the one shown is then outdated and shown only until the call is read again. `missed_a_text`: it was made without the previous call or the release, which is stored by now. A reading that rests on a held transcript (`held_transcript`, `held_previous_transcript`) is never shown. */
             standing: components["schemas"]["Standing"];
             /**
              * Readings Made
@@ -1282,7 +1330,7 @@ export interface components {
          * Standing
          * @enum {string}
          */
-        Standing: "counts" | "older_format" | "other_model" | "other_instructions" | "release_replaced" | "missed_a_text" | "wrong_call" | "wrong_previous_call";
+        Standing: "counts" | "older_format" | "other_model" | "other_instructions" | "release_replaced" | "missed_a_text" | "held_transcript" | "held_previous_transcript";
         /**
          * StoredEps
          * @description The outside source's figures for one quarter.
@@ -1313,7 +1361,7 @@ export interface components {
         TranscriptRequests: {
             /**
              * Answered
-             * @description How often the source answered. While the call has no transcript, each of them was "it has none" or another call's transcript.
+             * @description How often the source answered. While the call has no transcript, each of them was "it has none" or a Held Transcript.
              */
             answered: number;
             /** Last Answered At */
@@ -1409,7 +1457,7 @@ export interface operations {
                 group: components["schemas"]["Group"];
                 /** @description The position the Trading Cost is for. */
                 position_usd?: number;
-                /** @description Each Company's newest call, read or not; or every stored quarter that is read, or that is flagged. */
+                /** @description Each Company's newest call, read or not; or every stored quarter that is read or whose transcript is held, or that is flagged. */
                 quarters?: components["schemas"]["Quarters"];
             };
             header?: never;
@@ -1514,7 +1562,7 @@ export interface operations {
                     "application/json": components["schemas"]["CallShape"];
                 };
             };
-            /** @description No transcript, or a Company in neither group. */
+            /** @description No usable transcript, or a Company in neither group. */
             404: {
                 headers: {
                     [name: string]: unknown;

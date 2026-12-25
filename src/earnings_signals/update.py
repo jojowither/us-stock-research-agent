@@ -25,6 +25,7 @@ from earnings_signals.calls import StoredCall, previous_quarter
 from earnings_signals.estimates import EXPECTED_DAYS_AHEAD
 from earnings_signals.freshness import clocks, describe, find_freshness
 from earnings_signals.groups import Group, companies, group_of
+from earnings_signals.held_transcript import in_words
 from earnings_signals.reading import (
     Clock,
     Sleep,
@@ -116,6 +117,12 @@ def main(
                 store.apply_schema(conn)
             elif not store.is_ready(conn):
                 print("Nothing is stored yet: a run would start with the announcements.")
+                return backed_up
+            elif not store.are_transcripts_checked(conn):
+                print(
+                    "The stored transcripts have yet to be checked for ones to hold, which a run "
+                    "does first; only then is it known what it would ask for and read."
+                )
                 return backed_up
     except db.DatabaseUnreachable as error:
         _complain(error)
@@ -246,12 +253,14 @@ def _describe(
             f"read without a text that is stored now, so it is read again; {until} "
             f"{clocks(deadline)}"
         )
-    elif chosen is not None and chosen.standing is Standing.WRONG_PREVIOUS_CALL:
+    elif chosen is not None and chosen.standing is Standing.HELD_PREVIOUS_TRANSCRIPT:
         state = (
-            "read with another call's transcript as the previous call, so it is read again; "
+            "read with a held transcript as the previous call, so it is read again; "
             f"{until} {clocks(deadline)}"
         )
-    elif chosen is not None and not chosen.counts and chosen.standing is not Standing.WRONG_CALL:
+    elif (
+        chosen is not None and not chosen.counts and chosen.standing is not Standing.HELD_TRANSCRIPT
+    ):
         state = (
             f"its reading does not count ({chosen.standing.replace('_', ' ')}); "
             f"`signals-read --redo` reads it again, {until} {clocks(deadline)}"
@@ -277,11 +286,9 @@ def _found(announced_at: datetime, found_at: datetime) -> str:
 
 def _waits_for(conn: psycopg.Connection, call: StoredCall) -> str:
     if not call.has_transcript:
-        if (call.ticker, call.fiscal_quarter) in store.held_transcripts(conn, [call.ticker]):
-            return (
-                "the source sent another call's transcript, which is held; waits for the right "
-                f"one, {_last_request(conn, call)}"
-            )
+        held = store.held_transcripts(conn, [call.ticker]).get((call.ticker, call.fiscal_quarter))
+        if held is not None:
+            return f"held: {in_words(held)}; the source is asked again"
         return f"waits for its transcript, {_last_request(conn, call)}"
     if any(incomplete_calls(conn, [call])):
         previous = previous_quarter(call.fiscal_quarter)

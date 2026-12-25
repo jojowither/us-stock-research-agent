@@ -52,6 +52,7 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
         "group": "validation",
         "fiscal_quarter": "2027Q3",
         "state": "read",
+        "hold": None,
         "caution_score": 2,
         "flagged": True,
         "signals": [
@@ -895,6 +896,7 @@ def test_a_transcript_in_an_older_format_is_a_503_naming_the_command(earnings_da
             "VALUES (1, '2027Q3', %s, now())",
             (Jsonb([{"old": 1}]),),
         )
+        store.judge_transcripts(conn)
 
     response = get(SHAPE_PATH)
 

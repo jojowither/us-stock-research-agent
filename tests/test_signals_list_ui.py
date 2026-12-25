@@ -19,6 +19,44 @@ def unread(ticker="AMD", quarter="2026Q3", state="waiting_for_transcript", **cha
     return call(ticker, quarter) | nothing | {"state": state, "previous_score": 2} | changes
 
 
+HOLD = {
+    "fiscal_quarter": "2026Q2",
+    "reason": "follow_up_call",
+    "what": "the source sent another call's transcript",
+    "why": "it calls itself a follow-up",
+}
+
+
+def test_a_held_call_is_named_in_the_list_and_on_its_companys_page(api):
+    body = listing(
+        unread(state="held_transcript", quarter="2026Q2", hold=HOLD),
+        unread("NVDA", state="held_previous_transcript", hold=HOLD),
+    )
+    earlier = HOLD | {"fiscal_quarter": "2026Q1"}
+    body["held"] = [
+        {"ticker": "AMD", "announced_at": "2026-08-04T21:00:00Z", "hold": HOLD},
+        {"ticker": "AMD", "announced_at": "2026-05-04T21:00:00Z", "hold": earlier},
+    ]
+    api.serve("/signals/calls", body)
+    api.serve("/signals/calls/AMD", [])
+
+    page = open_page(SIGNALS)
+
+    table = page.dataframe[0].value
+    assert list(table["State"]) == [
+        "Held: the source sent another call's transcript",
+        "Score not shown: the previous call's transcript is held",
+    ]
+    assert [None if score != score else score for score in table["Score"]] == [None, None]
+    shown = words(page)
+    why = "the source sent another call's transcript, as it calls itself a follow-up"
+    assert (
+        f"Held transcripts, which are never used: AMD 2026Q2 ({why}); AMD 2026Q1 ({why})." in shown
+    )
+    assert f"2026Q1 · No score. The transcript of 2026Q1 is held: {why}." in shown
+    assert "2026Q2 · No score. The" not in shown
+
+
 def test_an_unread_call_is_listed_with_its_state_and_no_score(api):
     api.serve("/signals/calls", listing(unread(), call(score=0, signals=[])))
     api.serve("/signals/calls/AMD", [])
@@ -52,14 +90,25 @@ def test_an_unread_call_is_listed_with_its_state_and_no_score(api):
             "after at least two empty answers, the last of them 30 days",
             "",
         ),
-        ("wrong_transcript", "transcript of another call", "`uv run signals-update`"),
-        ("source_has_wrong_call", "The source has the wrong call", ""),
+        (
+            "held_transcript",
+            "is held: the source sent another call's transcript, as it calls itself a follow-up",
+            "`uv run signals-update` asks",
+        ),
+        ("held_for_good", "The source kept sending", ""),
+        ("transcript_not_checked", "not checked yet", "`uv run signals-update` checks"),
+        (
+            "held_previous_transcript",
+            "so its score is not shown. The transcript of 2026Q2 is held",
+            "`uv run signals-update` reads the call again",
+        ),
         ("left_out", "left out", "`uv run signals-read AMD --quarter 2026Q3`"),
         ("older_format", "older format", "`uv run signals-read --redo`"),
     ],
 )
 def test_a_chosen_unread_call_shows_what_is_known_and_what_it_waits_for(api, state, said, command):
-    api.serve("/signals/calls", listing(unread(state=state)))
+    hold = HOLD if state.startswith("held") else None
+    api.serve("/signals/calls", listing(unread(state=state, hold=hold)))
     api.serve("/signals/calls/AMD", [call("AMD", "2026Q2", score=2)])
 
     page = open_page(SIGNALS)
@@ -212,6 +261,7 @@ def test_the_csv_has_plain_values_and_empty_cells(monkeypatch):
         "readings_made": "1",
         "made_by_a_version_keeping_one_reading": "False",
         "overwrote_an_earlier_reading": "False",
+        "held_transcript": "",
     }
     # A read call without a signal is not one whose signals are not known.
     assert (txn["caution_score"], txn["new_signals"], txn["previous_score"]) == ("0", "none", "1")

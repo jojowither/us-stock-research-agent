@@ -22,6 +22,7 @@ from earnings_signals.readings import (
     find_release,
     find_transcript,
     require_tables,
+    require_verdicts,
     stored_calls,
     valid_quarter,
 )
@@ -229,6 +230,7 @@ def _from_database[T](query: Callable[[psycopg.Connection], T]) -> T:
     try:
         with db.connect(settings.database_url) as conn:
             require_tables(conn)
+            require_verdicts(conn)
             return query(conn)
     except db.DatabaseUnreachable as error:
         raise Failure(str(error), setup=True) from error

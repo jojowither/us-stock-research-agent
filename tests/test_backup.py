@@ -17,7 +17,7 @@ import pytest
 from conftest import TEST_DATABASE_URL
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
-from signals_fixtures import as_before_the_logs, call, change_log
+from signals_fixtures import OTHER_CALL, as_before_the_logs, call, change_log
 
 from earnings_signals import store
 from stock_agent import backup, db
@@ -218,7 +218,7 @@ def test_a_backup_of_the_logs_restores_them_as_protected_as_before(filled, folde
 
 
 def test_a_restored_history_is_whole_protected_and_goes_on(filled, transcript, folder, restored):
-    changed = call("2027Q3", "Welcome to the post-earnings call.")
+    changed = call("2027Q3", OTHER_CALL)
     with psycopg.connect(filled) as conn:
         store.save_transcript(conn, 1, changed, NOW)
     before = contents(filled)

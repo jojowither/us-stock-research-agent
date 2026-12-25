@@ -281,6 +281,7 @@ def test_a_bad_quarter_is_refused_like_signals_read_does(quarter, stored_reading
 def test_a_text_stored_in_an_older_shape_is_one_line(stored_readings, sheet, capfd):
     with psycopg.connect(stored_readings) as conn:
         conn.execute("UPDATE earnings.transcripts SET turns = '[{}]'")
+        store.judge_transcripts(conn)
 
     assert main(["export"], labels=sheet) == 1
     assert "then run `uv run signals-ingest-calls NVDA`" in error_line(capfd)

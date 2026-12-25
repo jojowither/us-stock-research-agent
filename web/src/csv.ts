@@ -2,6 +2,7 @@
  * an empty cell for what is not known. */
 
 import type { ListedCall, SignalKind } from "./api/api";
+import { holdInWords } from "./words";
 
 const newYork = new Intl.DateTimeFormat("en-GB", {
   timeZone: "America/New_York",
@@ -43,6 +44,10 @@ export function kinds(call: ListedCall, isNew: boolean): string | null {
   const found = call.signals.filter((signal) => signal.new_in_call === isNew);
   return [...new Set<SignalKind>(found.map((signal) => signal.kind))].join(" ") || "none";
 }
+
+/** "2026Q4: the source sent another call's transcript, as it ...", when that keeps the score away. */
+export const held = ({ hold }: ListedCall): string | null =>
+  hold && `${hold.fiscal_quarter}: ${holdInWords(hold)}`;
 
 export const truth = (value: boolean) => (value ? "True" : "False");
 export const truthOrNull = (value: boolean | null) => (value === null ? null : truth(value));
