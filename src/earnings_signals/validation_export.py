@@ -20,7 +20,8 @@ from pydantic import ValidationError
 
 from earnings_signals import store, validation_recompute
 from earnings_signals.calls import eastern_date
-from earnings_signals.readings import require_tables
+from earnings_signals.readings import chosen_call_readings, require_tables, require_verdicts
+from earnings_signals.signals import caution_score
 from earnings_signals.validation import MAIN_HORIZON
 from earnings_signals.validation_report import CallResult, Increment, Rule, ValidationReport, Weeks
 from stock_agent import db
@@ -232,10 +233,12 @@ def _git_would_track(folder: Path) -> bool:
 def _contents(conn: psycopg.Connection) -> dict[str, bytes]:
     """Every file but the hashes, by name; raises Failure."""
     require_tables(conn)
+    require_verdicts(conn)
     exported_at = _now()
     report, increment = _newest_report(conn)
     log = _csv(READING_LOG, _log_rows(conn))
     calls, peers = _call_rows(conn, report.measured)
+    _require_same_readings(conn, report.measured)
     tables = {
         "calls.csv": (CALLS, calls),
         "peer_returns.csv": (PEER_RETURNS, peers),
@@ -281,6 +284,28 @@ def _newest_report(conn: psycopg.Connection) -> tuple[ValidationReport, Incremen
             "`uv run signals-validate` first"
         )
     return report, report.increment
+
+
+def _require_same_readings(conn: psycopg.Connection, measured: Iterable[CallResult]) -> None:
+    """Raises Failure when a call's reading that counts now is not the one the report measured: a
+    transcript can be held, or the call read again, after the report."""
+    chosen = chosen_call_readings(conn)
+
+    def is_same(call: CallResult) -> bool:
+        now = chosen.get((call.ticker, call.fiscal_quarter))
+        return (
+            now is not None
+            and now.counts
+            and now.reading is not None
+            and (now.read_at, now.reading.release_guidance, caution_score(now.reading))
+            == (call.read_at, call.release_guidance, call.caution_score)
+        )
+
+    if other := sorted(f"{c.ticker} {c.fiscal_quarter}" for c in measured if not is_same(c)):
+        raise Failure(
+            "the newest Validation Report measured readings that no longer count or have changed "
+            f"({', '.join(other)}); run `uv run signals-validate` first"
+        )
 
 
 type Row = dict[str, object]

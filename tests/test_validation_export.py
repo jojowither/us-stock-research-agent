@@ -12,7 +12,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
-from signals_fixtures import change_log
+from signals_fixtures import as_before_the_logs, change_log
 from test_validation import (
     CHIPS,
     CIKS,
@@ -24,6 +24,7 @@ from test_validation import (
     latest_report,
     newly_avoided_weeks,
     result,
+    save_call,
 )
 
 from earnings_signals import returns, signals, store, validation, validation_export
@@ -562,6 +563,81 @@ def test_a_company_renamed_since_the_report_names_the_command_to_run(
         f"signals-export: no Company is stored as {ticker} any more, but the newest Validation "
         "Report names it; run `uv run signals-validate` first"
     )
+
+
+def hold(conn: psycopg.Connection, ticker: str, quarter: str) -> None:
+    """The transcript stored before the call was read turns out to be another call's."""
+    save_call(conn, ticker, quarter, READ_AT - timedelta(days=1), wrong=True)
+
+
+def read_differently(conn: psycopg.Connection, path: str, value: object) -> None:
+    change_log(
+        conn,
+        "UPDATE earnings.call_reading_log SET reading = jsonb_set(reading, %s, %s) WHERE cik = %s",
+        (path, Jsonb(value), CIKS[CHIPS[9]]),
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda conn: hold(conn, CHIPS[9], "2026Q2"), id="held transcript"),
+        pytest.param(lambda conn: hold(conn, CHIPS[9], "2026Q1"), id="held previous call"),
+        pytest.param(
+            lambda conn: conn.execute(
+                ANOTHER_READING, (READ_AT - timedelta(days=1), CIKS[CHIPS[9]])
+            ),
+            id="another reading counts",
+        ),
+        pytest.param(lambda conn: read_differently(conn, "{signals}", []), id="other signals"),
+        pytest.param(
+            lambda conn: read_differently(conn, "{release_guidance}", "raised"),
+            id="other guidance",
+        ),
+        pytest.param(
+            lambda conn: change_log(
+                conn, "DELETE FROM earnings.call_reading_log WHERE cik = %s", (CIKS[CHIPS[9]],)
+            ),
+            id="no reading",
+        ),
+    ],
+)
+def test_a_report_on_another_reading_than_the_one_that_counts_is_refused(
+    validated, tmp_path, capsys, change
+):
+    change(validated)
+
+    assert validation_export.main([str(tmp_path)]) == 1
+
+    assert error_line(capsys) == (
+        "signals-export: the newest Validation Report measured readings that no longer count or "
+        f"have changed ({CHIPS[9]} 2026Q2); run `uv run signals-validate` first"
+    )
+    assert not list(tmp_path.iterdir())
+
+
+def test_every_call_whose_reading_no_longer_counts_is_named_until_the_next_report(
+    validated, tmp_path, capsys
+):
+    for ticker in (CHIPS[9], CHIPS[10]):
+        hold(validated, ticker, "2026Q2")
+
+    assert validation_export.main([str(tmp_path)]) == 1
+    names = sorted(f"{ticker} 2026Q2" for ticker in (CHIPS[9], CHIPS[10]))
+    assert f"({', '.join(names)})" in error_line(capsys)
+
+    assert validation.main([]) == 0
+    assert validation_export.main([str(tmp_path)]) == 0
+    exported = {row["ticker"] for row in rows(tmp_path, "calls.csv")}
+    assert exported and not exported & {CHIPS[9], CHIPS[10]}
+
+
+def test_transcripts_that_were_never_checked_are_a_setup_problem(validated, tmp_path, capsys):
+    save_call(validated, CHIPS[9], "2026Q2", READ_AT - timedelta(days=1), wrong=False)
+    as_before_the_logs(validated)
+
+    assert validation_export.main([str(tmp_path)]) == 2
+    assert error_line(capsys).endswith("run `uv run signals-update` first")
 
 
 def test_an_export_that_does_not_give_the_stored_result_fails_the_run(validated, tmp_path, capsys):
