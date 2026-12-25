@@ -226,6 +226,14 @@ def test_the_csv_can_be_downloaded(api):
     assert len(open_page(SIGNALS).get("download_button")) == 1
 
 
+def test_a_doubtful_price_is_why_there_is_no_reaction(api):
+    doubtful = published(reaction=None, reaction_vs_peers=None, doubtful_price_on="2026-11-18")
+    api.serve("/signals/calls", listing(unread(published=doubtful)))
+    api.serve("/signals/calls/AMD", [])
+
+    assert "not known: the stored price of 2026-11-18 looks wrong" in words(open_page(SIGNALS))
+
+
 def test_empty_numbers_are_explained_by_their_usual_reasons(api):
     ahead = published(reaction=None, reaction_vs_peers=None, reaction_from=None)
     api.serve("/signals/calls", listing(unread(published=ahead)))

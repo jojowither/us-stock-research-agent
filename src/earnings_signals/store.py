@@ -3,6 +3,7 @@ savepoint inside an open one), so one Company's failure leaves the others' work 
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from enum import StrEnum
 from importlib.resources import files
 from typing import Any
 
@@ -249,6 +250,72 @@ def find_announcements(conn: psycopg.Connection, ticker: str) -> list[Announceme
     return [Announcement.model_validate(row) for row in rows]
 
 
+class Source(StrEnum):
+    """What a source gives that can change later without anybody noticing; the tables' names."""
+
+    ANNOUNCEMENTS = "announcements"
+    EPS_RESULTS = "eps_results"
+
+
+@dataclass(frozen=True)
+class SourceVersion:
+    """One version of an item, as the source gave it."""
+
+    id: int
+    item: str
+    # None when the item was removed. Of an announcement only its time.
+    value: dict[str, object] | None
+    recorded_at: datetime
+
+
+def source_versions(conn: psycopg.Connection, source: Source) -> dict[str, list[SourceVersion]]:
+    """Every version of the source's items by ticker, oldest first; empty in a database the next
+    Ingestion has yet to migrate."""
+    if not _exists(conn, "earnings.source_history"):
+        return {}
+    rows = conn.execute(
+        """
+        SELECT c.ticker, h.id, h.item,
+               CASE WHEN h.source = 'announcements' AND h.value IS NOT NULL
+                    THEN jsonb_build_object('announced_at', h.value -> 'announced_at')
+                    ELSE h.value END,
+               h.recorded_at
+        FROM earnings.source_history h JOIN companies c USING (cik)
+        WHERE h.source = %s ORDER BY h.id
+        """,
+        (source,),
+    ).fetchall()
+    found: dict[str, list[SourceVersion]] = {}
+    for ticker, *version in rows:
+        found.setdefault(ticker, []).append(SourceVersion(*version))
+    return found
+
+
+def history_end(conn: psycopg.Connection) -> int:
+    """The last row of the source history."""
+    row = conn.execute("SELECT coalesce(max(id), 0) FROM earnings.source_history").fetchone()
+    assert row is not None
+    return row[0]
+
+
+def changes_listed_until(conn: psycopg.Connection) -> int | None:
+    """The last row of the source history signals-update has listed the changes of; None when it
+    never has."""
+    if not _exists(conn, "earnings.listed_changes"):
+        return None
+    row = conn.execute("SELECT max(until_id) FROM earnings.listed_changes").fetchone()
+    return None if row is None else row[0]
+
+
+def save_listed_changes(conn: psycopg.Connection, until_id: int) -> None:
+    with conn.transaction():
+        conn.execute(
+            "INSERT INTO earnings.listed_changes (listed_at, until_id)"
+            " VALUES (clock_timestamp(), %s)",
+            (until_id,),
+        )
+
+
 def save_look(conn: psycopg.Connection, cik: int, looked_for_at: datetime) -> None:
     """Record that the Company's announcements were looked for, whether or not one was new."""
     with conn.transaction():
@@ -271,6 +338,19 @@ def last_looks(conn: psycopg.Connection) -> dict[str, datetime]:
     rows = conn.execute(
         "SELECT c.ticker, l.looked_for_at"
         " FROM earnings.announcement_looks l JOIN companies c USING (cik)"
+    ).fetchall()
+    return dict(rows)
+
+
+def price_days(conn: psycopg.Connection, since: date) -> dict[str, list[date]]:
+    """The Trading Days from `since` on that each Company has a price of, by ticker."""
+    rows = conn.execute(
+        """
+        SELECT c.ticker, array_agg(s.trading_day) FROM share_prices s JOIN companies c USING (cik)
+        -- A price of zero counts as none wherever returns are computed.
+        WHERE s.trading_day >= %s AND s.adjusted_close > 0 GROUP BY c.ticker
+        """,
+        (since,),
     ).fetchall()
     return dict(rows)
 

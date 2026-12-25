@@ -13,6 +13,7 @@ from statistics import fmean, linear_regression, quantiles
 
 from earnings_signals.calls import EASTERN, EpsResult, eastern_date, reported_earlier
 from stock_agent.db import DailyPrice
+from stock_agent.price_checks import doubts_of
 
 # Early closes (13:00, a few days a year) are not modelled: a release between 13:00 and 16:00
 # on one has its reaction measured from the day before.
@@ -39,6 +40,10 @@ BOOTSTRAP_SEED = 20261224
 # With more draws than this in which a rule avoided or kept nothing, the calls of one side sit
 # in too few weeks for the remaining draws to stand for all of them.
 MAX_SKIPPED_SHARE = 0.05
+
+# Why a return that touches a doubtful price is left out. The rule sees the prices alone, never
+# what a call said or scored.
+DOUBTFUL_PRICE = "a stored price it needs looks wrong"
 
 # Adjusted Closes by ticker, then by Trading Day.
 type Closes = Mapping[str, Mapping[date, Decimal]]
@@ -117,7 +122,8 @@ def opening_gap(
 
     None without either price; for a release that came while the market was open, since anyone
     could trade on it before that open; and when the results were reported on an earlier day than
-    the SEC accepted the release, since that close may already hold the news."""
+    the SEC accepted the release, since that close may already hold the news. None too when one
+    of the prices looks wrong."""
     if reported_earlier(eps_result, eastern_date(announced_at)):
         return None
     if _is_during_trading(trading_days, announced_at) and not _known_pre_market(
@@ -126,8 +132,9 @@ def opening_gap(
         return None
     before, _ = reaction_start(trading_days, announced_at, eps_result)
     opening = first_open_after(trading_days, announced_at, eps_result)
-    start = None if before is None else prices.get(before)
-    end = None if opening is None else prices.get(opening)
+    if before is None or opening is None or doubts_of(prices).of_change(before, opening):
+        return None
+    start, end = prices.get(before), prices.get(opening)
     if start is None or not start.adjusted_close or end is None or not end.adjusted_open:
         return None
     return float((end.adjusted_open / start.adjusted_close - 1) * 100)
@@ -150,8 +157,10 @@ def day_after_announcement(
 
 def price_change(closes: Closes, ticker: str, start: date, end: date) -> float | None:
     """The Price Change in percent, or None when either day has no price: a gap is never
-    filled from a neighbouring day."""
+    filled from a neighbouring day. None too when a price it rests on looks wrong."""
     days = closes.get(ticker, {})
+    if doubts_of(days).of_change(start, end):
+        return None
     # A zero price is a broken row, and nothing can be divided by it.
     if not days.get(start) or not days.get(end):
         return None
@@ -181,6 +190,8 @@ def compare_with_peers(
     """The Price Changes from `start` to `end`; raises Unmeasurable."""
     own = price_change(closes, ticker, start, end)
     if own is None:
+        if doubts_of(closes.get(ticker, {})).of_change(start, end):
+            raise Unmeasurable(DOUBTFUL_PRICE)
         raise Unmeasurable("no price on a needed Trading Day")
     known = {
         peer: change

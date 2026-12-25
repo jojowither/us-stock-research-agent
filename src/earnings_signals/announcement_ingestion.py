@@ -10,14 +10,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import IntEnum
 from html.parser import HTMLParser
-from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
 from pydantic import BaseModel, ValidationError, field_validator
 
 from earnings_signals import store
-from earnings_signals.calls import Announcement, FiscalQuarter
+from earnings_signals.calls import EASTERN, Announcement, FiscalQuarter
 from earnings_signals.groups import Group, companies, group_of
 from stock_agent import db
 from stock_agent.db import Company
@@ -51,8 +50,6 @@ SAME_REPORT = timedelta(days=4)
 MAX_QUARTER_DAYS = 120
 # A 53rd week moves a quarter's end by up to a week from 13 weeks after the last one.
 PERIOD_END_MARGIN = 8
-
-EASTERN = ZoneInfo("America/New_York")
 
 COMMAND = "signals-ingest-announcements"
 

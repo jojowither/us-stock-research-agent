@@ -40,6 +40,7 @@ from earnings_signals.readings import (
     stored_calls,
 )
 from earnings_signals.settings import CallIngestSettings
+from earnings_signals.source_changes import describe_changes
 from earnings_signals.trading_calendar import entry_day, in_time_deadline, is_new_call
 from stock_agent import answering, backup, db
 from stock_agent.error_text import first_line
@@ -114,6 +115,9 @@ def main(
             backed_up = backup.back_up_if_due(started, dry_run=dry_run, command=COMMAND)
             if not dry_run:
                 store.apply_schema(conn)
+                if store.changes_listed_until(conn) is None:
+                    # The first run lists what changes during it.
+                    store.save_listed_changes(conn, store.history_end(conn))
             elif not store.is_ready(conn):
                 print("Nothing is stored yet: a run would start with the announcements.")
                 return backed_up
@@ -158,18 +162,24 @@ def main(
         clock=clock,
     )
     # 2, a setup problem, wins over 1, a failed run.
-    listed = _print_new_calls(settings, started, clock())
+    listed = _print_new_calls(settings, started, clock(), dry_run=dry_run)
     return max(backed_up, announced, fetched, read, listed)
 
 
-def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime) -> int:
-    """How old the stored data is now, then a line for each transcript this run found after its
-    deadline and one for each New Call, the first deadline first. Returns the exit code."""
+def _print_new_calls(
+    settings: UpdateSettings, started: datetime, now: datetime, *, dry_run: bool
+) -> int:
+    """How old the stored data is now, what the sources changed since the run before, a line for
+    each transcript this run found after its deadline and one for each New Call, the first deadline
+    first. Returns the exit code."""
     try:
         with db.connect(settings.database_url) as conn:
             fresh = describe(find_freshness(conn, now))
+            changed, listed_until = _source_changes(conn)
             late = _found_late(conn, started)
             lines = _new_calls(conn, started, now)
+            if not dry_run:
+                store.save_listed_changes(conn, listed_until)
     except (db.DatabaseUnreachable, Failure) as error:
         _complain(error)
         return 1
@@ -177,8 +187,19 @@ def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime)
         _complain(f"the database could not list the new calls ({first_line(error)})")
         return 1
     lines = lines or ["No new calls: none that was announced can still be read in time."]
-    print("\n".join([*fresh, *late, *lines]))
+    print("\n".join([*fresh, *changed, *late, *lines]))
     return 0
+
+
+def _source_changes(conn: psycopg.Connection) -> tuple[list[str], int]:
+    """A line for each EPS result and announcement time that changed since the run before, and how
+    far the history was read for them."""
+    seen = store.changes_listed_until(conn)
+    if seen is None:
+        return [], 0  # Only a dry run before the first run.
+    # Read first: a version stored in between is listed twice rather than never.
+    until = store.history_end(conn)
+    return describe_changes(conn, seen), until
 
 
 def _announced_calls(conn: psycopg.Connection) -> list[tuple[StoredCall, datetime]]:

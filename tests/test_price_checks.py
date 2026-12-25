@@ -1,0 +1,118 @@
+"""Seam: what a Company's prices show to be wrong. Every price is made up."""
+
+from datetime import date, timedelta
+from decimal import Decimal
+
+import pytest
+
+from stock_agent.db import DailyPrice
+from stock_agent.price_checks import Doubts, by_day, closes_of, doubts_of, find_doubts, lost_days
+
+FIRST = date(2026, 6, 1)
+
+
+def day(number: int) -> date:
+    return FIRST + timedelta(days=number)
+
+
+def history(*prices: float | tuple[float, float]) -> list[DailyPrice]:
+    """A price a day: one for both closes, or the close and the adjusted close."""
+    pairs = [price if isinstance(price, tuple) else (price, price) for price in prices]
+    return [
+        DailyPrice(day(number), Decimal(str(close)), Decimal(str(adjusted)))
+        for number, (close, adjusted) in enumerate(pairs)
+    ]
+
+
+@pytest.mark.parametrize(
+    "prices",
+    [
+        pytest.param(history(100, 60, 58, 61), id="a crash"),
+        pytest.param(history((100, 99), (60, 59), (61, 60)), id="a crash before a small dividend"),
+        pytest.param(history(100, 60, 75, 78), id="a crash with a partial recovery"),
+        pytest.param(history(100, 125, 101), id="a panic smaller than by half"),
+        pytest.param(history((100, 10), (10, 10), (10.5, 10.5)), id="a split of 10 for 1"),
+        pytest.param(history((100, 10), (7, 7), (7, 7)), id="a crash on the day of a split"),
+        pytest.param(history((10, 100), (100, 100), (99, 99)), id="a reverse split"),
+        pytest.param(history((100, 85), (85, 85), (86, 86)), id="a large dividend"),
+        pytest.param(history(100, 0, 101), id="a price of zero, which counts as none"),
+    ],
+)
+def test_real_moves_are_not_doubted(prices):
+    assert find_doubts(prices) == Doubts()
+
+
+@pytest.mark.parametrize(
+    ("prices", "doubts"),
+    [
+        pytest.param(
+            history(100, 1000, 102), Doubts(days=frozenset({day(1)})), id="both closes, one day"
+        ),
+        pytest.param(
+            history(100, (101, 1010), 102), Doubts(days=frozenset({day(1)})), id="adjusted, one day"
+        ),
+        pytest.param(
+            history(100, (101, 125), 100), Doubts(days=frozenset({day(1)})), id="a smaller one"
+        ),
+        pytest.param(
+            history(100, (101, 1010)), Doubts(breaks=frozenset({day(1)})), id="on the newest day"
+        ),
+        pytest.param(
+            history((100, 1000), 101, 102), Doubts(breaks=frozenset({day(1)})), id="the oldest day"
+        ),
+        pytest.param(
+            history(100, (100, 50), (101, 50.5)),
+            Doubts(breaks=frozenset({day(1)})),
+            id="for good",
+        ),
+    ],
+)
+def test_a_jump_no_real_move_explains_is_doubted(prices, doubts):
+    assert find_doubts(prices) == doubts
+
+
+def test_a_wrong_day_only_spoils_changes_that_start_or_end_on_it():
+    doubts = Doubts(days=frozenset({day(2)}))
+
+    assert [doubts.of_change(day(1), day(2)), doubts.of_change(day(2), day(4))] == [day(2)] * 2
+    assert doubts.of_change(day(1), day(3)) is None
+
+
+def test_a_break_spoils_every_change_across_it():
+    doubts = Doubts(breaks=frozenset({day(2)}))
+
+    assert [doubts.of_change(day(0), day(2)), doubts.of_change(day(1), day(5))] == [day(2)] * 2
+    assert (doubts.of_change(day(0), day(1)), doubts.of_change(day(2), day(5))) == (None, None)
+
+
+def test_a_window_of_daily_changes_is_spoilt_by_any_day_in_it():
+    wrong, broken = Doubts(days=frozenset({day(2)})), Doubts(breaks=frozenset({day(2)}))
+
+    assert [d.of_window(day(1), day(4)) for d in (wrong, broken)] == [day(2)] * 2
+    assert [d.of_window(day(3), day(4)) for d in (wrong, broken)] == [None] * 2
+    # The change into the first day is not in the window.
+    assert [d.of_window(day(2), day(4)) for d in (wrong, broken)] == [day(2), None]
+
+
+def test_the_doubts_stay_with_the_closes():
+    closes = closes_of(by_day(history(100, 1000, 102)))
+
+    assert closes == {day(0): 100, day(1): 1000, day(2): 102}
+    assert doubts_of(closes).days == {day(1)}
+    assert doubts_of(dict(closes)) == Doubts()
+
+
+def test_a_history_that_only_grows_loses_nothing():
+    assert lost_days([day(1), day(2)], [day(0), day(1), day(2), day(3)]) is None
+    assert lost_days([], [day(0)]) is None
+
+
+def test_lost_days_are_counted_and_dated():
+    stored = [day(n) for n in range(4)]
+
+    assert lost_days(stored, [day(0), day(1), day(3), day(4)]) == (
+        "1 of the 4 stored Trading Days, 2026-06-03"
+    )
+    assert lost_days(stored, [day(3)]) == (
+        "3 of the 4 stored Trading Days, 2026-06-01 to 2026-06-03"
+    )

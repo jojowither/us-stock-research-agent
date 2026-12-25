@@ -589,6 +589,17 @@ export interface components {
              * @description Companies without a price of `prices_due_until` or a later day.
              */
             prices_behind: string[];
+            /**
+             * Prices Checked From
+             * Format: date
+             * @description From this day on the prices are checked for missing Trading Days.
+             */
+            prices_checked_from: string;
+            /**
+             * Prices With Gaps
+             * @description Companies without a price of a Trading Day between their first one since `prices_checked_from` and their last one.
+             */
+            prices_with_gaps: string[];
         };
         /**
          * Group
@@ -976,6 +987,11 @@ export interface components {
              */
             reaction?: number | null;
             /**
+             * Doubtful Price On
+             * @description The Trading Day whose stored price looks wrong, which is why there is no `reaction`; null when there is another reason or a reaction.
+             */
+            doubtful_price_on?: string | null;
+            /**
              * Reaction Vs Peers
              * @description The same minus the Peers' mean; null with too few Peers with prices.
              */
@@ -1001,7 +1017,7 @@ export interface components {
              * @default false
              */
             reported_earlier: boolean;
-            /** @description For the position asked about, from the 20 Trading Days before the news; null when a price or a volume is missing on any of them. */
+            /** @description For the position asked about, from the 20 Trading Days before the news; null when a price or a volume is missing on any of them, or a price looks wrong. */
             trading_cost?: components["schemas"]["TradingCost"] | null;
         };
         /**

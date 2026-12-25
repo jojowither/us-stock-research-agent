@@ -296,3 +296,10 @@ CREATE TABLE IF NOT EXISTS earnings.announcement_looks (
     cik bigint PRIMARY KEY REFERENCES companies (cik),
     looked_for_at timestamptz NOT NULL
 );
+
+-- How far into the source history signals-update has listed the changes, so that the next run lists
+-- those since then, whichever command stored them.
+CREATE TABLE IF NOT EXISTS earnings.listed_changes (
+    listed_at timestamptz PRIMARY KEY,
+    until_id bigint NOT NULL
+);
