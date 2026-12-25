@@ -25,7 +25,7 @@ from earnings_signals.calls import (
 )
 from earnings_signals.checks import check_results, improvement_between, increment_of
 from earnings_signals.groups import VALIDATION_GROUP
-from earnings_signals.held_transcript import HoldReason, in_words
+from earnings_signals.held_transcript import Doubt, HoldReason, in_words
 from earnings_signals.reading_log import ChosenReading, Standing
 from earnings_signals.readings import (
     chosen_call_readings,
@@ -193,7 +193,7 @@ class Stored:
     # The calls whose transcript is held, and why.
     held: Mapping[store.CallKey, HoldReason] = field(default_factory=dict)
     # Those whose transcript is used although something speaks against it.
-    doubted: Mapping[store.CallKey, HoldReason] = field(default_factory=dict)
+    doubted: Mapping[store.CallKey, HoldReason | Doubt] = field(default_factory=dict)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -939,7 +939,7 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
 
 
 def _transcript_notes(stored: Stored) -> list[str]:
-    def named(reasons: Mapping[store.CallKey, HoldReason]) -> str:
+    def named(reasons: Mapping[store.CallKey, HoldReason | Doubt]) -> str:
         return "; ".join(
             f"{ticker} {quarter} ({in_words(reason)})"
             for (ticker, quarter), reason in sorted(reasons.items())

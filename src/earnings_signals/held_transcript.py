@@ -13,7 +13,7 @@ from enum import StrEnum
 
 from earnings_signals.calls import FiscalQuarter, Turn
 
-# Every version of the rule and the day it came. Every change to a verdict needs a new one.
+# Every version of the rule and the day it came. Every change to what is held needs a new one.
 RULES = {
     # Follow-up calls only. It never ran on the live database.
     1: date(2026, 12, 26),
@@ -57,6 +57,15 @@ class HoldReason(StrEnum):
     NOT_CHECKED = "not_checked"
 
 
+class Doubt(StrEnum):
+    """Signs that some good calls have too, so they only name a call and never hold it."""
+
+    # A good one can rest on a single mention, or on a word that is not a name alone.
+    COMPANY_NOT_NAMED = "company_not_named"
+    # 2 of the 42 good ones close in other words.
+    NO_CLOSING_WORDS = "no_closing_words"
+
+
 _ANOTHER_CALL = "the source sent another call's transcript"
 # What is wrong and how that shows, both for the reader and to stand after a colon.
 WHAT = {
@@ -68,6 +77,8 @@ WHAT = {
     HoldReason.NO_QUESTIONS: "the transcript lacks the analysts' questions, so it is not the whole "
     "call",
     HoldReason.NOT_CHECKED: "the transcript has not been checked yet",
+    Doubt.COMPANY_NOT_NAMED: "the transcript may be of another company's call",
+    Doubt.NO_CLOSING_WORDS: "the transcript may be cut off",
 }
 WHY = {
     HoldReason.FOLLOW_UP_CALL: "it calls itself a post-earnings or follow-up call",
@@ -77,10 +88,12 @@ WHY = {
     HoldReason.TOO_SHORT: f"it has under {MIN_CHARACTERS:,} characters",
     HoldReason.NO_QUESTIONS: f"it has under {MIN_QUESTIONS:,} characters of questions and answers",
     HoldReason.NOT_CHECKED: "only `uv run signals-update` checks it",
+    Doubt.COMPANY_NOT_NAMED: "it never names the company or its ticker",
+    Doubt.NO_CLOSING_WORDS: "it has no closing words at its end",
 }
 
 
-def in_words(reason: HoldReason) -> str:
+def in_words(reason: HoldReason | Doubt) -> str:
     return f"{WHAT[reason]}, as {WHY[reason]}"
 
 
@@ -102,7 +115,7 @@ class StoredText:
 class Verdict:
     held: HoldReason | None
     # What speaks against one that is not held, but not clearly enough.
-    doubt: HoldReason | None = None
+    doubt: HoldReason | Doubt | None = None
 
 
 def judge(texts: Sequence[StoredText], stored: Sequence[StoredText]) -> list[Verdict]:
@@ -126,7 +139,17 @@ def _by_itself(text: StoredText) -> Verdict:
     # A Company may count its years in another way than the label, and says so in its release too.
     if contradicts and _release_names_the_label(text):
         return Verdict(HoldReason.OTHER_QUARTER)
-    return Verdict(_incomplete(turns), HoldReason.OTHER_QUARTER if contradicts else None)
+    if (incomplete := _incomplete(turns)) is not None:
+        return Verdict(incomplete)
+    return Verdict(None, HoldReason.OTHER_QUARTER if contradicts else _doubt(text))
+
+
+def _doubt(text: StoredText) -> Doubt | None:
+    # The first word is enough here: "Boltworks" for "Boltworks Advanced Machines".
+    short_name = re.split(r"[\s,]", text.company.strip())[0]
+    if not _names_company(text, text) and not _contains_word(_words(text), short_name):
+        return Doubt.COMPANY_NOT_NAMED
+    return None if _closes(text.turns) else Doubt.NO_CLOSING_WORDS
 
 
 # --- What the text is of -------------------------------------------------------------------------
@@ -269,6 +292,26 @@ def _start_of_questions(turns: Sequence[Turn]) -> int | None:
     return next(after, len(turns))
 
 
+# The last three turns are at most the closing remarks, the operator's words and an answer.
+CLOSING_TURNS = 3
+CLOSING_CHARACTERS = 1_500
+_CLOSING = re.compile(
+    r"""
+    \bconclud\w+ | \bthat\s+ends\b | \bend\s+of\s+(?:the|our|today)\b | \badjourn\w*
+    | \bdisconnect\w* | \bhang\s+up\b | \bgood[-\s]?bye\b | \bbye\b
+    | \bthank(?:s|\s+you)(?:\s+\w+){0,4}?\s+for\s+(?:\w+\s+){0,3}?
+        (?:join|participat|attend|time|interest|support|listen|be)\w*
+    | \bhave\s+a\s+(?:\w+\s+){0,2}(?:day|evening|afternoon|morning|night|weekend|rest)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def _closes(turns: Sequence[Turn]) -> bool:
+    end = " ".join(turn.text for turn in turns[-CLOSING_TURNS:])[-CLOSING_CHARACTERS:]
+    return _CLOSING.search(end) is not None
+
+
 def _is_analyst(title: str) -> bool:
     return bool(_ANALYST.search(title)) and not _INVESTOR_RELATIONS.search(title)
 
@@ -306,8 +349,16 @@ _LEGAL_FORM = re.compile(
 
 
 def _names_company(text: StoredText, of: StoredText) -> bool:
-    words = " ".join(turn.text for turn in text.turns)
+    words = _words(text)
     if _LEGAL_FORM.sub("", of.company).lower() in words.lower():
         return True
     # A shorter ticker is also a letter or a word.
     return len(of.ticker) > 2 and re.search(rf"\b{re.escape(of.ticker)}\b", words) is not None
+
+
+def _contains_word(words: str, word: str) -> bool:
+    return re.search(rf"\b{re.escape(word)}\b", words, re.IGNORECASE) is not None
+
+
+def _words(text: StoredText) -> str:
+    return " ".join(turn.text for turn in text.turns)

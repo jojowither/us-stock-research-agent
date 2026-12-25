@@ -24,6 +24,7 @@ from earnings_signals.calls import (
 from earnings_signals.held_transcript import (
     RULE,
     RULES,
+    Doubt,
     HoldReason,
     StoredText,
     Verdict,
@@ -193,7 +194,7 @@ def has_verdicts(conn: psycopg.Connection) -> bool:
     return _exists(conn, "earnings.checked_transcripts")
 
 
-def doubted_transcripts(conn: psycopg.Connection) -> dict[CallKey, HoldReason]:
+def doubted_transcripts(conn: psycopg.Connection) -> dict[CallKey, HoldReason | Doubt]:
     """The calls whose transcript is used although something speaks against it: too little to hold
     it, or found only since its verdict, which stands."""
     usable = _texts(

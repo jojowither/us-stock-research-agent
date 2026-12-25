@@ -14,7 +14,7 @@ from signals_fixtures import OTHER_CALL, call
 from earnings_signals import call_ingestion, store
 from earnings_signals.calls import EASTERN, Announcement, EpsResult, Transcript, previous_quarter
 from earnings_signals.groups import Group, companies
-from earnings_signals.held_transcript import HoldReason
+from earnings_signals.held_transcript import Doubt, HoldReason, Verdict
 from stock_agent.db import Company
 
 KEY = "TESTKEY123"
@@ -1267,6 +1267,42 @@ def test_a_company_announcing_past_the_calendar_fails_alone(nvidia, run, source,
     [line] = capsys.readouterr().err.splitlines()
     assert line.startswith("signals-ingest-calls: MSFT: the NYSE holidays in trading_calendar.py")
     assert source.asked[0] == "NVDA 2027Q3"
+
+
+def test_a_transcript_that_may_be_cut_off_is_used_and_named(
+    earnings_database, run, source, capsys, monkeypatch
+):
+    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=24), count=1)
+    source.answers["OKLO 2027Q3"] = transcript_answer("OKLO", "2027Q3", "Hello.")
+    doubtful = Verdict(None, Doubt.NO_CLOSING_WORDS)
+    monkeypatch.setattr(store, "judge", lambda texts, _: [doubtful for _ in texts])
+
+    assert run("OKLO") == 0
+
+    assert capsys.readouterr().out.endswith(
+        "; used, but look at the transcript: OKLO 2027Q3 (the transcript may be cut off, as it has "
+        "no closing words at its end)\n"
+    )
+    with psycopg.connect(earnings_database) as conn:
+        assert store.held_transcripts(conn) == {}
+
+
+def test_only_a_doubtful_transcript_of_this_run_is_named(
+    earnings_database, run, source, capsys, monkeypatch
+):
+    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=24), count=2)
+    doubtful = Verdict(None, Doubt.NO_CLOSING_WORDS)
+    monkeypatch.setattr(store, "judge", lambda texts, _: [doubtful for _ in texts])
+    source.answers["OKLO 2027Q3"] = transcript_answer("OKLO", "2027Q3", "Hello.")
+    source.answers["OKLO 2027Q2"] = transcript_answer("OKLO", "2027Q2", "Hello.")
+
+    assert run("OKLO", "--limit", "1") == 0
+    assert "look at the transcript: OKLO 2027Q3 (" in capsys.readouterr().out
+    assert run("OKLO") == 0
+
+    out = capsys.readouterr().out
+    assert "look at the transcript: OKLO 2027Q2 (" in out
+    assert "2027Q3" not in out
 
 
 def test_a_transcript_of_another_call_is_held_and_asked_for_until_the_giving_up_rule(

@@ -13,6 +13,7 @@ from earnings_signals.held_transcript import (
     RULES,
     WHAT,
     WHY,
+    Doubt,
     HoldReason,
     StoredText,
     Verdict,
@@ -30,11 +31,12 @@ def turn(title: str, words: str, speaker: str | None = None) -> Turn:
 
 OPERATOR = turn("Operator", "Welcome to Chipco's third quarter earnings conference call.")
 QUESTION = turn("Analyst, Example Bank", "How are orders?")
-ANSWER = turn("CEO", "x" * 16_990)
+GOODBYE = " This concludes our call."
+ANSWER = turn("CEO", "x" * (16_990 - len(GOODBYE)) + GOODBYE)
 
 
 def remarks(length: int = 9_000, title: str = "CEO") -> Turn:
-    return turn(title, "x" * length)
+    return turn(title, "x" * (length - 7) + " Chipco")
 
 
 def of(*turns: Turn, **changes) -> StoredText:
@@ -49,6 +51,53 @@ def verdict(text: StoredText, *stored: StoredText) -> Verdict:
 
 def held(*turns: Turn) -> HoldReason | None:
     return verdict(of(*turns)).held
+
+
+# --- Signs that only name a call ---
+
+
+def test_a_call_that_never_names_its_company_is_used_and_named():
+    turns = turn("Operator", "Hi."), turn("CEO", "x" * 9_000), QUESTION, ANSWER
+    text = of(*turns, company="Boltworks Machines, Inc.", ticker="BWM")
+
+    assert verdict(text) == Verdict(None, Doubt.COMPANY_NOT_NAMED)
+
+
+@pytest.mark.parametrize("words", ["Welcome to BOLTWORKS.", "Boltworks Machines is here.", "(BWM)"])
+def test_the_first_word_of_the_name_or_the_ticker_is_enough(words):
+    turns = turn("Operator", words), remarks(), QUESTION, ANSWER
+
+    assert verdict(of(*turns, company="Boltworks Machines, Inc.", ticker="BWM")) == USED
+
+
+def test_a_call_that_ends_in_the_middle_of_an_answer_is_used_and_named():
+    cut = turn("CEO", "Thank you for joining. " + "x" * 16_990)
+
+    assert verdict(of(OPERATOR, remarks(), QUESTION, cut)) == Verdict(None, Doubt.NO_CLOSING_WORDS)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "This concludes today's conference call.",
+        "You may now disconnect.",
+        "Thank you all for joining us today.",
+        "Goodbye.",
+        "Have a great rest of your day.",
+    ],
+)
+def test_usual_closing_words_near_the_end_are_enough(words):
+    turns = OPERATOR, remarks(), QUESTION, remarks(16_990), turn("Operator", words)
+
+    assert verdict(of(*turns, turn("CEO", "Thanks."), turn("CEO", "See you."))) == USED
+
+
+def test_closing_words_before_the_last_three_speakers_are_of_something_else():
+    after = [turn("CEO", "Well."), QUESTION, turn("CEO", "Good.")]
+
+    found = verdict(of(OPERATOR, remarks(), QUESTION, ANSWER, *after))
+
+    assert found == Verdict(None, Doubt.NO_CLOSING_WORDS)
 
 
 # --- Not the whole call ---
@@ -273,13 +322,13 @@ def test_nearly_the_same_text_is_held_and_one_that_shares_less_is_not():
     far = other(turn("CEO", b), QUESTION, turn("CEO", made_up_words("three", 9_000)))
 
     assert verdict(mine, near).held is HoldReason.STORED_ELSEWHERE
-    assert verdict(mine, far) == USED
+    assert verdict(mine, far).held is None
 
 
 def test_an_earlier_version_of_the_same_call_says_nothing():
     text = of(*whole("one"))
 
-    assert verdict(text, replace(text)) == USED
+    assert verdict(text, replace(text)).held is None
 
 
 @pytest.mark.parametrize("words", ["Welcome to Chipco.", "Welcome to the CHIP call."])
@@ -287,7 +336,9 @@ def test_a_text_that_names_one_of_two_companies_is_held_only_for_the_other(words
     mine = of(*whole("one", words))
     theirs = other(*whole("one", words), ticker="BOLT", company="Boltworks Corp")
 
-    assert judge([mine, theirs], [mine, theirs]) == [USED, Verdict(HoldReason.STORED_ELSEWHERE)]
+    found = judge([mine, theirs], [mine, theirs])
+
+    assert [v.held for v in found] == [None, HoldReason.STORED_ELSEWHERE]
 
 
 def test_a_text_that_names_both_companies_is_held_for_both():
@@ -306,7 +357,9 @@ def test_a_transcript_held_for_its_own_words_does_not_hold_the_call_it_was_taken
     mine = of(*whole("one", opening))
     theirs = other(*whole("one", opening), release_text=release)
 
-    assert judge([mine, theirs], [mine, theirs]) == [USED, Verdict(HoldReason.OTHER_QUARTER)]
+    found = judge([mine, theirs], [mine, theirs])
+
+    assert [v.held for v in found] == [None, HoldReason.OTHER_QUARTER]
 
 
 # --- Versions of the rule ---
@@ -325,4 +378,4 @@ def test_the_rules_are_numbered_in_the_order_of_their_dates():
 
 
 def test_every_reason_has_words():
-    assert WHAT.keys() == WHY.keys() == set(HoldReason)
+    assert WHAT.keys() == WHY.keys() == {*HoldReason, *Doubt}
