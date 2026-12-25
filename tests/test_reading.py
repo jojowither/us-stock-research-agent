@@ -1468,7 +1468,10 @@ def test_an_outdated_release_reading_is_made_again(read_before, changes):
     assert read_with_releases(FakeGemini(found()), releases) == 0
 
     assert quarters_asked(releases) == ["2027Q2"]
-    assert release_readings(read_before)["2027Q2"] == made_release_reading("2027Q2", read_at=NOW)
+    # With the model's whole answer, for `signals-replay-releases`.
+    assert release_readings(read_before)["2027Q2"] == made_release_reading(
+        "2027Q2", read_at=NOW, answer=figures()
+    )
 
 
 def test_a_release_reading_of_an_older_format_is_made_again(read_before):

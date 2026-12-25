@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import cached_property
+from itertools import pairwise
 
 from earnings_signals.calls import FiscalQuarter, next_quarter
 from earnings_signals.release_instructions import FoundFigure, FoundRevenue, Unit
@@ -69,7 +70,10 @@ _OTHER_THAN_REVENUE = (
     r"|\bper\s+(?:\w+\s+){0,3}share\b|\bEPS\b|\bmargins?\b|\bincome\b|\bloss(?:es)?\b|\bprofit\b|\bearnings\b|\bcash\b"
 )
 _OTHER_THAN_EPS = (
-    r"\bdividends?\b|\bcharges?\b|\bexpens\w+|\bbenefits?\b|\bimpact\w*|\beffects?\b|\badjustments?\b"
+    # First, so that "per share" belongs to it: "cash dividends declared per share".
+    r"\b(?:dividends?|price|value|cash\s+flows?|compensation|revenues?|sales)"
+    r"(?:\s+(?:declared|paid|and))*\s+per\s+(?:\w+\s+){0,3}share\d?\b"
+    r"|\bdividends?\b|\bcharges?\b|\bexpens\w+|\bbenefits?\b|\bimpact\w*|\beffects?\b|\badjustments?\b"
     r"|\bpar\s+value\b|\bcompensation\b|\bamortization\b|\bprice\b|\brepurchase\w*|\bshares\s+outstanding\b|\brevenues?\b|\bsales\b"
 )
 
@@ -117,10 +121,26 @@ _OWN_STATEMENT = re.compile(
 _CHANGED_FROM = re.compile(
     r"\b(?:up|down|(?:in|de)creas\w*|improv\w*|rose|fell|grew)\b.*\bfrom\b", re.I
 )
+_CHANGE = (
+    r"(?:gr[eo]w(?:n|ing|s)?|ris(?:e[ns]?|ing)|rose|climb\w*|advanc\w*|expand\w*|(?:in|de)creas\w*"
+    r"|improv\w*|declin\w*|f[ae]ll(?:en|ing|s)?|drop\w*|gain\w*|up|down)"
+)
 _CHANGED_BY = re.compile(
-    r"\b(?:(?:in|de)creas(?:e|ed)|rose|fell|gr[eo]w|improve[dm]\w*|up|down)(?:\s+(?:of|by))?\W*$",
+    rf"\b(?:{_CHANGE}(?:\s+(?:of|by))?|growth\s+of)"
+    r"(?:\s+(?:about|approximately|around|roughly|another|an\s+additional))?\W*$",
     re.I,
 )
+# "Expected to grow from $3.9 billion to $4.4 billion" gives the figure before and the new one;
+# "to grow, ranging from" gives a range.
+_CHANGES_FROM = re.compile(
+    rf"\b(?:{_CHANGE}|growth|go(?:es|ing)?|mov(?:e[sd]?|ing)|rais(?:e[sd]?|ing)|lower(?:s|ed|ing)?"
+    r"|lift\w*|cut(?:s|ting)?|narrow\w*|updat\w*|revis\w*|chang\w*)\b"
+    r"(?:(?!\brang|\b(?:is|are|be|of)\s+from\b|;).)*\bfrom\W*"
+    r"(?:about|approximately|around|roughly)?\W*$",
+    re.I,
+)
+# Between the two ends of "$4.3 billion (up 12%) to $4.4 billion (up 14%)".
+_BRACKETS_TO = re.compile(r"\s*\([^()]*\)\s*(?:to|through|[-\u2010-\u2014])\s*", re.I)
 _A_YEAR_AGO = re.compile(
     r"\W*(?:(?:for|in)\s+)?(?:(?:the|a)\s+)?(?:same|year[\s-]ago|year\s+earlier|(?:prior|previous|last)"
     r"[\s-](?:fiscal\s+)?(?:year|quarter|period))\b",
@@ -525,6 +545,25 @@ class ReleaseText:
             raise Refused("the figure is one the release compares with")
         if _CHANGED_BY.search(words):
             raise Refused("the figure is a change")
+        if len(place.figure.parts) == 2 and _CHANGES_FROM.search(place.before):
+            raise Refused("the figure is a change from one amount to another, not a range")
+        if self._is_an_end(place):
+            raise Refused("the figure is only one end of a range")
+
+    @staticmethod
+    def _is_an_end(place: _Place) -> bool:
+        """Whether brackets keep the figure apart from the other end of its range."""
+        column = place.column
+        for first, second in pairwise(place.amounts[max(0, column - 1) : column + 2]):
+            before = place.line[: first.start]
+            if (
+                _BRACKETS_TO.fullmatch(place.line[first.end : second.start])
+                # "Increased $0.5 billion (13 percent) to $4.4 billion".
+                and not _CHANGED_BY.search(before)
+                and not _CHANGES_FROM.search(before)
+            ):
+                return True
+        return False
 
     def _check_measure(self, place: _Place, measure: _Measure) -> None:
         refused = Refused("the figure is of another measure")

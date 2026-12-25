@@ -191,6 +191,12 @@ To be in time, a call has to be ingested and read before 16:00 US Eastern on the
 
 The source sometimes has another call under a quarter's name, such as the analysts' follow-up call. A transcript that calls itself one, or in which management says almost nothing before the first analyst, is kept but never used; the source is asked again, and the page says so. Every value the sources send for transcripts, announcements and EPS results stays in `earnings.source_history`, also after it was replaced.
 
+### Test the checks of releases on the real ones
+
+Code checks every figure the model copies from an Earnings Release. `uv run signals-replay-releases export` writes the stored answers, and what the checks made of them, to `local/release-checks.yaml`. Compare each entry with the release and write `checked: yes`. After a change of the checks, `uv run signals-replay-releases` runs them again on those answers, without a model, and names each figure that is no longer as on the list (exit code 1), but not its value. Readings made before 2026-12-26 did not keep the model's answer. Theirs is worked out from the figures they kept, so it shows a figure that is lost or changed, not one that was refused or missed.
+
+CI runs the checks on invented texts, and fails when an outcome changed and `CHECKS_VERSION` was not raised. Raising it makes the stored Release Readings outdated: the next `signals-update` reads those releases again, which costs money.
+
 ### No reading is overwritten
 
 Every reading of a call or a release adds a row to `earnings.call_reading_log` or `earnings.release_reading_log`, and the database refuses to change or delete one. The reading that counts is the earliest one by the validated model, under the current instructions and with every text stored by now, so reading a call again never picks a better version. Under a call the page says what the reading was made without, and whether an earlier one was overwritten before the logs existed. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).

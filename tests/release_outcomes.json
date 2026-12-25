@@ -1,0 +1,171 @@
+{
+  "checks_version": 4,
+  "outcomes": {
+    "a whole release": {
+      "gives_outlook": "given",
+      "year": "2027",
+      "revenue": "5123000000",
+      "eps_gaap": "1.10",
+      "eps_non_gaap": "1.25",
+      "next_quarter_revenue": "5390000000 to 5610000000",
+      "next_quarter_eps_gaap": "1.20 to 1.24",
+      "next_quarter_eps_non_gaap": "1.35 to 1.39",
+      "year_revenue": "19000000000 to 19400000000",
+      "year_eps_non_gaap": "4.80 to 4.90"
+    },
+    "14 percent to an amount": {
+      "gives_outlook": "none",
+      "revenue": "4400000000"
+    },
+    "14 percent to an EPS": {
+      "gives_outlook": "none",
+      "eps_gaap": "1.10"
+    },
+    "basis points to an amount": {
+      "gives_outlook": "none",
+      "revenue": "4400000000"
+    },
+    "14 percent to a range": {
+      "gives_outlook": "given",
+      "next_quarter_revenue": "4400000000 to 4600000000"
+    },
+    "percent said once for a range": {
+      "gives_outlook": "unknown",
+      "next_quarter_revenue": "refused"
+    },
+    "a small range of percent as an EPS": {
+      "gives_outlook": "unknown",
+      "next_quarter_eps_non_gaap": "refused"
+    },
+    "a change from one amount to another": {
+      "gives_outlook": "unknown",
+      "next_quarter_revenue": "refused"
+    },
+    "an EPS that changes from one to another": {
+      "gives_outlook": "unknown",
+      "next_quarter_eps_non_gaap": "refused"
+    },
+    "a change by about": {
+      "gives_outlook": "unknown",
+      "next_quarter_revenue": "refused"
+    },
+    "a range said with from": {
+      "gives_outlook": "given",
+      "next_quarter_revenue": "4300000000 to 4400000000"
+    },
+    "an end of a range with brackets": {
+      "gives_outlook": "unknown",
+      "next_quarter_revenue": "refused"
+    },
+    "words that are not in the release": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "another figure than quoted": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "a limit": {
+      "gives_outlook": "unknown",
+      "next_quarter_revenue": "refused"
+    },
+    "a part": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "a comparison": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "a range as a result": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "cost of revenue": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "a segment": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "a part called revenue": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "the unit read wrongly": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "no unit at all": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "a loss in words": {
+      "gives_outlook": "none",
+      "eps_gaap": "-0.12"
+    },
+    "a loss in brackets": {
+      "gives_outlook": "none",
+      "eps_gaap": "-0.12"
+    },
+    "an EPS that is not in cents": {
+      "gives_outlook": "none",
+      "eps_gaap": "refused"
+    },
+    "a dividend": {
+      "gives_outlook": "none",
+      "eps_gaap": "refused"
+    },
+    "a basic EPS": {
+      "gives_outlook": "none",
+      "eps_gaap": "refused"
+    },
+    "GAAP given as non-GAAP": {
+      "gives_outlook": "none",
+      "eps_non_gaap": "refused"
+    },
+    "non-GAAP given as GAAP": {
+      "gives_outlook": "none",
+      "eps_gaap": "refused"
+    },
+    "non-GAAP in a release without it": {
+      "gives_outlook": "none",
+      "eps_non_gaap": "refused"
+    },
+    "a silent row beside the non-GAAP one": {
+      "gives_outlook": "none",
+      "eps_non_gaap": "refused"
+    },
+    "the year before": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "nine months": {
+      "gives_outlook": "none",
+      "eps_gaap": "refused"
+    },
+    "the outlook before": {
+      "gives_outlook": "unknown",
+      "year_eps_non_gaap": "refused"
+    },
+    "a year that no outlook is for": {
+      "gives_outlook": "unknown",
+      "year_revenue": "refused"
+    },
+    "a result as an outlook": {
+      "gives_outlook": "unknown",
+      "next_quarter_revenue": "refused"
+    },
+    "an outlook as a result": {
+      "gives_outlook": "none",
+      "revenue": "refused"
+    },
+    "an outlook in words": {
+      "gives_outlook": "given"
+    },
+    "an outlook that is not there": {
+      "gives_outlook": "unknown"
+    }
+  }
+}
