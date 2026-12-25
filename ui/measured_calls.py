@@ -47,7 +47,8 @@ class Peer:
 
 @dataclass(frozen=True)
 class Eps:
-    reported: Decimal
+    # None when the source gives only the estimate.
+    reported: Decimal | None
     estimated: Decimal
 
 
@@ -71,10 +72,19 @@ class MeasuredCall:
     # None when no result is stored.
     eps: Eps | None
     release_guidance: str
+    # From the release alone; None when not known.
+    outlook: str
+    next_quarter_change: float | None
+    release_eps: Decimal | None
+    release_eps_basis: str | None
     reaction: float
     reaction_vs_peers: float
     caution_score: int
     avoided_by: list[str]
+    # What the published numbers do in the two checks on the release; None when a figure is not
+    # known.
+    avoided_with_new_period_outlook: bool | None
+    avoided_with_release_eps: bool | None
     read_at: datetime
     in_time: bool
     # Both None where the stored prices lack the open or the volume.
@@ -123,7 +133,10 @@ def parse_signals(body: list[dict[str, Any]]) -> dict[str, bool]:
 def parse_eps(body: dict[str, Any] | None) -> Eps | None:
     if body is None:
         return None
-    return Eps(Decimal(str(body["reported"])), Decimal(str(body["estimated"])))
+    reported = body["reported"]
+    return Eps(
+        None if reported is None else Decimal(str(reported)), Decimal(str(body["estimated"]))
+    )
 
 
 def parse_measured_call(body: dict[str, Any]) -> MeasuredCall:
@@ -144,10 +157,16 @@ def parse_measured_call(body: dict[str, Any]) -> MeasuredCall:
         signals=parse_signals(body["signals"]),
         eps=parse_eps(body["eps"]),
         release_guidance=str(body["release_guidance"]),
+        outlook=str(body["outlook"]),
+        next_quarter_change=number(body["next_quarter_change"]),
+        release_eps=None if body["release_eps"] is None else Decimal(str(body["release_eps"])),
+        release_eps_basis=body.get("release_eps_basis"),
         reaction=float(body["reaction"]),
         reaction_vs_peers=float(body["reaction_vs_peers"]),
         caution_score=int(body["caution_score"]),
         avoided_by=[str(rule) for rule in body["avoided_by"]],
+        avoided_with_new_period_outlook=body["avoided_with_new_period_outlook"],
+        avoided_with_release_eps=body["avoided_with_release_eps"],
         read_at=datetime.fromisoformat(body["read_at"]),
         in_time=bool(body["in_time"]),
         opening_gap=number(body["opening_gap"]),
@@ -184,14 +203,22 @@ def csv_row(call: MeasuredCall) -> dict[str, object]:
         "later_return_percent": later and later.own,
         "later_peers_mean_percent": later and later.peers_mean,
         "later_relative_percent": later and later.relative,
-        "eps_reported": call.eps and f"{call.eps.reported:f}",
+        "eps_reported": None
+        if call.eps is None or call.eps.reported is None
+        else f"{call.eps.reported:f}",
         "eps_estimated": call.eps and f"{call.eps.estimated:f}",
+        "eps_from_release": None if call.release_eps is None else f"{call.release_eps:f}",
+        "eps_from_release_basis": call.release_eps_basis,
         "release_guidance": call.release_guidance,
+        "outlook": call.outlook,
+        "next_quarter_change_percent": call.next_quarter_change,
         "reaction_percent": call.reaction,
         "reaction_vs_peers_percent": call.reaction_vs_peers,
         **signal_columns(call),
         "caution_score": call.caution_score,
         **{f"avoided_by_{rule}": rule in call.avoided_by for rule in RULES},
+        "avoided_with_new_period_outlook": call.avoided_with_new_period_outlook,
+        "avoided_with_release_eps": call.avoided_with_release_eps,
         "read_at": call.read_at.isoformat(),
         "in_time": call.in_time,
         "opening_gap_percent": call.opening_gap,
@@ -223,8 +250,9 @@ def show_measured_calls(calls: list[MeasuredCall]) -> None:
         "how much the share usually moves when its peers move by 1%. The "
         "opening gap is the move from the last close before the announcement to the next open, "
         "which nobody trading after the news could get. “None”: the days are "
-        "not over yet, a price or volume is not stored, or there are too few peers or prices to "
-        "compare with. The CSV file also holds the numbers each rule decided on."
+        "not over yet, a price or volume is not stored, there are too few peers or prices to "
+        "compare with, or, for the opening gap, the release came while the market was open. "
+        "The CSV file also holds the numbers each rule decided on."
     )
     after = f"After {calls[0].main.trading_days} days"
     later_days = next((c.secondary.trading_days for c in calls if c.secondary), None)

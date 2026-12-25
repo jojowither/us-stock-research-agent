@@ -146,8 +146,8 @@ export interface components {
             relative_beta_adjusted: number | null;
             /** Signals */
             signals: components["schemas"]["SignalSeen"][];
-            /** @description Null when none is stored. */
-            eps: components["schemas"]["EpsAgainstEstimate"] | null;
+            /** @description Null when no estimate is stored. */
+            eps: components["schemas"]["StoredEps"] | null;
             release_guidance: components["schemas"]["Guidance"];
             /** @description `release_guidance`, with a New-Period Outlook told from none at all. */
             outlook: components["schemas"]["OutlookState"];
@@ -161,6 +161,8 @@ export interface components {
              * @description The Company's own EPS, non-GAAP or else GAAP; null when not known.
              */
             release_eps: string | null;
+            /** @description Which of the two `release_eps` is: `gaap` or `non_gaap`. */
+            release_eps_basis?: components["schemas"]["EpsBasis"] | null;
             /**
              * Reaction
              * @description The share's Price Change from the last close before the announcement to the entry day's close, in percent.
@@ -188,7 +190,7 @@ export interface components {
             in_time: boolean;
             /**
              * Opening Gap
-             * @description Percent from the last close before the announcement to the next open; null without that open.
+             * @description Percent from the last close before the announcement to the next open; null without that open, and when the release came while the market was open.
              */
             opening_gap: number | null;
             /**
@@ -263,6 +265,11 @@ export interface components {
             check: components["schemas"]["Check"];
             /** Calls */
             calls: number;
+            /**
+             * Used
+             * @description Those of `calls` in which the Check used what it changes. In the others it is the main result again, so with 0 it has tested nothing.
+             */
+            used: number;
             improvement: components["schemas"]["Improvement"];
         };
         /**
@@ -638,7 +645,7 @@ export interface components {
             reaction_days?: number | null;
             /**
              * Opening Gap
-             * @description The part of the reaction that was over before anyone could trade on the news: percent from its starting close to the next open. Null when it is not known.
+             * @description The part of the reaction that was over before anyone could trade on the news: percent from its starting close to the next open. Null when it is not known, and when the release came while the market was open.
              */
             opening_gap?: number | null;
             /**
@@ -801,6 +808,19 @@ export interface components {
          * @enum {string}
          */
         Source: "call" | "previous_call" | "release";
+        /**
+         * StoredEps
+         * @description The outside source's figures for one quarter.
+         */
+        StoredEps: {
+            /**
+             * Reported
+             * @description Null when the source gives only the estimate: the baseline then has no EPS.
+             */
+            reported: string | null;
+            /** Estimated */
+            estimated: string;
+        };
         /**
          * TradingCost
          * @description What one position costs, and how large it is for the share.

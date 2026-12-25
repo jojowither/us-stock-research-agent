@@ -104,6 +104,8 @@ class Check:
     title: str
     changes: str
     calls: int
+    # Those in which it used what it changes; in the others it is the main result again.
+    used: int
     improvement: Improvement
 
 
@@ -180,7 +182,13 @@ def parse_improvement(body: dict[str, Any]) -> Improvement:
 
 def parse_check(body: dict[str, Any]) -> Check:
     title, changes = CHECKS[body["check"]]
-    return Check(title, changes, int(body["calls"]), parse_improvement(body["improvement"]))
+    return Check(
+        title,
+        changes,
+        int(body["calls"]),
+        int(body["used"]),
+        parse_improvement(body["improvement"]),
+    )
 
 
 def parse_report(body: dict[str, Any]) -> Report:
@@ -389,11 +397,14 @@ def compare_checks(main: Improvement | None, checks: list[Check]) -> str:
                 "compare the checks with."
             )
         return "The main result has too few calls, so the checks cannot be compared with it yet."
-    directions = [d for check in checks if (d := direction(check.improvement)) is not None]
+    directions = [
+        d for check in checks if check.used and (d := direction(check.improvement)) is not None
+    ]
     if not directions:
         return (
-            "None of the checks can be compared with the main result: each has too few calls, no "
-            "call that only the signals avoided, or a change of exactly zero."
+            "None of the checks can be compared with the main result: each has tested nothing yet, "
+            "or has too few calls, no call that only the signals avoided, or a change of exactly "
+            "zero."
         )
     missing = len(checks) - len(directions)
     return (
@@ -410,7 +421,7 @@ def show_checks(report: Report) -> None:
         return
     st.markdown("**The same question, checked more strictly**")
     comparison = compare_checks(report.improvement("all", report.main_days), report.checks)
-    if any(check.improvement.enough_calls for check in report.checks):
+    if any(check.used and check.improvement.enough_calls for check in report.checks):
         comparison += " An interval that includes zero shows no difference."
     st.markdown(comparison)
     st.table(
@@ -419,15 +430,24 @@ def show_checks(report: Report) -> None:
                 "Check": check.title,
                 "What changes": check.changes,
                 "Calls": check.calls,
+                "Calls tested": check.used,
                 "Avoided only by the signals": check.improvement.newly_avoided,
-                **change_cells(check.improvement),
+                **(
+                    change_cells(check.improvement)
+                    if check.used
+                    else {"Change in spread": "Nothing tested yet", "95% interval": "–"}
+                ),
             }
             for check in report.checks
         ],
         hide_index=True,
     )
     st.caption(
-        "Each check changes one thing about the main question. The checks were added on "
+        "Each check changes one thing about the main question. “Calls tested” counts the calls "
+        "in which that plays a part. In the others the check is the main result again, so without "
+        "one it has tested nothing yet. "
+        "A check that measures fewer calls than the main result differs from it in its calls too, "
+        "not only in its rule. The checks were added on "
         "2026-12-25, after a first result had been seen, and do not replace the main result: "
         "only calls announced after that date are an honest test of them."
     )
@@ -589,8 +609,14 @@ def show_definitions(report: Report) -> None:
 - **Checks:** the reaction-only baseline avoids a call when the share did worse than its peers
   from the last close before the announcement to the entry. Without announcing peers leaves out
   those that announced from the announcement to the exit day. Beta is measured on daily returns
-  over the 120 trading days before the announcement. A call that a check cannot measure is left
-  out of that check only.
+  over the 120 trading days before the announcement. New-period outlook looks at a release that
+  compares no outlook with an earlier one: it warns when the middle of the outlook for the next
+  quarter's revenue is below the revenue just reported, which can be the season alone. A release
+  without any outlook, or without one for the next quarter's revenue, is no warning. Earnings per
+  share from the release takes the company's own non-GAAP figure, or its GAAP one when there is
+  no other, against the same estimate; without an estimate it is no warning either. A call that a
+  check cannot measure, or for which a figure it needs is not known, is left out of that check
+  only.
 - **Trading cost** of buying and selling one share position: 0.05% plus twice the daily
   volatility times the square root of the position divided by the daily dollar volume, both from
   the 20 trading days before the announcement.

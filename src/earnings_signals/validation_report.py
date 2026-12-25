@@ -6,8 +6,8 @@ from enum import StrEnum
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from earnings_signals.calls import EpsAgainstEstimate, FiscalQuarter
-from earnings_signals.release_numbers import OutlookState
+from earnings_signals.calls import FiscalQuarter
+from earnings_signals.release_numbers import EpsBasis, OutlookState
 from earnings_signals.signals import Guidance, SignalKind
 from stock_agent.facts import Ticker
 
@@ -95,6 +95,15 @@ class SignalSeen(BaseModel):
     new_in_call: bool
 
 
+class StoredEps(BaseModel):
+    """The outside source's figures for one quarter."""
+
+    reported: Decimal | None = Field(
+        description="Null when the source gives only the estimate: the baseline then has no EPS."
+    )
+    estimated: Decimal
+
+
 class CallResult(BaseModel):
     """One measured call: what the results are made of."""
 
@@ -121,7 +130,7 @@ class CallResult(BaseModel):
         "without a beta."
     )
     signals: list[SignalSeen]
-    eps: EpsAgainstEstimate | None = Field(description="Null when none is stored.")
+    eps: StoredEps | None = Field(description="Null when no estimate is stored.")
     release_guidance: Guidance
     outlook: OutlookState = Field(
         description="`release_guidance`, with a New-Period Outlook told from none at all."
@@ -132,6 +141,9 @@ class CallResult(BaseModel):
     )
     release_eps: Decimal | None = Field(
         description="The Company's own EPS, non-GAAP or else GAAP; null when not known."
+    )
+    release_eps_basis: EpsBasis | None = Field(
+        default=None, description="Which of the two `release_eps` is: `gaap` or `non_gaap`."
     )
     reaction: float = Field(
         description="The share's Price Change from the last close before the announcement to the "
@@ -152,7 +164,7 @@ class CallResult(BaseModel):
     )
     opening_gap: float | None = Field(
         description="Percent from the last close before the announcement to the next open; null "
-        "without that open."
+        "without that open, and when the release came while the market was open."
     )
     cost_percent: float | None = Field(
         description="Estimated cost of buying and selling the share once; null when a "
@@ -180,6 +192,10 @@ class CheckResult(BaseModel):
     check: Check
     # Calls the check can measure.
     calls: int
+    used: int = Field(
+        description="Those of `calls` in which the Check used what it changes. In the others it "
+        "is the main result again, so with 0 it has tested nothing."
+    )
     improvement: Improvement
 
 

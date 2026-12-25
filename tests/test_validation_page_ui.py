@@ -263,7 +263,18 @@ def test_a_chosen_call_shows_its_peers_and_who_announced_meanwhile(api):
 def test_the_csv_has_every_column_with_plain_values(monkeypatch):
     monkeypatch.syspath_prepend(APP.parent)
     measured_calls = importlib.import_module("measured_calls")
-    calls = [measured(secondary=LATER), measured("AMD", opening_gap=None, cost_percent=None)]
+    from_release = {
+        "outlook": "new_period",
+        "next_quarter_change": -2.5,
+        "release_eps": "0.90",
+        "release_eps_basis": "gaap",
+        "avoided_with_new_period_outlook": True,
+        "avoided_with_release_eps": False,
+    }
+    calls = [
+        measured(secondary=LATER, **from_release),
+        measured("AMD", opening_gap=None, cost_percent=None),
+    ]
 
     text = measured_calls.as_csv([measured_calls.parse_measured_call(call) for call in calls])
 
@@ -288,7 +299,11 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "later_relative_percent": "-2.0",
         "eps_reported": "1.10",
         "eps_estimated": "1.00",
+        "eps_from_release": "0.90",
+        "eps_from_release_basis": "gaap",
         "release_guidance": "maintained",
+        "outlook": "new_period",
+        "next_quarter_change_percent": "-2.5",
         "reaction_percent": "1.5",
         "reaction_vs_peers_percent": "0.5",
         "signal_guidance_cut": "True",
@@ -305,6 +320,8 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "avoided_by_baseline": "False",
         "avoided_by_baseline_plus_signals": "True",
         "avoided_by_signals_only": "True",
+        "avoided_with_new_period_outlook": "True",
+        "avoided_with_release_eps": "False",
         "read_at": "2026-12-20T09:30:00+00:00",
         "in_time": "False",
         "opening_gap_percent": "-2.5",
@@ -313,6 +330,8 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "peers_announced": "AVGO",
     }
     assert (amd["later_exit_day"], amd["opening_gap_percent"], amd["cost_percent"]) == ("", "", "")
+    # Not known is an empty field, not False.
+    assert (amd["eps_from_release"], amd["avoided_with_release_eps"]) == ("", "")
 
 
 def test_the_csv_can_be_downloaded_only_when_there_are_calls(api):

@@ -14,8 +14,8 @@ from pydantic import ValidationError
 
 from earnings_signals import macro_events, store
 from earnings_signals.calls import (
+    EPS_MATCH_DAYS,
     Announcement,
-    EpsAgainstEstimate,
     EpsResult,
     FiscalQuarter,
     eastern_date,
@@ -25,7 +25,15 @@ from earnings_signals.calls import (
 from earnings_signals.checks import check_results, improvement_between
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.readings import instructions_hash, require_tables
-from earnings_signals.release_numbers import outlook_state
+from earnings_signals.release_instructions import release_instructions_hash
+from earnings_signals.release_numbers import (
+    EpsBasis,
+    OutlookState,
+    next_quarter_change,
+    outlook_state,
+    release_eps,
+)
+from earnings_signals.release_reading import FigureName, ReleaseReading, current_reading
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
@@ -39,10 +47,10 @@ from earnings_signals.returns import (
     beta,
     compare_with_peers,
     day_after_announcement,
-    first_open_after,
     is_in_time,
     last_day_before,
     mean,
+    opening_gap,
     reaction_start,
     spread,
     spread_interval,
@@ -66,6 +74,7 @@ from earnings_signals.validation_report import (
     Rule,
     RuleResult,
     SignalSeen,
+    StoredEps,
     ValidationReport,
     Weeks,
 )
@@ -134,6 +143,8 @@ class Stored:
     announcements: dict[str, list[Announcement]]
     readings: dict[str, list[CallReading]]
     reading_times: dict[str, dict[FiscalQuarter, datetime]]
+    # None for one in an older format.
+    release_readings: dict[str, dict[FiscalQuarter, ReleaseReading | None]]
     eps_results: dict[str, list[EpsResult]]
     prices: dict[str, dict[date, DailyPrice]]
     # The Adjusted Closes among them.
@@ -162,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         with db.connect(settings.database_url) as conn:
-            summary = _validate(conn, instructions_hash())
+            summary = _validate(conn, instructions_hash(), release_instructions_hash())
     except db.DatabaseUnreachable as error:
         print(f"signals-validate: {error}", file=sys.stderr)
         return 2
@@ -176,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _validate(conn: psycopg.Connection, instructions: str) -> str:
+def _validate(conn: psycopg.Connection, instructions: str, release_instructions: str) -> str:
     """Store a new Validation Report. Returns its summary; raises Failure."""
     require_tables(conn)
     try:
@@ -195,7 +206,9 @@ def _validate(conn: psycopg.Connection, instructions: str) -> str:
         raise Failure(
             "no Validation Group prices are stored; run `uv run stock-ingest-prices` first"
         )
-    calls, excluded = measure(stored, instructions=instructions)
+    calls, excluded = measure(
+        stored, instructions=instructions, release_instructions=release_instructions
+    )
     report = build_report(calls, excluded, datetime.now(UTC))
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
@@ -224,6 +237,7 @@ def _load(conn: psycopg.Connection) -> Stored:
         readings=readings,
         # Loaded after the readings: a call read again in between then looks late, never early.
         reading_times={ticker: store.reading_times(conn, ticker) for ticker in tickers},
+        release_readings={ticker: store.find_release_readings(conn, ticker) for ticker in tickers},
         eps_results={ticker: store.find_eps_results(conn, ticker) for ticker in tickers},
         prices=prices,
         closes={
@@ -239,7 +253,9 @@ def _load(conn: psycopg.Connection) -> Stored:
     )
 
 
-def measure(stored: Stored, *, instructions: str) -> tuple[list[MeasuredCall], dict[str, int]]:
+def measure(
+    stored: Stored, *, instructions: str, release_instructions: str
+) -> tuple[list[MeasuredCall], dict[str, int]]:
     """Every call that can be measured at the main horizon, and the others counted by the
     first reason that rules each one out."""
     calls: list[MeasuredCall] = []
@@ -250,7 +266,9 @@ def measure(stored: Stored, *, instructions: str) -> tuple[list[MeasuredCall], d
         for ticker in industry:
             for announcement in stored.announcements[ticker]:
                 try:
-                    calls.append(_measure_call(stored, announcement, industry, instructions))
+                    reading = _usable_reading(stored.readings[ticker], announcement, instructions)
+                    release = _usable_release_reading(stored, announcement, release_instructions)
+                    calls.append(_measure_call(stored, announcement, industry, reading, release))
                 except Unmeasurable as reason:
                     excluded[str(reason)] += 1
     return calls, dict(excluded)
@@ -260,12 +278,13 @@ def _measure_call(
     stored: Stored,
     announcement: Announcement,
     industry: Sequence[str],
-    instructions: str,
+    reading: CallReading,
+    release: ReleaseReading | None,
 ) -> MeasuredCall:
-    """Measure one call; raises Unmeasurable with the reason it is left out."""
+    """Measure one call; raises Unmeasurable with the reason it is left out. `release` counts in
+    the Checks alone, never in the main result."""
     ticker = announcement.ticker
     announced_on = eastern_date(announcement.announced_at)
-    reading = _usable_reading(stored.readings[ticker], announcement, instructions)
 
     days = stored.trading_days
     entry = day_after_announcement(days, announcement.announced_at)
@@ -287,6 +306,11 @@ def _measure_call(
     eps = None if eps_result is None else eps_result.numbers
     baseline = baseline_avoids(eps, reading.release_guidance, reaction.relative)
 
+    outlook = outlook_state(reading.release_guidance, release)
+    outlook_warns = new_period_outlook_warns(outlook, release)
+    own_eps = release_eps(release)
+    estimate = _stored_estimate(stored.eps_results[ticker], announced_on, eps_result)
+
     announced_peers = {
         peer
         for peer in industry
@@ -297,14 +321,11 @@ def _measure_call(
     secondary = _secondary_return(stored, announcement, industry, entry)
     avoided_by = rules_avoiding(baseline=baseline, flagged=is_flagged(reading))
     read_at = stored.reading_times[ticker][reading.fiscal_quarter]
-    opening = first_open_after(days, announcement.announced_at, eps_result)
-    opening_gap = _opening_gap(stored.prices[ticker], before, opening)
     # The last close before the news: neither the Trading Cost nor Beta may see a later one.
     quiet_until: date | None = before
     accepted_later = reported_earlier(eps_result, announced_on)
     if eps_result is not None and accepted_later:
         # The close the reaction starts from may already hold the news.
-        opening_gap = None
         quiet_until = last_day_before(days, eps_result.reported_on)
     own_beta = (
         None if quiet_until is None else beta(days, stored.closes, ticker, industry, quiet_until)
@@ -327,21 +348,31 @@ def _measure_call(
             SignalSeen(kind=signal.kind, new_in_call=signal.new_in_call)
             for signal in reading.signals
         ],
-        eps=None if eps is None else EpsAgainstEstimate(reported=eps[0], estimated=eps[1]),
+        eps=None
+        if estimate is None
+        else StoredEps(reported=None if eps is None else eps[0], estimated=estimate),
         release_guidance=reading.release_guidance,
-        # No Release Reading is used yet, so what rests on one is not known.
-        outlook=outlook_state(reading.release_guidance, None),
-        next_quarter_change=None,
-        release_eps=None,
+        outlook=outlook,
+        next_quarter_change=next_quarter_change(release),
+        release_eps=own_eps,
+        release_eps_basis=_release_eps_basis(release),
         reaction=reaction.own,
         reaction_vs_peers=reaction.relative,
         caution_score=caution_score(reading),
         avoided_by=[rule for rule in Rule if rule in avoided_by],
-        avoided_with_new_period_outlook=None,
-        avoided_with_release_eps=None,
+        avoided_with_new_period_outlook=None
+        if outlook_warns is None
+        else _two_warn(_eps_warns(eps), outlook_warns, reaction.relative < 0),
+        avoided_with_release_eps=None
+        if own_eps is None
+        else baseline_avoids(
+            None if estimate is None else (own_eps, estimate),
+            reading.release_guidance,
+            reaction.relative,
+        ),
         read_at=read_at,
         in_time=is_in_time(read_at, announcement.announced_at, entry),
-        opening_gap=opening_gap,
+        opening_gap=opening_gap(stored.prices[ticker], days, announcement.announced_at, eps_result),
         cost_percent=None
         if quiet_until is None
         else trading_cost(days, stored.prices[ticker], quiet_until),
@@ -358,17 +389,6 @@ def _measure_call(
         accepted_later=accepted_later,
         model=reading.model,
     )
-
-
-def _opening_gap(
-    prices: dict[date, DailyPrice], before: date, opening: date | None
-) -> float | None:
-    """Percent from the close of `before` to the open of `opening`, or None without either."""
-    start = prices.get(before)
-    end = None if opening is None else prices.get(opening)
-    if start is None or not start.adjusted_close or end is None or not end.adjusted_open:
-        return None
-    return float((end.adjusted_open / start.adjusted_close - 1) * 100)
 
 
 def _relative_without(comparison: PeerComparison, left_out: set[str]) -> float | None:
@@ -409,6 +429,55 @@ def _usable_reading(
     return reading
 
 
+def _usable_release_reading(
+    stored: Stored, announcement: Announcement, instructions: str
+) -> ReleaseReading | None:
+    """The Release Reading of the release stored now, or None when there is none made with the
+    validated model and the current instructions."""
+    reading = current_reading(
+        stored.release_readings[announcement.ticker].get(announcement.fiscal_quarter),
+        announcement.accession_number,
+    )
+    if (
+        reading is None
+        or reading.model != VALIDATED_MODEL
+        or reading.instructions_hash != instructions
+    ):
+        return None
+    return reading
+
+
+def _gives_next_quarter_revenue(release: ReleaseReading) -> bool:
+    """Whether the model found an outlook for it, also one that was refused."""
+    name = FigureName.NEXT_QUARTER_REVENUE
+    return name in release.refused or release.figure(name) is not None
+
+
+def _release_eps_basis(release: ReleaseReading | None) -> EpsBasis | None:
+    """Which figure `release_eps` takes."""
+    if release is None or release_eps(release) is None:
+        return None
+    return EpsBasis.GAAP if release.eps_non_gaap is None else EpsBasis.NON_GAAP
+
+
+def _stored_estimate(
+    results: Sequence[EpsResult], announced_on: date, matched: EpsResult | None
+) -> Decimal | None:
+    """The estimate the main baseline uses, or else the nearest one stored without a reported
+    figure, which only the Check with the release's own EPS can use."""
+    if matched is not None:
+        return matched.estimated_eps
+    near = [
+        (abs(result.reported_on - announced_on), result.estimated_eps)
+        for result in results
+        if result.estimated_eps is not None
+    ]
+    distance, estimate = min(near, default=(None, None))
+    if distance is None or distance > timedelta(days=EPS_MATCH_DAYS):
+        return None
+    return estimate
+
+
 def _secondary_return(
     stored: Stored, announcement: Announcement, industry: Sequence[str], entry: date
 ) -> HorizonReturn | NoReturn:
@@ -432,12 +501,33 @@ def baseline_avoids(
     eps: tuple[Decimal, Decimal] | None, guidance: Guidance, reaction: float
 ) -> bool:
     """Whether the published numbers alone warn. A missing EPS counts as not negative."""
-    negatives = [
-        eps is not None and eps[0] < eps[1],
-        guidance is Guidance.LOWERED,
-        reaction < 0,
-    ]
-    return sum(negatives) >= BASELINE_NEGATIVES
+    return _two_warn(_eps_warns(eps), guidance is Guidance.LOWERED, reaction < 0)
+
+
+def _eps_warns(eps: tuple[Decimal, Decimal] | None) -> bool:
+    return eps is not None and eps[0] < eps[1]
+
+
+def _two_warn(eps: bool, outlook: bool, reaction: bool) -> bool:
+    return eps + outlook + reaction >= BASELINE_NEGATIVES
+
+
+def new_period_outlook_warns(outlook: OutlookState, release: ReleaseReading | None) -> bool | None:
+    """The outlook condition of the New-period outlook Check. None when a figure it needs is not
+    known. A first outlook that gives no revenue for the next quarter is known to give none, so
+    it does not warn."""
+    match outlook:
+        case OutlookState.LOWERED:
+            return True
+        case OutlookState.RAISED | OutlookState.MAINTAINED | OutlookState.NONE:
+            return False
+        case OutlookState.NEW_PERIOD:
+            change = next_quarter_change(release)
+            if change is not None:
+                return change < 0
+            return None if release is None or _gives_next_quarter_revenue(release) else False
+        case OutlookState.NOT_KNOWN:
+            return None
 
 
 def rules_avoiding(*, baseline: bool, flagged: bool) -> frozenset[Rule]:
@@ -453,6 +543,7 @@ def build_report(
     calls: list[MeasuredCall], excluded: dict[str, int], created_at: datetime
 ) -> ValidationReport:
     in_time = [call for call in calls if call.result.in_time]
+    checks = check_results([call.result for call in calls], MAIN_HORIZON)
     return ValidationReport(
         created_at=created_at,
         announced_from=VALIDATED_FROM,
@@ -469,11 +560,11 @@ def build_report(
         improvements=[_improvement(calls, weeks, horizon) for horizon, weeks in REPORTED],
         in_time_results=[_rule_result(in_time, rule, Weeks.ALL, MAIN_HORIZON) for rule in Rule],
         in_time_improvement=_improvement(in_time, Weeks.ALL, MAIN_HORIZON),
-        checks=check_results([call.result for call in calls], MAIN_HORIZON),
+        checks=checks,
         measured=sorted(
             (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
         ),
-        notes=_notes(calls),
+        notes=[*_notes(calls), *_check_notes(checks, len(calls)), *NOT_CORRECTED_FOR],
     )
 
 
@@ -586,7 +677,8 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "Accepted by the SEC on a later day than the results were reported, so the reaction may "
         "miss the first move and no Opening Gap is given: "
         f"{sum(call.accepted_later for call in calls)} of {len(calls)}.",
-        f"With no guidance in the release (`none`), so the baseline is weaker there: "
+        "With no outlook compared in the release (`none`: it gives none, or only a first one for a "
+        "new period), so the baseline is weaker there: "
         f"{sum(call.guidance_missing for call in calls)} of {len(calls)}. The Check with the "
         "reaction-only baseline does not use guidance.",
         "Not In Time, so a backtest (the reading was not stored between the announcement and the "
@@ -601,8 +693,31 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "cost twice the share's own Trading Cost, whatever the Peers' would be.",
         "A Peer counts as announcing on the day the SEC accepted its release. One that reported by "
         "the exit day but was accepted after it stays in the Check without announcing Peers.",
-        *NOT_CORRECTED_FOR,
+        "A Check that measures fewer calls than the main result differs from it in its calls too, "
+        "not only in its rule.",
     ]
+
+
+def _check_notes(checks: Sequence[CheckResult], measured: int) -> list[str]:
+    """How much the two Checks on the release tested, of the `measured` calls."""
+    notes = []
+    for found in checks:
+        name, left_out = CHECK_NAMES[found.check], measured - found.calls
+        if found.check is Check.NEW_PERIOD_OUTLOOK:
+            notes.append(
+                f"Check {name}: {found.used} of its {found.calls} calls used a first outlook for "
+                "the next quarter; the others are as in the main result. Left out because a figure "
+                f"is not known: {left_out}. An outlook below the quarter just reported can be the "
+                "season alone, which the Check cannot tell."
+            )
+        elif found.check is Check.RELEASE_EPS:
+            notes.append(
+                f"Check {name}: {found.used} of its {found.calls} calls used the release's figure; "
+                "the others have no estimate, which counts as not negative, as in the main result: "
+                f"{found.calls - found.used}. Left out because the release's figure is not known: "
+                f"{left_out}."
+            )
+    return notes
 
 
 def summarize(report: ValidationReport, prices_until: date) -> str:
@@ -672,10 +787,17 @@ def _answer(result: RuleResult) -> list[str]:
 
 def _check_answer(result: CheckResult) -> list[str]:
     """Under the minimum sample a Check shows its counts and no change."""
+    name = CHECK_NAMES[result.check]
+    if not result.calls:
+        return [f"- {name} (0 calls)", f"  {TESTED_NOTHING}: it can measure no call."]
+    if not result.used:
+        return [
+            f"- {name} ({result.calls} calls, none used what the Check changes)",
+            f"  {TESTED_NOTHING}: in each of its calls it is the same as the main result.",
+        ]
     improvement = result.improvement
     line = (
-        f"- {CHECK_NAMES[result.check]} ({result.calls} calls, {improvement.newly_avoided} "
-        "avoided by the signals alone)"
+        f"- {name} ({result.calls} calls, {improvement.newly_avoided} avoided by the signals alone)"
     )
     if improvement.low is not None:
         line += (
@@ -686,6 +808,7 @@ def _check_answer(result: CheckResult) -> list[str]:
     return [line, f"  {_improvement_in_words(improvement, baseline)}"]
 
 
+TESTED_NOTHING = "This Check has tested nothing yet"
 TOO_SMALL = (
     f"The sample is too small to tell: an interval needs {MIN_CALLS_PER_SIDE} calls on each side, "
     f"spread over enough weeks (at least {MIN_WEEKS})."
