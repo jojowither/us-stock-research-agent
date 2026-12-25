@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import psycopg
 import pytest
+from conftest import TEST_DATABASE_URL
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import FunctionModel
 from test_announcement_ingestion import AMD, NVDA, FakeSec, sec
@@ -43,16 +44,14 @@ def gemini(monkeypatch) -> FakeGemini:
 
 @pytest.fixture
 def backups(monkeypatch, tmp_path) -> Path:
-    """The backup folder, with a stand-in for a backup made moments before NOW."""
     folder = tmp_path / "backups"
     folder.mkdir()
-    (folder / backup_name(NOW)).write_bytes(b"old")
     monkeypatch.setenv("BACKUP_DIR", str(folder))
     return folder
 
 
 def backup_name(moment: datetime) -> str:
-    return f"stock-{moment:%Y%m%dT%H%M%SZ}.tar"
+    return f"{TEST_DATABASE_URL.rsplit('/', 1)[1]}-{moment:%Y%m%dT%H%M%SZ}.tar"
 
 
 @pytest.fixture
@@ -66,7 +65,10 @@ def run(empty_database, sec, source, gemini, backups, monkeypatch):
 
     async def sleep(seconds: float) -> None: ...
 
-    def run(*argv: str, now: datetime = NOW, clock=None) -> int:
+    def run(*argv: str, now: datetime = NOW, clock=None, backed_up: bool = True) -> int:
+        """`backed_up`: with a stand-in for a backup made just before, so that none is due."""
+        if backed_up:
+            (backups / backup_name(now)).write_bytes(b"old")
         source.new_run()
         sec.requests.clear()
         gemini.requests.clear()
@@ -562,7 +564,7 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
     run, sec, source, backups, capsys
 ):
     assert run() == 0
-    assert run(now=NOW + timedelta(hours=20)) == 0
+    assert run(now=NOW + timedelta(hours=20), backed_up=False) == 0
     assert [path.name for path in backups.iterdir()] == [backup_name(NOW)]
     capsys.readouterr()
 
@@ -573,13 +575,15 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
     respond, later = sec.__call__, NOW + timedelta(hours=20, minutes=1)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(type(sec), "__call__", lambda self, request: asked_first(request))
-        assert run(now=later) == 0
+        assert run(now=later, backed_up=False) == 0
 
     assert sec.requests
     captured = capsys.readouterr()
     assert captured.out.startswith("Backed up 10 tables, ")
-    # The stand-in holds nothing to compare with.
-    assert captured.err.startswith(f"signals-update: {backup_name(NOW)} does not say how many rows")
+    # The stand-in, of the same day.
+    assert captured.err == (
+        f"signals-update: old backups that cannot be read were kept: {backup_name(NOW)}\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -587,20 +591,24 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
     [
         ("", None, "backup: BACKUP_DIR is not set"),
         ("/missing", None, "backup: BACKUP_DIR: there is no folder /missing"),
+        ("~nosuchuser/x", None, "backup: BACKUP_DIR: ~nosuchuser/x names a user without a home"),
         (None, "/missing", "backup: docker was not found on the PATH"),
     ],
-    ids=["not-set", "no-folder", "no-docker"],
+    ids=["not-set", "no-folder", "no-such-user", "no-docker"],
 )
 def test_a_failed_backup_fails_the_run_but_does_not_stop_it(
     run, empty_database, backups, monkeypatch, capsys, setting, path, expected
 ):
-    (backups / backup_name(NOW)).unlink()
     if setting is not None:
         monkeypatch.setenv("BACKUP_DIR", setting)
     if path is not None:
         monkeypatch.setenv("PATH", path)
 
-    assert run() == 1
+    # Tables first: a database without any has nothing to back up.
+    with psycopg.connect(empty_database) as conn:
+        store.apply_schema(conn)
+
+    assert run(backed_up=False) == 1
 
     [line] = capsys.readouterr().err.splitlines()
     assert line.startswith(f"signals-update: {expected}")
@@ -609,13 +617,16 @@ def test_a_failed_backup_fails_the_run_but_does_not_stop_it(
 
 
 def test_a_dry_run_makes_no_backup_and_says_when_one_is_due(run, backups, capsys):
-    assert run("--dry-run", now=NOW + timedelta(hours=21)) == 0
+    (backups / backup_name(NOW)).write_bytes(b"old")
+
+    assert run("--dry-run", now=NOW + timedelta(hours=21), backed_up=False) == 0
+
     assert capsys.readouterr().out.splitlines()[0] == (
         "Would make a backup: the newest is from 2026-11-18 02:20 UTC."
     )
     (backups / backup_name(NOW)).unlink()
 
-    assert run("--dry-run") == 0
+    assert run("--dry-run", backed_up=False) == 0
 
     assert capsys.readouterr().out.splitlines()[0] == "Would make a backup: there is none yet."
     assert list(backups.iterdir()) == []
@@ -627,3 +638,18 @@ def test_a_dry_run_says_that_a_backup_would_fail(run, monkeypatch, capsys):
     assert run("--dry-run") == 1
 
     assert "BACKUP_DIR is not set" in capsys.readouterr().err
+
+
+def test_a_backup_dated_in_the_future_does_not_stand_in_for_todays(run, backups, capsys):
+    assert run() == 0
+    (backups / backup_name(NOW)).unlink()
+    future = backup_name(NOW + timedelta(days=1500))
+    (backups / future).write_bytes(b"old")
+    capsys.readouterr()
+
+    assert run(backed_up=False) == 0
+
+    assert sorted(path.name for path in backups.iterdir()) == [backup_name(NOW), future]
+    assert capsys.readouterr().err == (
+        f"signals-update: ignored, because dated in the future: {future}\n"
+    )

@@ -2,6 +2,7 @@
 container that publishes Postgres's port, on a developer's Mac and in CI alike."""
 
 import io
+import json
 import os
 import re
 import resource
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from conftest import TEST_DATABASE_URL
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -22,8 +24,10 @@ from stock_agent.backup import to_keep
 from stock_agent.facts import Filing
 
 NOW = datetime(2026, 12, 25, 3, 15, tzinfo=UTC)
-NAME = "stock-20261225T031500Z.tar"
 FILING = Filing(form="10-K", filed_on=NOW.date())
+OWN = TEST_DATABASE_URL.rsplit("/", 1)[1]
+NAME = f"{OWN}-20261225T031500Z.tar"
+YESTERDAY = f"{OWN}-20261224T031500Z.tar"
 SHEET = "made-up: label\n"
 
 
@@ -105,12 +109,23 @@ def names(folder: Path) -> list[str]:
     return sorted(path.name for path in folder.iterdir())
 
 
-def place(folder: Path, *moments: datetime) -> list[str]:
-    """Stand-ins for old backups, which hold nothing readable."""
-    placed = [f"stock-{moment:%Y%m%dT%H%M%SZ}.tar" for moment in moments]
-    for name in placed:
-        (folder / name).write_bytes(b"old")
-    return placed
+def tar_file(path: Path, members: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w") as tar:
+        for name, content in members.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            tar.addfile(member, io.BytesIO(content))
+
+
+def place(
+    folder: Path, *moments: datetime, database: str = OWN, rows: dict | None = None
+) -> list[str]:
+    """Stand-ins for old backups, as the first version wrote them: the rows alone."""
+    names = [f"{database}-{moment:%Y%m%dT%H%M%SZ}.tar" for moment in moments]
+    for name in names:
+        content = json.dumps(rows or {"companies": 0}).encode()
+        tar_file(folder / name, {"stock.dump": b"", "rows.json": content})
+    return names
 
 
 @pytest.fixture
@@ -232,6 +247,8 @@ def test_only_a_plain_database_name_is_accepted(folder, name, capsys):
 def test_a_damaged_backup_restores_nothing(filled, folder, restored, capsys):
     assert run() == 0
     path = folder / NAME
+    with tarfile.open(path) as tar:
+        assert tar.getnames()[-1] == "rows.json"
     whole = path.read_bytes()
     with tarfile.open(path) as tar:
         dump = tar.getmember("stock.dump")
@@ -269,8 +286,16 @@ def test_a_file_that_is_not_there_is_named(filled, folder, capsys):
         ("pg_dump", "exec sleep 30", "pg_dump did not finish within 2 seconds"),
         ("ps", """echo "no daemon" >&2; exit 1""", "docker ps failed (no daemon)"),
         ("ps", "exit 0", "0 running containers publish port "),
+        ("ps", "echo one; echo two; exit 0", "2 running containers publish port "),
     ],
-    ids=["stops-halfway", "cut-short-unnoticed", "hangs", "docker-is-down", "no-container"],
+    ids=[
+        "stops-halfway",
+        "cut-short-unnoticed",
+        "hangs",
+        "docker-is-down",
+        "no-container",
+        "two-containers",
+    ],
 )
 def test_a_backup_that_fails_leaves_nothing_and_removes_nothing(
     filled, folder, docker, monkeypatch, capsys, client, script, expected
@@ -337,6 +362,7 @@ def test_the_folder_is_checked_first(monkeypatch, tmp_path, capsys):
         (None, "BACKUP_DIR is not set"),
         ("", "BACKUP_DIR is not set"),
         (str(tmp_path / "missing"), "BACKUP_DIR: there is no folder "),
+        ("~nosuchuser/x", "BACKUP_DIR: ~nosuchuser/x names a user without a home folder"),
         (str(tmp_path / "file"), "BACKUP_DIR: there is no folder "),
         (str(repository / "backups"), "is inside a git repository"),
         (str(tmp_path / "link"), "is inside a git repository"),
@@ -364,7 +390,9 @@ def test_an_unreachable_database_is_a_setup_problem(folder, monkeypatch, capsys)
 
 def test_the_list_shows_date_size_and_rows_the_newest_first(filled, folder, capsys):
     assert run() == 0
-    [damaged] = place(folder, NOW - timedelta(days=3))
+    # Of another database: listed, though never compared or removed.
+    damaged = "stock-20261222T031500Z.tar"
+    (folder / damaged).write_bytes(b"old")
     (folder / "notes.txt").write_text("not a backup")
     (folder / f"{NAME}.partial").write_text("half a backup")
     capsys.readouterr()
@@ -398,6 +426,15 @@ def test_an_empty_folder_has_no_backups(folder, capsys):
     assert run("list") == 0
 
     assert capsys.readouterr().out == f"No backups in {folder}\n"
+
+
+def test_the_backups_of_the_database_stock_are_named_after_it(folder, capsys):
+    """The name of a backup that exists already."""
+    place(folder, datetime(2026, 12, 25, 3, 33, 51, tzinfo=UTC), database="stock")
+
+    assert run("list") == 0
+
+    assert capsys.readouterr().out.startswith("stock-20261225T033351Z.tar  2026-12-25 03:33 UTC")
 
 
 def day(text: str, hour: int = 3) -> datetime:
@@ -448,35 +485,210 @@ def test_a_backup_removes_those_no_longer_kept_and_nothing_else(filled, folder, 
     assert run() == 0
 
     # Today, yesterday and 12 of the older days, and November's newest.
-    assert names(folder) == sorted(
-        [NAME, "stock-20261224T031500Z.tar", *old[:12], old[-1], "stock-notes.tar"]
-    )
+    assert names(folder) == sorted([NAME, YESTERDAY, *old[:12], old[-1], "stock-notes.tar"])
     captured = capsys.readouterr()
     assert captured.err == ""
     assert f"Removed the old backup {old[12]}" in captured.out
 
 
-def test_when_a_table_lost_rows_no_old_backup_is_removed(filled, folder, capsys):
-    assert run(now=NOW - timedelta(days=1)) == 0
-    old = place(folder, *(NOW - timedelta(days=n) for n in range(2, 40)))
+def test_after_a_loss_the_fuller_old_backups_are_kept_on_every_run(filled, folder, capsys):
+    assert run(now=NOW - timedelta(days=60)) == 0
+    [full] = names(folder)
+    # Of the same month and just as old, but with nothing this database lacks.
+    [poor] = place(folder, NOW - timedelta(days=61))
+    recent = place(folder, *(NOW - timedelta(days=n) for n in range(1, 15)))
+    # Makes the full one a candidate for removal: the newest of its month is another.
+    [newest_in_month] = place(folder, NOW - timedelta(days=58))
     with psycopg.connect(filled) as conn:
         conn.execute("DELETE FROM earnings.readings")
         conn.execute("DROP TABLE earnings.eps_results")
     capsys.readouterr()
 
+    for later in range(3):
+        assert run(now=NOW + timedelta(days=later)) == 0
+
+        assert one_error(capsys) == (
+            "stock-backup: old backups were kept because they hold more rows than this one: "
+            "earnings.eps_results 0 rather than 1, earnings.readings 0 rather than 1. Once the "
+            f"loss is known to be right, delete them by hand: {full}"
+        )
+        assert full in names(folder)
+        assert newest_in_month in names(folder)
+    assert poor not in names(folder)
+    assert recent[0] in names(folder)
+
+
+def test_fewer_rows_than_the_day_before_are_told(filled, folder, capsys):
+    assert run(now=NOW - timedelta(days=1)) == 0
+    with psycopg.connect(filled) as conn:
+        conn.execute("DELETE FROM earnings.readings")
+    capsys.readouterr()
+
     assert run() == 0
 
     assert one_error(capsys) == (
-        "stock-backup: fewer rows than in the backup before: earnings.eps_results 0 rather than 1, "
-        "earnings.readings 0 rather than 1; no old backup was removed"
+        "stock-backup: fewer rows than in the backup before: earnings.readings 0 rather than 1"
     )
-    assert names(folder) == sorted([NAME, "stock-20261224T031500Z.tar", *old])
 
 
-def test_when_the_backup_before_is_damaged_no_old_backup_is_removed(filled, folder, capsys):
-    old = place(folder, *(NOW - timedelta(days=n) for n in range(1, 40)))
+def test_an_old_backup_that_cannot_be_read_is_kept(filled, folder, capsys):
+    old = place(folder, *(NOW - timedelta(days=n) for n in range(1, 25)))
+    (folder / old[20]).write_bytes(b"damaged")
 
     assert run() == 0
 
-    assert f"{old[0]} does not say how many rows it holds" in one_error(capsys)
-    assert names(folder) == sorted([NAME, *old])
+    assert one_error(capsys).endswith(f"old backups that cannot be read were kept: {old[20]}")
+    assert old[20] in names(folder)
+    assert old[19] not in names(folder)
+
+
+def test_when_the_labels_are_gone_no_old_backup_is_removed(filled, folder, capsys):
+    Path("local").mkdir()
+    Path("local/labels.yaml").write_text(SHEET)
+    assert run(now=NOW - timedelta(days=1)) == 0
+    old = place(folder, *(NOW - timedelta(days=n) for n in range(2, 40)))
+    Path("local/labels.yaml").unlink()
+    capsys.readouterr()
+
+    assert run() == 0
+
+    assert f"local/ holds no files, but did in {YESTERDAY}; no old backup" in one_error(capsys)
+    assert names(folder) == sorted([NAME, YESTERDAY, *old])
+
+
+def test_a_database_without_tables_is_not_backed_up(empty_database, folder, capsys):
+    assert run() == 1
+
+    assert "has no tables, so there is nothing to back up" in one_error(capsys)
+    assert names(folder) == []
+
+
+def test_backups_of_another_database_or_the_future_are_left_alone(filled, folder, capsys):
+    [future] = place(folder, NOW + timedelta(days=1500))
+    others = place(folder, *(NOW - timedelta(days=n) for n in range(40)), database="other")
+
+    for ago in range(15, -1, -1):
+        assert run(now=NOW - timedelta(days=ago)) == 0
+        assert f"dated in the future: {future}" in one_error(capsys)
+
+    left = names(folder)
+    assert {future, *others} <= set(left)
+    # 14 days of its own, and November has none.
+    assert len(left) - len(others) - 1 == 14
+
+
+def test_a_trial_restore_without_every_table_is_refused(filled, folder, docker, capsys):
+    docker("pg_dump", 'exec "$real" "$@" --exclude-table=earnings.validation_reports')
+
+    assert run() == 1
+
+    assert one_error(capsys).endswith("the same tables: earnings.validation_reports")
+    assert names(folder) == []
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_restored_rows_that_are_not_those_recorded_are_refused(
+    filled, folder, restored, capsys, exists
+):
+    assert run() == 0
+    with tarfile.open(folder / NAME) as tar:
+        dump, recorded = (tar.extractfile(name) for name in ("stock.dump", "rows.json"))
+        assert dump is not None and recorded is not None
+        rows = json.load(recorded)["rows"]
+        rows["earnings.readings"] = 2
+        tar_file(
+            folder / "changed", {"stock.dump": dump.read(), "rows.json": json.dumps(rows).encode()}
+        )
+    if exists:
+        with psycopg.connect(filled, autocommit=True) as conn:
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(backup.RESTORED)))
+    capsys.readouterr()
+
+    assert run("restore", "changed") == 1
+
+    assert one_error(capsys).endswith("not those it was made with, in earnings.readings")
+    assert databases(filled) == ({backup.RESTORED} if exists else set())
+    if exists:
+        assert contents(restored) == {}
+
+
+def test_a_restore_that_stops_halfway_leaves_an_existing_database_empty(
+    filled, folder, restored, docker, capsys
+):
+    assert run() == 0
+    with psycopg.connect(filled, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(backup.RESTORED)))
+    with tarfile.open(folder / NAME) as tar:
+        size = tar.getmember("stock.dump").size
+    # Only the restore itself, not the trial before it.
+    docker(f"--dbname={backup.RESTORED}", f'head -c {size - 400} | "$real" "$@"; exit $?')
+    capsys.readouterr()
+
+    assert run("restore", NAME, "--database", backup.RESTORED) == 1
+
+    assert "pg_restore failed (" in one_error(capsys)
+    assert contents(restored) == {}
+
+
+@pytest.mark.parametrize("name", ["local/../.env", "local/deep/../../../.env"])
+def test_a_path_out_of_the_labels_folder_is_refused(filled, folder, restored, capsys, name):
+    assert run() == 0
+    with tarfile.open(folder / NAME, "a") as tar:
+        member = tarfile.TarInfo(name)
+        member.size = 1
+        tar.addfile(member, io.BytesIO(b"x"))
+        rows = b'{"companies": 1}'
+        again = tarfile.TarInfo("rows.json")
+        again.size = len(rows)
+        tar.addfile(again, io.BytesIO(rows))
+    capsys.readouterr()
+
+    assert run("restore", NAME) == 1
+
+    assert "outside the destination" in one_error(capsys)
+    assert not Path(".env").exists()
+    assert not Path("local-restored").exists()
+    assert databases(filled) == set()
+
+
+def test_a_backup_cut_before_its_labels_is_not_complete(filled, folder, restored, capsys):
+    Path("local").mkdir()
+    Path("local/labels.yaml").write_text(SHEET)
+    assert run() == 0
+    path = folder / NAME
+    with tarfile.open(path) as tar:
+        labels = tar.getmember("local")
+        file = tar.extractfile("rows.json")
+        assert file is not None
+        recorded = file.read()
+    whole = path.read_bytes()
+    capsys.readouterr()
+
+    path.write_bytes(whole[: labels.offset])
+    assert run("restore", NAME) == 1
+    assert "it holds no rows.json" in one_error(capsys)
+
+    tar_file(path, {"stock.dump": b"", "rows.json": recorded})
+    assert run("restore", NAME) == 1
+    assert "it holds 0 of 1 files of local/" in one_error(capsys)
+    assert run("list") == 0
+    assert "rows unknown" in capsys.readouterr().out
+    assert databases(filled) == set()
+
+
+def test_a_refused_statement_is_one_line(filled, folder, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", f"{filled}?options=-c%20default_transaction_read_only%3Don")
+
+    assert run() == 1
+
+    assert "the database refused a statement (cannot execute CREATE DATABASE" in one_error(capsys)
+    assert names(folder) == []
+
+
+def test_the_folder_can_start_at_home(filled, folder, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("BACKUP_DIR", "~/backups")
+
+    assert run() == 0
+
+    assert names(folder) == [NAME]

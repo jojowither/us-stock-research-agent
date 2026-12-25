@@ -186,7 +186,7 @@ uv run stock-backup        # one file with the whole database and local/; tried 
 uv run stock-backup list   # date, size and rows of each table
 ```
 
-It keeps the newest backup of each of the last 14 days and of each of the last 12 months that have one. When a table has fewer rows than in the backup before, it says so and removes nothing. `pg_dump` runs in the Postgres container, so nothing is installed. `.env` and the service account key are not in a backup: keep them in a password manager.
+It keeps the newest backup of each of the last 14 days and of each of the last 12 months that have one. An older one is removed only when no table in it has more rows than in the new backup, so after a loss the full copies stay, however many poor ones follow; it says on every run which were kept for that, and you delete them by hand once the loss is known to be right. It also says when a table has fewer rows than in the backup before, and removes nothing while `local/` holds no files but an earlier backup's did. A file is named after its database, and only that database's backups are compared and removed. One that cannot be read, or is dated in the future, is reported and left alone. `pg_dump` runs in the Postgres container, so nothing is installed. `.env` and the service account key are not in a backup: keep them in a password manager.
 
 **After a mistake in the data**, restore next to it and look before you switch:
 
@@ -195,7 +195,10 @@ uv run stock-backup restore stock-20261225T031500Z.tar   # into a new database, 
 # Stop what uses the database first: `docker compose stop api ui` and Airflow's services.
 docker compose exec postgres psql -U stock -d postgres \
   -c 'ALTER DATABASE stock RENAME TO stock_old' -c 'ALTER DATABASE stock_restored RENAME TO stock'
+docker compose --profile app up -d                       # and Airflow's services, as you started them
 ```
+
+A rename fails while anything is connected to that database. If only the second one failed, there is no `stock` now: stop what is connected to `stock_restored` and run the second `ALTER DATABASE` again, or go back with `ALTER DATABASE stock_old RENAME TO stock`.
 
 **After a lost volume**, restore into the empty `stock` before any other command or Airflow makes its tables:
 

@@ -70,7 +70,10 @@ class BackupSettings(DatabaseSettings):
     def must_be_a_folder_outside_git(cls, value: Path) -> Path:
         if value == Path():
             raise _missing("BACKUP_DIR")
-        folder = value.expanduser().resolve()
+        try:
+            folder = value.expanduser().resolve()
+        except RuntimeError as error:
+            raise ValueError(f"BACKUP_DIR: {value} names a user without a home folder") from error
         # Not created here: a missing folder can be a Drive that is not running.
         if not folder.is_dir():
             raise ValueError(f"BACKUP_DIR: there is no folder {folder}")
