@@ -52,6 +52,8 @@
 | 11 | 來得及的判讀：列出每家公司最新公布的法說會與判讀期限，一個指令 `signals-update` 完成抓取與判讀，驗證旁邊多三項更嚴格的檢查，CSV 與成本補齊（[#78](https://github.com/jojowither/us-stock-research-agent/issues/78)） | 回測、資料排程與額度管理 | ✅ |
 | 12 | 資料備份：一個指令 `stock-backup` 把整個資料庫和手動標註存成一個檔案，每份都先試還原再留下；`signals-update` 每天自動備份，還原時不會蓋掉現有資料（[#80](https://github.com/jojowither/us-stock-research-agent/issues/80)） | Postgres 備份與還原、Docker | ✅ |
 | 13 | 法說會訊號的新網頁：財經雜誌風格的深色頁面，最新的警訊當頭條，用逐字稿畫出整場法說會的聲波並標出警訊位置；列表可篩選、可分享網址、可下載 CSV，由 API 直接提供（[#81](https://github.com/jojowither/us-stock-research-agent/issues/81)） | React、TypeScript、Vite、OpenAPI 產生型別 | ✅ |
+| 14 | 先看哪一場、能不能信：首頁固定列出最近的警訊，每筆判讀標明是否及時；另一次小的判讀從財報新聞稿抓出展望與 EPS，每個數字都要對得上原文；逐字稿兩季一起抓、越新越先；驗證多兩項檢查（[#84](https://github.com/jojowither/us-stock-research-agent/issues/84) 第一部分） | LLM 結構化輸出、防止幻覺、回測 | ✅ |
+| 15 | 合成一個網頁：驗證頁與問答頁搬進新網頁，移除 Streamlit（[#84](https://github.com/jojowither/us-stock-research-agent/issues/84) 第二部分） | React、FastAPI | |
 
 ## 之後再排
 
