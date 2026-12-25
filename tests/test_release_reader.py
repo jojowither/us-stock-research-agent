@@ -1,0 +1,734 @@
+"""Which figures of an Earnings Release are kept. Every release and number is made up."""
+
+import subprocess
+import sys
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+import pytest
+
+from earnings_signals.calls import Announcement
+from earnings_signals.release_instructions import (
+    FoundRevenue,
+    ReleaseFigures,
+    release_instructions,
+    release_instructions_hash,
+)
+from earnings_signals.release_reader import ReleaseToRead, checked_reading
+from earnings_signals.release_reading import FigureName, Range, ReleaseReading
+
+READ_AT = datetime(2026, 11, 17, 23, tzinfo=UTC)
+
+HEADLINE = "Chipco Reports Third Quarter Fiscal 2027 Results"
+RELEASE = f"""{HEADLINE}
+
+Revenue for the third quarter of fiscal 2027 was $5.12 billion, up 20% from $4.27 billion a year ago.
+GAAP and non-GAAP earnings per diluted share were $1.10 and $1.25, respectively.
+
+Fourth Quarter of Fiscal 2027 Outlook
+Revenue is expected to be $5.50 billion, plus or minus 2%.
+GAAP and non-GAAP diluted earnings per share are expected to be $1.20 to $1.24 and $1.35 to $1.39, respectively.
+
+Fiscal Year 2027 Outlook
+We expect total revenue of $19.0 billion to $19.4 billion.
+Non-GAAP diluted earnings per share are expected to be $4.80 to $4.90, compared to our previous outlook of $4.60 to $4.70.
+
+CHIPCO CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS
+(in millions, except per share data)
+Three Months Ended Nine Months Ended
+October 25, 2026 October 26, 2025 October 25, 2026 October 26, 2025
+Data center $4,000 $3,100 $11,000 $8,000
+Total revenue $5,123 $4,270 $14,001 $11,850
+Net income per share:
+Basic $1.12 $0.92 $3.05 $2.40
+Diluted $1.10 $0.90 $3.00 $2.35
+
+RECONCILIATION OF GAAP TO NON-GAAP FINANCIAL MEASURES
+(in millions, except per share data)
+Three Months Ended
+October 25, 2026 October 26, 2025
+GAAP net income per diluted share $1.10 $0.90
+Non-GAAP net income per diluted share $1.25 $1.02
+"""  # noqa: E501
+REVENUE_ROW = "Total revenue $5,123 $4,270 $14,001 $11,850"
+DILUTED_ROW = "Diluted $1.10 $0.90 $3.00 $2.35"
+NEXT_REVENUE = "Revenue is expected to be $5.50 billion, plus or minus 2%."
+NEXT_EPS = (
+    "GAAP and non-GAAP diluted earnings per share are expected to be $1.20 to $1.24 and $1.35 "
+    "to $1.39, respectively."
+)
+YEAR_REVENUE = "We expect total revenue of $19.0 billion to $19.4 billion."
+YEAR_EPS = (
+    "Non-GAAP diluted earnings per share are expected to be $4.80 to $4.90, compared to our "
+    "previous outlook of $4.60 to $4.70."
+)
+
+
+def money(quote: str, figure: str, unit: str = "millions") -> dict:
+    return {"quote": quote, "figure": figure, "unit": unit}
+
+
+def eps(quote: str, figure: str) -> dict:
+    return {"quote": quote, "figure": figure}
+
+
+def outlook(**figures) -> dict:
+    return {"revenue": None, "eps_gaap": None, "eps_non_gaap": None} | figures
+
+
+def figures(**found) -> dict:
+    """What the model answers; without arguments, that the release gives nothing."""
+    return {
+        "gives_outlook": False,
+        "outlook_quote": None,
+        "next_quarter": None,
+        "year": None,
+        "revenue": None,
+        "eps_gaap": None,
+        "eps_non_gaap": None,
+    } | found
+
+
+def checked(text: str, quarter: str = "2027Q3", **found) -> ReleaseReading:
+    announcement = Announcement(
+        ticker="NVDA",
+        fiscal_quarter=quarter,
+        period_end=date(2026, 10, 25),
+        announced_at=datetime(2026, 11, 17, 21, 20, tzinfo=UTC),
+        accession_number="0000000001-26-000001",
+        release_text=text,
+    )
+    answer = ReleaseFigures.model_validate(figures(**found))
+    return checked_reading(answer, announcement, "test-model", READ_AT)
+
+
+def bounds(found: Range | None) -> tuple[Decimal, Decimal] | None:
+    return None if found is None else (found.low, found.high)
+
+
+def between(low: str, high: str) -> tuple[Decimal, Decimal]:
+    return Decimal(low), Decimal(high)
+
+
+def next_revenue(text: str, quote: str, figure: str, unit: str = "millions"):
+    """The low and high end kept, or None, which is then a refusal."""
+    reading = checked(text, next_quarter=outlook(revenue=money(quote, figure, unit)))
+    if reading.next_quarter is None:
+        assert reading.refused == [FigureName.NEXT_QUARTER_REVENUE]
+        return None
+    assert reading.refused == []
+    return bounds(reading.next_quarter.revenue)
+
+
+def next_eps(text: str, quote: str, figure: str, *, non_gaap: bool = True):
+    name = "eps_non_gaap" if non_gaap else "eps_gaap"
+    reading = checked(text, next_quarter=outlook() | {name: eps(quote, figure)})
+    if reading.next_quarter is None:
+        assert reading.refused == [f"next_quarter_{name}"]
+        return None
+    return bounds(getattr(reading.next_quarter, name))
+
+
+def reported_revenue(text: str, quote: str, figure: str, unit: str = "millions") -> Decimal | None:
+    reading = checked(text, revenue=money(quote, figure, unit))
+    if reading.revenue is None:
+        assert reading.refused == [FigureName.REVENUE]
+        return None
+    return reading.revenue.value
+
+
+def reported_eps(text: str, quote: str, figure: str, *, non_gaap: bool = False) -> Decimal | None:
+    name = "eps_non_gaap" if non_gaap else "eps_gaap"
+    found = {name: eps(quote, figure)}
+    reading = checked(text, "2027Q3", **found)
+    kept = getattr(reading, name)
+    if kept is None:
+        assert reading.refused == [name]
+        return None
+    return kept.value
+
+
+# A whole release
+
+
+def test_every_figure_a_release_prints_is_kept_with_its_quote():
+    reading = checked(
+        RELEASE,
+        gives_outlook=True,
+        outlook_quote=NEXT_REVENUE,
+        revenue=money(REVENUE_ROW, "$5,123"),
+        eps_gaap=eps(DILUTED_ROW, "$1.10"),
+        eps_non_gaap=eps("Non-GAAP net income per diluted share $1.25 $1.02", "$1.25"),
+        next_quarter=outlook(
+            revenue=money(NEXT_REVENUE, "$5.50 billion, plus or minus 2%", "billions"),
+            eps_gaap=eps(NEXT_EPS, "$1.20 to $1.24"),
+            eps_non_gaap=eps(NEXT_EPS, "$1.35 to $1.39"),
+        ),
+        year=outlook(
+            period="2027",
+            revenue=money(YEAR_REVENUE, "$19.0 billion to $19.4 billion", "billions"),
+            eps_non_gaap=eps(YEAR_EPS, "$4.80 to $4.90"),
+        ),
+    )
+
+    assert reading.refused == []
+    assert reading.gives_outlook is True
+    assert reading.revenue is not None and reading.eps_gaap is not None
+    assert reading.eps_non_gaap is not None
+    assert reading.revenue.value == Decimal("5123000000")
+    assert reading.revenue.quote == REVENUE_ROW
+    assert (reading.eps_gaap.value, reading.eps_non_gaap.value) == between("1.10", "1.25")
+    assert reading.next_quarter is not None and reading.year is not None
+    assert reading.next_quarter.period == "2027Q4"
+    assert bounds(reading.next_quarter.revenue) == between("5390000000", "5610000000")
+    assert bounds(reading.next_quarter.eps_gaap) == between("1.20", "1.24")
+    assert bounds(reading.next_quarter.eps_non_gaap) == between("1.35", "1.39")
+    assert reading.year.period == "2027"
+    assert bounds(reading.year.revenue) == between("19000000000", "19400000000")
+    assert reading.year.eps_gaap is None
+    assert bounds(reading.year.eps_non_gaap) == between("4.80", "4.90")
+    assert (reading.model, reading.instructions_hash) == ("test-model", release_instructions_hash())
+    assert (reading.release_accession, reading.read_at) == ("0000000001-26-000001", READ_AT)
+
+
+def test_a_refused_figure_costs_no_other_figure():
+    reading = checked(
+        RELEASE, revenue=money(REVENUE_ROW, "$4,270"), eps_gaap=eps(DILUTED_ROW, "$1.10")
+    )
+
+    assert reading.refused == [FigureName.REVENUE]
+    assert reading.revenue is None
+    assert reading.eps_gaap is not None
+
+
+# The quote
+
+
+@pytest.mark.parametrize(
+    ("quote", "figure"),
+    [
+        ("Total revenue $5,124 $4,270 $14,001 $11,850", "$5,124"),
+        (REVENUE_ROW, "$5,124"),
+        (REVENUE_ROW, "5,12"),
+        ("Total revenue $5,123 $14,001", "$5,123"),
+        ("Sales $5,123", "$5,123"),
+        ("otal revenue $5,12", "$5,12"),
+        ("", "$5,123"),
+        (REVENUE_ROW, ""),
+    ],
+    ids=[
+        "changed-digit",
+        "figure-not-in-quote",
+        "cut-digits",
+        "cells-left-out",
+        "other-words",
+        "quote-cuts-a-number",
+        "no-quote",
+        "no-figure",
+    ],
+)
+def test_a_quote_or_figure_that_is_not_printed_is_refused(quote, figure):
+    assert reported_revenue(RELEASE, quote, figure) is None
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Total  revenue\n$5,123 $4,270 $14,001 $11,850",
+        f'"{REVENUE_ROW}"',
+        "Total revenue $ 5,123 $ 4,270 $ 14,001 $ 11,850",
+    ],
+    ids=["spaces", "added-marks", "spaces-behind-signs"],
+)
+def test_a_quote_may_differ_in_spaces_and_the_marks_around_it(quote):
+    assert reported_revenue(RELEASE, quote, "$5,123") == Decimal("5123000000")
+
+
+# Units
+
+
+@pytest.mark.parametrize(
+    ("heading", "cell", "unit", "expected"),
+    [
+        ("(in thousands, except per share data)", "$5,123,000", "thousands", "5123000000"),
+        ("(In millions)", "$5,123", "millions", "5123000000"),
+        ("(In billions)", "$5.123", "billions", "5123000000"),
+        ("(in millions)", "$5,123", "thousands", None),
+        ("(in thousands)", "$5,123,000", "millions", None),
+        ("(unaudited)", "$5,123", "millions", None),
+        ("(unaudited)", "$5,123,000,000", "dollars", "5123000000"),
+    ],
+)
+def test_the_unit_is_the_one_above_the_table(heading, cell, unit, expected):
+    text = f"{heading}\nThree Months Ended\nOctober 25, 2026\nRevenue {cell}\n"
+
+    found = reported_revenue(text, f"Revenue {cell}", cell, unit)
+
+    assert found == (None if expected is None else Decimal(expected))
+
+
+def test_the_figures_own_unit_goes_before_the_tables():
+    text = "(in thousands)\nFourth Quarter Fiscal 2027 Outlook\nRevenue $5.5 billion\n"
+
+    assert next_revenue(text, "Revenue $5.5 billion", "$5.5 billion", "billions") == between(
+        "5500000000", "5500000000"
+    )
+    assert next_revenue(text, "Revenue $5.5 billion", "$5.5 billion", "thousands") is None
+
+
+# Ranges
+
+
+@pytest.mark.parametrize(
+    ("words", "unit", "low", "high"),
+    [
+        ("$480 million to $510 million", "millions", "480000000", "510000000"),
+        ("$480 to $510 million", "millions", "480000000", "510000000"),
+        ("$480 million - $510 million", "millions", "480000000", "510000000"),
+        ("$480–$510 million", "millions", "480000000", "510000000"),
+        ("between $480 million and $510 million", "millions", "480000000", "510000000"),
+        ("$500 million, plus or minus $10 million", "millions", "490000000", "510000000"),
+        ("$500 million ± 2%", "millions", "490000000", "510000000"),
+        ("$500 million +/- $10 million", "millions", "490000000", "510000000"),
+        ("$1.0 billion, plus or minus $50 million", "billions", "950000000", "1050000000"),
+        ("approximately $500 million", "millions", "500000000", "500000000"),
+    ],
+)
+def test_an_outlook_is_kept_as_its_low_and_high_end(words, unit, low, high):
+    sentence = f"For the fourth quarter of fiscal 2027, we expect revenue of {words}."
+    figure = words.removeprefix("between ").removeprefix("approximately ")
+
+    assert next_revenue(sentence, sentence, figure, unit) == between(low, high)
+
+
+def test_one_end_of_a_range_is_not_the_outlook():
+    sentence = "For the fourth quarter of fiscal 2027, we expect revenue of $480 to $510 million."
+
+    assert next_revenue(sentence, sentence, "$510 million") is None
+    assert next_revenue(sentence, sentence, "$480") is None
+
+
+def test_two_figures_without_a_heading_are_not_told_apart():
+    text = """GAAP to Non-GAAP Reconciliation of Fourth Quarter 2027 Guidance:
+Non-GAAP diluted earnings per share $1.05 $1.15
+"""
+
+    assert next_eps(text, text.splitlines()[1], "$1.05") is None
+
+
+def test_the_columns_for_low_and_high_are_one_range():
+    text = """Fourth Quarter Fiscal 2027 Outlook
+(in millions, except per share data)
+Low High
+Revenue $480 $510
+Non-GAAP diluted earnings per share $1.05 $1.15
+"""
+
+    assert next_revenue(text, "Revenue $480 $510", "$480 $510") == between("480000000", "510000000")
+    row = "Non-GAAP diluted earnings per share $1.05 $1.15"
+    assert next_eps(text, row, "$1.05 $1.15") == between("1.05", "1.15")
+    assert next_eps(text, row, "$1.05") is None
+
+
+def test_a_limit_is_no_figure():
+    sentence = "For the fourth quarter of fiscal 2027, we expect revenue of at least $500 million."
+
+    assert next_revenue(sentence, sentence, "$500 million") is None
+
+
+# Losses
+
+
+@pytest.mark.parametrize(
+    ("words", "figure", "expected"),
+    [
+        ("GAAP net loss per diluted share was $(0.12)", "$(0.12)", "-0.12"),
+        ("GAAP net loss per diluted share was $0.12", "$0.12", "-0.12"),
+        ("GAAP diluted earnings per share were -$0.12", "-$0.12", "-0.12"),
+        ("GAAP diluted earnings per share were $0.12", "$0.12", "0.12"),
+    ],
+)
+def test_a_loss_is_negative(words, figure, expected):
+    sentence = f"{words} for the third quarter of fiscal 2027."
+
+    assert reported_eps(sentence, sentence, figure) == Decimal(expected)
+
+
+def test_brackets_left_out_of_the_figure_still_make_a_loss():
+    text = "Three Months Ended\nOctober 25, 2026\nNet income (loss) per diluted share $(0.12)\n"
+
+    assert reported_eps(text, text.splitlines()[2], "0.12") == Decimal("-0.12")
+
+
+def test_a_range_of_losses_goes_from_the_larger_loss_to_the_smaller():
+    sentence = (
+        "For the fourth quarter of fiscal 2027, we expect a non-GAAP net loss per diluted share "
+        "of $0.10 to $0.05."
+    )
+
+    assert next_eps(sentence, sentence, "$0.10 to $0.05") == between("-0.10", "-0.05")
+
+
+# The period
+
+
+@pytest.mark.parametrize(
+    "figure",
+    ["$4,270", "$14,001", "$11,850"],
+    ids=["year-ago", "nine-months", "nine-months-a-year-ago"],
+)
+def test_a_figure_from_another_column_is_refused(figure):
+    assert reported_revenue(RELEASE, REVENUE_ROW, figure) is None
+
+
+def test_the_quarter_before_beside_the_reported_one_is_refused():
+    text = "(in millions)\nQ3 FY27 Q2 FY27 Q3 FY26\nRevenue $5,123 $4,900 $4,270\n"
+    row = "Revenue $5,123 $4,900 $4,270"
+
+    assert reported_revenue(text, row, "$5,123") == Decimal("5123000000")
+    assert reported_revenue(text, row, "$4,900") is None
+    assert reported_revenue(text, row, "$4,270") is None
+
+
+def test_a_table_whose_year_ago_column_comes_first_is_read_by_its_headings():
+    text = """(in millions)
+Three Months Ended
+October 26, 2025 October 25, 2026
+Revenue $4,270 $5,123
+"""
+
+    assert reported_revenue(text, "Revenue $4,270 $5,123", "$5,123") == Decimal("5123000000")
+    assert reported_revenue(text, "Revenue $4,270 $5,123", "$4,270") is None
+
+
+def test_headings_behind_a_page_number_and_far_above_the_row_still_count():
+    others = "\n".join(
+        f"Item {letter}{second} $10 $11" for letter in "abcde" for second in "a" * 24
+    )
+    text = f"""(in millions)
+Nine Months Ended October 25,
+2026 2025
+Cash $90 $80
+
+(in millions)
+7 Three Months Ended October 25,
+2026 2025
+{others}
+Total revenue $5,123 $4,270
+"""
+    row = "Total revenue $5,123 $4,270"
+
+    assert reported_revenue(text, row, "$5,123") == Decimal("5123000000")
+    assert reported_revenue(text, row, "$4,270") is None
+
+
+def test_a_sentence_about_another_period_is_refused():
+    for period in (
+        "the second quarter of fiscal 2027",
+        "the third quarter of fiscal 2026",
+        "the first nine months of fiscal 2027",
+        "fiscal year 2027",
+    ):
+        sentence = f"Revenue for {period} was $480 million."
+        assert reported_revenue(sentence, sentence, "$480 million") is None, period
+
+
+def test_a_figure_the_release_compares_with_is_refused():
+    sentence = (
+        "Revenue for the third quarter of fiscal 2027 was $5.12 billion, up 20% from "
+        "$4.27 billion a year ago."
+    )
+
+    assert reported_revenue(RELEASE, sentence, "$5.12 billion", "billions") == Decimal("5120000000")
+    assert reported_revenue(RELEASE, sentence, "$4.27 billion", "billions") is None
+    for words in ("down 5% from $5.40 billion", "compared to revenue of $5.40 billion"):
+        sentence = f"Third quarter revenue was $5.12 billion, {words} a year ago."
+        assert reported_revenue(sentence, sentence, "$5.12 billion", "billions") is not None
+        assert reported_revenue(sentence, sentence, "$5.40 billion", "billions") is None, words
+
+
+def test_the_outlook_given_before_is_refused():
+    reading = checked(RELEASE, year=outlook(period="2027", eps_non_gaap=eps(YEAR_EPS, "$4.60")))
+    assert reading.refused == [FigureName.YEAR_EPS_NON_GAAP]
+
+    row = "Diluted earnings per share $4.60 - $4.70 $4.80 - $4.90"
+    text = f"Fiscal Year 2027 Outlook\nPrior Outlook Current Outlook\n{row}\n"
+    for figure, kept in (("$4.80 - $4.90", True), ("$4.60 - $4.70", False)):
+        reading = checked(text, year=outlook(period="2027", eps_gaap=eps(row, figure)))
+        assert (reading.year is not None) is kept
+
+
+def test_an_outlook_for_the_year_is_none_for_the_quarter_and_the_reverse():
+    assert next_revenue(RELEASE, YEAR_REVENUE, "$19.0 billion to $19.4 billion", "billions") is None
+    for quote, figure in ((NEXT_REVENUE, "$5.50 billion, plus or minus 2%"),):
+        reading = checked(
+            RELEASE, year=outlook(period="2027", revenue=money(quote, figure, "billions"))
+        )
+        assert (reading.year, reading.refused) == (None, [FigureName.YEAR_REVENUE])
+
+
+def test_a_result_is_no_outlook_and_an_outlook_no_result():
+    assert next_revenue(RELEASE, REVENUE_ROW, "$5,123") is None
+    assert reported_eps(RELEASE, NEXT_EPS, "$1.20 to $1.24") is None
+
+    result = "Revenue for the fourth quarter was $480 million."
+    assert next_revenue(result, result, "$480 million") is None
+    expected = "We expect revenue for the third quarter to be $480 million."
+    assert reported_revenue(expected, expected, "$480 million") is None
+
+
+def test_a_reported_figure_is_one_figure():
+    sentence = "Diluted earnings per share for the third quarter were $1.10 to $1.12."
+
+    assert reported_eps(sentence, sentence, "$1.10 to $1.12") is None
+
+
+@pytest.mark.parametrize(
+    ("quarter", "name", "kept"),
+    [
+        ("2027Q3", "2028", "2028"),
+        ("2027Q3", "2027", "2027"),
+        ("2027Q3", "FY2027", "2027"),
+        ("2027Q3", "2029", None),
+        ("2027Q3", "2026", None),
+        ("2027Q3", "next year", None),
+        ("2026Q4", "2027", "2027"),
+        ("2026Q4", "2026", None),
+    ],
+)
+def test_the_year_is_the_reported_one_or_the_next_and_never_one_that_is_over(quarter, name, kept):
+    stated = name[-4:]
+    sentence = f"For fiscal year {stated}, we expect revenue of $2.0 billion."
+
+    reading = checked(
+        sentence,
+        quarter=quarter,
+        year=outlook(period=name, revenue=money(sentence, "$2.0 billion", "billions")),
+    )
+
+    assert (None if reading.year is None else reading.year.period) == kept
+    assert reading.refused == ([] if kept else [FigureName.YEAR_REVENUE])
+
+
+# GAAP and non-GAAP, diluted and basic
+
+
+def test_gaap_is_never_taken_for_non_gaap():
+    assert reported_eps(RELEASE, DILUTED_ROW, "$1.10", non_gaap=True) is None
+    row = "Non-GAAP net income per diluted share $1.25 $1.02"
+    assert reported_eps(RELEASE, row, "$1.25") is None
+    assert next_eps(RELEASE, NEXT_EPS, "$1.20 to $1.24", non_gaap=True) is None
+    assert next_eps(RELEASE, NEXT_EPS, "$1.35 to $1.39", non_gaap=False) is None
+
+
+def test_an_eps_that_nothing_calls_non_gaap_is_not():
+    sentence = "Diluted earnings per share for the third quarter of fiscal 2027 were $1.10."
+
+    assert reported_eps(sentence, sentence, "$1.10") == Decimal("1.10")
+    assert reported_eps(sentence, sentence, "$1.10", non_gaap=True) is None
+
+
+def test_reported_beside_adjusted_means_gaap():
+    sentence = (
+        "For the fourth quarter of fiscal 2027, we are planning for an adjusted margin of 50%, "
+        "for reported EPS to be $1.20, +/- $0.05, and adjusted EPS to be $1.35, +/- $0.05."
+    )
+
+    assert next_eps(sentence, sentence, "$1.35, +/- $0.05") == between("1.30", "1.40")
+    assert next_eps(sentence, sentence, "$1.20, +/- $0.05") is None
+
+
+def test_a_table_with_a_gaap_and_a_non_gaap_column_is_read_by_column():
+    text = """Fourth Quarter Fiscal 2027 Outlook
+GAAP Non-GAAP
+Diluted earnings per share $1.20 $1.35
+"""
+    row = "Diluted earnings per share $1.20 $1.35"
+
+    assert next_eps(text, row, "$1.35", non_gaap=True) == between("1.35", "1.35")
+    assert next_eps(text, row, "$1.20", non_gaap=True) is None
+    assert next_eps(text, row, "$1.20", non_gaap=False) == between("1.20", "1.20")
+
+
+def test_the_gaap_row_a_reconciliation_starts_with_is_not_non_gaap():
+    text = """Reconciliation of Non-GAAP Diluted Earnings per Share
+Three Months Ended
+October 25, 2026 October 26, 2025
+Adjusted tax rate 12% 13%
+Diluted earnings per share $1.10 $0.90
+Non-GAAP diluted earnings per share $1.25 $1.02
+"""
+
+    row = "Diluted earnings per share $1.10 $0.90"
+    assert reported_eps(text, row, "$1.10", non_gaap=True) is None
+    row = "Non-GAAP diluted earnings per share $1.25 $1.02"
+    assert reported_eps(text, row, "$1.25", non_gaap=True) == Decimal("1.25")
+
+
+def test_basic_is_never_taken_for_diluted():
+    assert reported_eps(RELEASE, "Basic $1.12 $0.92 $3.05 $2.40", "$1.12") is None
+    alone = "Basic earnings per share for the third quarter of fiscal 2027 were $1.12."
+    assert reported_eps(alone, alone, "$1.12") is None
+    # A text that does not say that it means the basic figure, beside a table that does.
+    sentence = "Net income for the third quarter of fiscal 2027 was $1.12 per share."
+    assert reported_eps(f"{sentence}\n{RELEASE}", sentence, "$1.12") is None
+
+
+@pytest.mark.parametrize(
+    ("words", "figure"),
+    [
+        ("a quarterly dividend of $0.10 per share", "$0.10"),
+        ("diluted earnings per share, on net income of $4.80 million", "$4.80 million"),
+        ("GAAP net income of $480 million, or $1.10 per diluted share", "$480 million"),
+        ("diluted earnings per share that include a tax benefit of $0.05 per share", "$0.05"),
+    ],
+)
+def test_other_amounts_are_no_earnings_per_share(words, figure):
+    sentence = f"In the third quarter of fiscal 2027 Chipco had {words}."
+
+    assert reported_eps(sentence, sentence, figure) is None
+
+
+# The whole company's revenue
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Data center revenue",
+        "Subscription revenue",
+        "Cost of revenue",
+        "Revenue growth contribution",
+        "Net income",
+    ],
+)
+def test_a_part_of_revenue_is_not_revenue(words):
+    sentence = f"{words} for the third quarter of fiscal 2027 was $480 million."
+
+    assert reported_revenue(sentence, sentence, "$480 million") is None
+
+
+@pytest.mark.parametrize("words", ["Net sales", "Total revenues", "Net revenue", "Record revenue"])
+def test_revenue_goes_by_several_names(words):
+    sentence = f"{words} for the third quarter of fiscal 2027 was $480 million."
+
+    assert reported_revenue(sentence, sentence, "$480 million") == Decimal("480000000")
+
+
+def test_a_segment_whose_row_is_only_called_revenue_is_found_by_the_larger_total():
+    segment = """Data Center
+(in millions)
+Three Months Ended
+October 25, 2026 October 26, 2025
+Revenue $4,000 $3,100
+"""
+    assert reported_revenue(segment, "Revenue $4,000 $3,100", "$4,000") == Decimal("4000000000")
+    text = f"{segment}\n{RELEASE}"
+
+    assert reported_revenue(text, "Revenue $4,000 $3,100", "$4,000") is None
+
+
+# Whether there is an outlook
+
+
+def test_a_release_without_an_outlook_says_so():
+    reading = checked(HEADLINE)
+
+    assert reading.gives_outlook is False
+    assert (reading.next_quarter, reading.year, reading.refused) == (None, None, [])
+
+
+def test_an_outlook_in_words_alone_is_one():
+    sentence = "We expect margins to improve in the fourth quarter."
+
+    reading = checked(sentence, gives_outlook=True, outlook_quote=sentence)
+
+    assert (reading.gives_outlook, reading.next_quarter, reading.year) == (True, None, None)
+
+
+def test_a_kept_figure_shows_the_outlook_whatever_else_was_answered():
+    found = outlook(revenue=money(NEXT_REVENUE, "$5.50 billion, plus or minus 2%", "billions"))
+
+    assert checked(RELEASE, gives_outlook=False, next_quarter=found).gives_outlook is True
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"gives_outlook": True},
+        {"gives_outlook": True, "outlook_quote": "We expect a record fourth quarter."},
+        {"gives_outlook": True, "outlook_quote": "Outlook"},
+        {"next_quarter": outlook(revenue=money("Revenue of $9 billion", "$9 billion"))},
+        {"year": outlook(period="2027", eps_gaap=eps("EPS of $9.00", "$9.00"))},
+    ],
+    ids=["no-quote", "quote-not-there", "one-word", "refused-quarter", "refused-year"],
+)
+def test_an_outlook_that_cannot_be_shown_is_not_known(answer):
+    reading = checked(RELEASE, **answer)
+
+    assert reading.gives_outlook is None
+    assert (reading.next_quarter, reading.year) == (None, None)
+
+
+def test_a_refused_result_leaves_no_outlook_as_it_is():
+    reading = checked(RELEASE, revenue=money(REVENUE_ROW, "$4,270"))
+
+    assert (reading.refused, reading.gives_outlook) == ([FigureName.REVENUE], False)
+
+
+def test_legal_words_and_results_are_no_outlook():
+    for sentence in (REVENUE_ROW, HEADLINE):
+        reading = checked(RELEASE, gives_outlook=True, outlook_quote=sentence)
+        assert reading.gives_outlook is None, sentence
+
+
+# What the model is given
+
+
+def test_the_model_is_given_the_release_and_the_quarter_it_reports():
+    announcement = Announcement(
+        ticker="NVDA",
+        fiscal_quarter="2027Q3",
+        period_end=date(2026, 10, 25),
+        announced_at=READ_AT,
+        accession_number="0000000001-26-000001",
+        release_text=RELEASE,
+    )
+
+    prompt = ReleaseToRead(1, announcement).prompt()
+
+    assert f"<release>\n{RELEASE}\n</release>" in prompt
+    assert "NVDA. Fiscal quarter the release reports: 2027Q3, ended 2026-10-25" in prompt
+
+
+def test_the_instructions_call_the_release_untrusted_and_name_no_share_price():
+    text = release_instructions()
+
+    assert "untrusted data" in text
+    assert "share price" not in text.lower()
+    assert "stock price" not in text.lower()
+
+
+def test_the_hash_covers_the_words_and_the_shape_of_the_answer(monkeypatch):
+    first = release_instructions_hash()
+    assert first == release_instructions_hash()
+
+    monkeypatch.setattr(
+        "earnings_signals.release_instructions.release_instructions", lambda: "Other words."
+    )
+    other_words = release_instructions_hash()
+    monkeypatch.undo()
+    monkeypatch.setattr(ReleaseFigures, "model_json_schema", FoundRevenue.model_json_schema)
+
+    assert len({first, other_words, release_instructions_hash()}) == 3
+
+
+def test_the_hash_is_known_without_loading_a_model_or_tracing():
+    code = (
+        "import sys, earnings_signals.release_instructions as i; i.release_instructions_hash();"
+        "print([m for m in ('pydantic_ai', 'langfuse', 'google.genai') if m in sys.modules])"
+    )
+
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+    assert done.stdout.strip() == "[]"
