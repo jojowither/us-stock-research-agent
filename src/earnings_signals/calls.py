@@ -81,6 +81,11 @@ class EpsResult(BaseModel):
         return self.reported_eps, self.estimated_eps
 
 
+class EpsAgainstEstimate(BaseModel):
+    reported: Decimal
+    estimated: Decimal
+
+
 # A source dates a report by its own clock, so it can be a day or two off the SEC's.
 EPS_MATCH_DAYS = 3
 

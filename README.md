@@ -143,13 +143,19 @@ The answer comes back in the question's language. If the data isn't available, t
 
 A second tool, in a package of its own (`src/earnings_signals`). It reads an earnings call, the previous call and the earnings release, and records five Call Signals: guidance cut, cautious tone, customer delay, milestone delay and funding pressure. Code checks that every quote behind a signal is management's own words in that call. A fixed formula, not the model, turns the signals into a Caution Score. The **Validation** page shows whether avoiding the flagged calls would have improved on the published numbers alone, for 50 semiconductor and software Companies; 40 more, in industries from nuclear to quantum, are only watched. It measures the signals and gives no investment advice.
 
-Beside each call the pages show what a reader needs to judge it: EPS against the estimate, the share's reaction, and for a guidance cut the outlook before it. The Validation page lists every measured call with its Peers' returns, an estimated trading cost, and whether its signals existed before the entry day's close; a call read later is a backtest and is labelled as one.
+The list holds the newest announced call of every Company, read or not, with the deadline until which a reading still counts as made in time. Beside each call the pages show what a reader needs to judge it: EPS against the estimate, the share's reaction, and for a guidance cut the outlook before it. The Validation page lists every measured call with its Peers' returns, an estimated trading cost, and whether its signals existed before the entry day's close; a call read later is a backtest and is labelled as one. Three Checks ask the same question with one thing changed: a baseline that looks at the reaction alone, Peers without those that announce in the same days, and an adjustment for Beta. Both pages offer their tables as CSV.
 
 Only calls announced after the model's knowledge cutoff count, since a model may remember what a share did after an older one. That leaves few calls, so "no difference shown" is a likely and honest result. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
 
 ![The Earnings signals page with made-up Companies, scores and quotes](docs/images/earnings-signals.jpg)
 
-It needs `ALPHA_VANTAGE_KEY`, a free [Alpha Vantage](https://www.alphavantage.co/support/#api-key) key for personal use, besides the settings above. In order:
+It needs `ALPHA_VANTAGE_KEY`, a free [Alpha Vantage](https://www.alphavantage.co/support/#api-key) key for personal use, besides the settings above. One command does the daily work, and `--dry-run` shows what it would do without asking any source or model:
+
+```bash
+uv run signals-update                 # the first three steps below in one run; reads at most 15 calls
+```
+
+It fetches calls that can still be read in time first, asks again for their transcripts when 3 hours have passed, prints the estimated cost before it reads, and ends with a line for each new call. The steps by themselves, in order:
 
 ```bash
 uv run signals-ingest-announcements   # earnings releases and their times, from the SEC
@@ -167,7 +173,7 @@ uv run signals-read                   # reads each complete call with Gemini; co
 uv run signals-validate               # after stock-ingest-prices has stored the shares' prices
 ```
 
-To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. Run `signals-ingest-announcements` again in each earnings season to find the new quarters. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's. Transcripts and prices never enter git.
+To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's. Transcripts and prices never enter git.
 
 ## Evaluate
 

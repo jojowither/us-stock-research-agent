@@ -5,7 +5,8 @@ from enum import StrEnum
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from earnings_signals.calls import FiscalQuarter
+from earnings_signals.calls import EpsAgainstEstimate, FiscalQuarter
+from earnings_signals.signals import Guidance, SignalKind
 from stock_agent.facts import Ticker
 
 
@@ -46,6 +47,18 @@ class RuleResult(BaseModel):
     )
 
 
+class Check(StrEnum):
+    """One thing changed about the main question, at the main horizon and in all weeks. Added
+    after a first result had been seen (ADR 0008), so none of them replaces the main result."""
+
+    # The baseline avoids a call when its reaction against the Peers is below zero.
+    REACTION_ONLY = "reaction_only"
+    # The Peers' mean leaves out those that announce up to the exit day.
+    WITHOUT_ANNOUNCING_PEERS = "without_announcing_peers"
+    # The Peers' mean counts times the share's beta to it.
+    BETA_ADJUSTED = "beta_adjusted"
+
+
 class HorizonReturn(BaseModel):
     """What one share did from the entry day's close, in percent."""
 
@@ -67,6 +80,13 @@ class PeerReturn(BaseModel):
     )
 
 
+class SignalSeen(BaseModel):
+    """One Call Signal, without its quotes: a report holds no transcript text."""
+
+    kind: SignalKind
+    new_in_call: bool
+
+
 class CallResult(BaseModel):
     """One measured call: what the results are made of."""
 
@@ -80,6 +100,26 @@ class CallResult(BaseModel):
     )
     # Only those with a price on both days.
     peers: list[PeerReturn]
+    relative_without_announcing: float | None = Field(
+        description="The main horizon's own return minus the mean of the Peers that did not "
+        "announce up to the exit day; null with too few of them."
+    )
+    beta: float | None = Field(
+        description="Slope of the share's daily returns on its Peers' mean daily return, up to "
+        "the last close before the announcement; null with too few prices."
+    )
+    relative_beta_adjusted: float | None = Field(
+        description="The main horizon's own return minus beta times the Peers' mean; null "
+        "without a beta."
+    )
+    signals: list[SignalSeen]
+    eps: EpsAgainstEstimate | None = Field(description="Null when none is stored.")
+    release_guidance: Guidance
+    reaction: float = Field(
+        description="The share's Price Change from the last close before the announcement to the "
+        "entry day's close, in percent."
+    )
+    reaction_vs_peers: float
     caution_score: int
     avoided_by: list[Rule]
     read_at: AwareDatetime
@@ -114,6 +154,13 @@ class Improvement(BaseModel):
     newly_avoided: int
 
 
+class CheckResult(BaseModel):
+    check: Check
+    # Calls the check can measure.
+    calls: int
+    improvement: Improvement
+
+
 class ValidationReport(BaseModel):
     created_at: AwareDatetime
     announced_from: date
@@ -130,6 +177,8 @@ class ValidationReport(BaseModel):
     # The same, of the calls In Time alone, for all weeks at the main horizon.
     in_time_results: list[RuleResult]
     in_time_improvement: Improvement
+    # One of each kind, in the order of Check.
+    checks: list[CheckResult]
     # Every measured call, newest announcement first.
     measured: list[CallResult]
     # What a reader must know to weigh the numbers, one plain sentence each: calls missing at 20

@@ -536,6 +536,21 @@ def test_a_call_waits_until_its_previous_call_has_been_asked_for(
     assert "waits for" not in capfd.readouterr().out
 
 
+def test_a_call_waits_while_the_announcement_before_it_is_missing_between_stored_ones(
+    earnings_database, transcript, announcement, capfd
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_announcement(conn, 1, announcement)
+        store.save_announcement(conn, 1, announced("2027Q1", datetime(2026, 5, 20, 21)))
+    gemini = FakeGemini(found())
+
+    assert read(gemini) == 0
+
+    assert gemini.requests == []
+    assert "1 call waits for the previous quarter's transcript" in capfd.readouterr().out
+
+
 def test_only_the_named_company_and_quarter_are_read(three_calls):
     with psycopg.connect(three_calls) as conn:
         store.add_company(conn, OTHERCO)
@@ -935,8 +950,12 @@ def test_a_bad_argument_is_one_line(argv, expected, capfd):
     assert error_lines(capfd) == [f"signals-read: {expected}"]
 
 
-def test_missing_credentials_are_one_line(monkeypatch, capfd):
-    monkeypatch.delenv("GOOGLE_API_KEY")
+@pytest.mark.parametrize("key", [None, "", " "], ids=["unset", "empty", "blank"])
+def test_missing_credentials_are_one_line(key, monkeypatch, capfd):
+    if key is None:
+        monkeypatch.delenv("GOOGLE_API_KEY")
+    else:
+        monkeypatch.setenv("GOOGLE_API_KEY", key)
 
     assert read(FakeGemini(found())) == 2
 

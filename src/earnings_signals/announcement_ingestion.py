@@ -54,6 +54,8 @@ PERIOD_END_MARGIN = 8
 
 EASTERN = ZoneInfo("America/New_York")
 
+COMMAND = "signals-ingest-announcements"
+
 
 def main(
     argv: list[str] | None = None,
@@ -64,7 +66,7 @@ def main(
     """Ingest the given Companies' Earnings Releases. Tests serve the SEC's answers through
     `transport`."""
     parser = argparse.ArgumentParser(
-        prog="signals-ingest-announcements",
+        prog=COMMAND,
         description=f"Copy each Company's latest {QUARTERS} Earnings Releases from the SEC.",
     )
     parser.add_argument(
@@ -79,12 +81,27 @@ def main(
         settings = SecSettings()
     except ValidationError as error:
         for problem in error.errors():
-            _complain(explain(problem))
+            _complain(COMMAND, explain(problem))
         return 2
+    return ingest_announcements(
+        args.tickers, settings, transport=transport, request_gap=request_gap
+    )
+
+
+def ingest_announcements(
+    tickers: list[str],
+    settings: SecSettings,
+    *,
+    command: str = COMMAND,
+    transport: httpx.BaseTransport | None = None,
+    request_gap: float = SEC_REQUEST_GAP,
+) -> int:
+    """Store the latest Earnings Releases of `tickers`, or of both groups when it is empty, with a
+    line for each Company. Failures are printed under `command`'s name. Returns the exit code."""
     try:
         conn = db.connect(settings.database_url)
     except db.DatabaseUnreachable as error:
-        _complain(error)
+        _complain(command, error)
         return 2
     # Each release is kept as it is stored: a run takes minutes, and may be interrupted.
     conn.autocommit = True
@@ -93,30 +110,30 @@ def main(
         try:
             store.apply_schema(conn)
         except psycopg.Error as error:
-            _complain(f"the database refused the schema ({first_line(error)})")
+            _complain(command, f"the database refused the schema ({first_line(error)})")
             return 2
         try:
             listed = companies_by_ticker(sec)
         except IngestionFailure as error:
-            _complain(f"{error} for its tickers file, so nothing was ingested")
+            _complain(command, f"{error} for its tickers file, so nothing was ingested")
             return 1
         failed = False
-        for ticker in args.tickers or [t for group in Group for t in companies(group)]:
+        for ticker in tickers or [t for group in Group for t in companies(group)]:
             try:
                 outcome = _ingest(sec, conn, _company(listed, ticker))
             except IngestionFailure as error:
-                _complain(f"{ticker}: {error}")
+                _complain(command, f"{ticker}: {error}")
                 failed = True
                 continue
             print(f"{ticker}: {outcome.describe()}")
             for failure in outcome.failures:
-                _complain(f"{ticker}: {failure}")
+                _complain(command, f"{ticker}: {failure}")
                 failed = True
     return 1 if failed else 0
 
 
-def _complain(problem: object) -> None:
-    print(f"signals-ingest-announcements: {problem}", file=sys.stderr)
+def _complain(command: str, problem: object) -> None:
+    print(f"{command}: {problem}", file=sys.stderr)
 
 
 @dataclass

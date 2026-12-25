@@ -120,6 +120,18 @@ _Avoid_: Alpha, excess return, outperformance
 Said of an Earnings Call whose Call Reading was stored before the close at which the validation enters. A call that is not In Time is a backtest: nobody could have acted on its signals then.
 _Avoid_: Live, out of sample, real-time
 
+**New Call**:
+An Earnings Call whose reading would still be In Time if it were stored now. Its deadline is the close at which the validation enters.
+_Avoid_: Recent call, latest call, last night's call
+
+**Beta**:
+How much a share moved, on average, when its Peers moved by one percent, measured before the announcement.
+_Avoid_: Correlation, market beta, sensitivity
+
+**Check**:
+The Validation Report's main question asked again with one thing changed: a stricter baseline, or another way to compare with the Peers. It stands beside the main result and never replaces it.
+_Avoid_: Robustness test, scenario, variant
+
 **Earlier Outlook**:
 The outlook the Company gave before a guidance cut, quoted from the previous Earnings Call or the Earnings Release for the reader to compare. It never decides whether the signal counts.
 _Avoid_: Old guidance, consensus, estimate

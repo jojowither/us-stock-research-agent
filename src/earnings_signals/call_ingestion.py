@@ -9,7 +9,7 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -30,16 +30,19 @@ from earnings_signals.calls import (
     Turn,
     eastern_date,
     matching_result,
+    previous_quarter,
 )
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.signals import VALIDATED_FROM
+from earnings_signals.trading_calendar import in_time_deadline, is_new_call
 from stock_agent import db
 from stock_agent.db import Company
 from stock_agent.error_text import first_line
 from stock_agent.passing import Failure, database_passes, status_passes
 from stock_agent.settings import explain
 
+COMMAND = "signals-ingest-calls"
 URL = "https://www.alphavantage.co/query"
 TIMEOUT_SECONDS = 30.0
 # The free plan's limits: 25 requests a day, and one a second.
@@ -49,6 +52,8 @@ REQUEST_GAP = 1.2
 QUARTERS = {Group.VALIDATION: 4, Group.WATCH: 2}
 # A transcript can appear days after its call; a month later it is not coming.
 TRANSCRIPT_RECHECK_DAYS = 3
+# For a New Call, whose reading helps only until its deadline.
+NEW_CALL_RECHECK = timedelta(hours=3)
 TRANSCRIPT_EXPECTED_DAYS = 30
 EPS_RECHECK_DAYS = 7
 EPS_EXPECTED_DAYS = 60
@@ -79,6 +84,8 @@ class _Item:
     company: Company
     # None: the Company's EPS results.
     quarter: FiscalQuarter | None
+    # Whether a New Call needs it.
+    for_new_call: bool
 
     @property
     def name(self) -> str:
@@ -88,6 +95,17 @@ class _Item:
     def __str__(self) -> str:
         what = "EPS results" if self.quarter is None else f"{self.quarter} transcript"
         return f"{self.company.ticker}: {what}"
+
+
+@dataclass
+class _Work:
+    """What is missing."""
+
+    # The most useful first.
+    items: list[_Item] = field(default_factory=list)
+    # The New Calls whose transcript may have to be asked for again later today, so older work
+    # leaves a request for each.
+    awaited: set[tuple[str, FiscalQuarter]] = field(default_factory=set)
 
 
 @dataclass
@@ -109,7 +127,7 @@ def main(
 ) -> int:
     """Run one day's Ingestion. Tests replace the source and the clock."""
     parser = argparse.ArgumentParser(
-        prog="signals-ingest-calls",
+        prog=COMMAND,
         description="Copy earnings call transcripts and EPS results from Alpha Vantage, for "
         "the quarters signals-ingest-announcements has stored.",
     )
@@ -121,30 +139,40 @@ def main(
     )
     parser.add_argument(
         "--limit",
-        type=_request_count,
+        type=count_argument,
         default=DAILY_REQUESTS,
         metavar="N",
         help="most requests to make today, earlier runs' included (default: %(default)s, the "
         "free plan's daily limit)",
     )
     args = parser.parse_args(argv)
-    try:
-        result = ingest_calls(
+    return print_result(
+        lambda: ingest_calls(
             args.tickers, limit=args.limit, transport=transport, request_gap=request_gap, now=now
-        )
+        ),
+        COMMAND,
+    )
+
+
+def print_result(ingest: Callable[[], CallIngestion], command: str) -> int:
+    """Run `ingest` and print what it did, its failures under `command`'s name. Returns the exit
+    code."""
+    try:
+        result = ingest()
     except Failure as error:
-        print(f"signals-ingest-calls: {error}", file=sys.stderr)
+        print(f"{command}: {error}", file=sys.stderr)
         return 2 if error.setup else 1
     if result.summary:
         print(result.summary)
     for failure in result.failures:
-        print(f"signals-ingest-calls: {failure}", file=sys.stderr)
+        print(f"{command}: {failure}", file=sys.stderr)
     if any(failure.setup for failure in result.failures):
         return 2
     return 1 if result.failures else 0
 
 
-def _request_count(text: str) -> int:
+def count_argument(text: str) -> int:
+    """A command's --limit."""
     count = int(text)
     if count < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
@@ -158,15 +186,18 @@ def ingest_calls(
     transport: httpx.BaseTransport | None = None,
     request_gap: float = REQUEST_GAP,
     now: datetime | None = None,
+    settings: CallIngestSettings | None = None,
+    dry_run: bool = False,
 ) -> CallIngestion:
     """Fetch and store missing items, the most useful first, until `limit` requests were made
-    today (US Eastern), earlier runs' included. Raises Failure when nothing could be tried;
-    what fails later is in the result."""
+    today (US Eastern), earlier runs' included. A dry run only sums up which items those are, and
+    needs the tables to exist. Raises Failure when nothing could be tried; what fails later is in
+    the result."""
     # httpx logs each request's URL, which holds the API key.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     now = now or datetime.now(UTC)
     try:
-        settings = CallIngestSettings()
+        settings = settings or CallIngestSettings()
     except ValidationError as error:
         problems = "; ".join(explain(problem) for problem in error.errors())
         raise Failure(problems, setup=True) from None
@@ -178,7 +209,8 @@ def ingest_calls(
     result = CallIngestion()
     with conn:
         try:
-            store.apply_schema(conn)
+            if not dry_run:
+                store.apply_schema(conn)
         except psycopg.Error as error:
             raise Failure(
                 f"the database refused the schema ({first_line(error)})",
@@ -196,6 +228,9 @@ def ingest_calls(
                 f"the database could not list the missing calls ({first_line(error)})",
                 passing=database_passes(error),
             ) from error
+        if dry_run:
+            result.summary = "" if work is None else _planned(work, allowance)
+            return result
         key = settings.alpha_vantage_key.get_secret_value().strip()
         with httpx.Client(transport=transport, timeout=TIMEOUT_SECONDS) as http:
             source = _AlphaVantage(http, key, request_gap)
@@ -211,10 +246,11 @@ def ingest_calls(
 
 def _plan(
     conn: psycopg.Connection, tickers: list[str], now: datetime, result: CallIngestion
-) -> list[_Item] | None:
-    """The missing items, the most useful first; None when no Company could be planned."""
+) -> _Work | None:
+    """The missing items; None when no Company could be planned."""
     wanted = list(dict.fromkeys(ticker.strip().upper() for ticker in tickers))
     ranked: list[tuple[_Place, _Item]] = []
+    awaited: set[tuple[str, FiscalQuarter]] = set()
     planned = False
     for ticker in wanted or [ticker for group in Group for ticker in companies(group)]:
         group = group_of(ticker)
@@ -224,7 +260,9 @@ def _plan(
         company = db.find_company(conn, ticker)
         try:
             announcements = store.find_announcements(conn, ticker)
-            due = _missing_from(conn, company, group, announcements, now) if company else []
+            due, unstored = (
+                _missing_from(conn, company, group, announcements, now) if company else ([], set())
+            )
         except ValidationError as error:
             # Its text quotes the row, and a row can hold a release's words.
             result.failures.append(
@@ -233,6 +271,10 @@ def _plan(
                     "store it again"
                 )
             )
+            planned = True
+            continue
+        except Failure as error:
+            result.failures.append(Failure(f"{ticker}: {error}"))
             planned = True
             continue
         if company is None or not announcements:
@@ -248,21 +290,23 @@ def _plan(
             continue
         planned = True
         ranked += due
+        awaited |= unstored
     if not planned and not wanted:
         raise Failure(
             "no announcements are stored yet; run `uv run signals-ingest-announcements` first"
         )
     # Stable, so Companies keep the groups' order within a rank.
     ranked.sort(key=lambda entry: entry[0])
-    return [item for _, item in ranked] if planned else None
+    return _Work([item for _, item in ranked], awaited) if planned else None
 
 
-# The order of work. A newest call is read against its previous one, so both come before
-# anything older.
+# The order of work, first for New Calls and then for the rest. A newest call is read against
+# its previous one, so both come before anything older.
 _TRANSCRIPT_RANKS = {Group.VALIDATION: (0, 1, 5, 6), Group.WATCH: (2, 3)}
 _EPS_RANK = 4
-# Whether the item failed before, when it was last asked for if so, and its rank.
-type _Place = tuple[bool, datetime, int]
+# Whether no New Call needs the item, whether it failed before, when it was last asked for if so,
+# and its rank.
+type _Place = tuple[bool, bool, datetime, int]
 _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
@@ -272,55 +316,98 @@ def _missing_from(
     group: Group,
     announcements: list[Announcement],
     now: datetime,
-) -> list[tuple[_Place, _Item]]:
-    """The Company's due items, each with its place in the order of work."""
+) -> tuple[list[tuple[_Place, _Item]], set[tuple[str, FiscalQuarter]]]:
+    """The Company's due items, each with its place in the order of work, and its New Calls
+    whose transcript a later run today may still have to ask for."""
     history = store.request_history(conn, company.ticker)
     checks = store.transcript_checks(conn, company.ticker)
     newest_first = announcements[::-1][: QUARTERS[group]]
-    items = [
-        (rank, _Item(company, announcement.fiscal_quarter))
-        for rank, announcement in zip(_TRANSCRIPT_RANKS[group], newest_first, strict=False)
-        if _transcript_is_due(checks.get(announcement.fiscal_quarter), announcement, now)
+    # Without a release, the date is that of the 10-Q or 10-K, and the deadline is not known.
+    new = [
+        call
+        for call in newest_first
+        if call.release_text.strip() and is_new_call(call.announced_at, now)
     ]
+    new_quarters = {call.fiscal_quarter for call in new}
+    # A New Call is read only once its previous call was asked for.
+    needed = new_quarters | {previous_quarter(quarter) for quarter in new_quarters}
+    stored = {quarter for quarter, (found, _) in checks.items() if found}
+    items: list[tuple[int, _Item]] = []
+    for rank, announcement in zip(_TRANSCRIPT_RANKS[group], newest_first, strict=False):
+        quarter = announcement.fiscal_quarter
+        if _transcript_is_due(
+            checks.get(quarter), announcement, now, is_new=quarter in new_quarters
+        ):
+            items.append((rank, _Item(company, quarter, for_new_call=quarter in needed)))
     if group is Group.VALIDATION:
         results = store.find_eps_results(conn, company.ticker)
         asked = history.get(store.EPS_ITEM)
-        if _eps_is_due(results, asked.last_answered if asked else None, announcements, now):
-            items.append((_EPS_RANK, _Item(company, None)))
-    return [
+        answered = asked.last_answered if asked else None
+        if _eps_is_due(results, answered, announcements, now):
+            for_new_call = _eps_is_due(results, answered, new, now)
+            items.append((_EPS_RANK, _Item(company, None, for_new_call)))
+    due = [
         (_place(history, item, rank), item)
         for rank, item in items
-        if _back_off_is_over(history.get(item.name), now)
+        if _back_off_is_over(history.get(item.name), now, item.for_new_call)
     ]
+    due_quarters = {item.quarter for _, item in due}
+    awaited = set()
+    for call in new:
+        quarter = call.fiscal_quarter
+        if quarter in stored:
+            continue
+        check, past = checks.get(quarter), history.get(quarter)
+        asked = [moment for moment in (check and check[1], past and past.last_asked) if moment]
+        # One that is due is asked for in this run.
+        last_asked = now if quarter in due_quarters else max(asked, default=now)
+        last_use = min(_next_midnight(now), in_time_deadline(call.announced_at))
+        if last_asked + NEW_CALL_RECHECK < last_use:
+            awaited.add((company.ticker, quarter))
+    return due, awaited
+
+
+def _next_midnight(now: datetime) -> datetime:
+    """When Alpha Vantage counts a new day's requests."""
+    return datetime.combine(eastern_date(now) + timedelta(days=1), datetime.min.time(), EASTERN)
 
 
 def _place(history: dict[str, store.RequestHistory], item: _Item, rank: int) -> _Place:
-    """Items that failed before go after every other, so they cannot use up each day, and the
-    one asked for longest ago goes first, so that none of them stops every run before the rest."""
+    """New Calls' items go first. In each part, items that failed before go after every other, so
+    they cannot use up each day, and the one asked for longest ago goes first, so that none of them
+    stops every run before the rest."""
+    older = not item.for_new_call
     asked, unreached = history.get(item.name), history.get(item.name + UNREACHED)
     failed = (asked is not None and asked.failures_since > 0) or (
         unreached is not None and unreached.failures_since >= UNREACHED_SUSPECT
     )
     if not failed:
-        return (False, _NEVER, rank)
-    return (True, max(past.last_asked for past in (asked, unreached) if past is not None), rank)
+        return (older, False, _NEVER, rank)
+    last_asked = max(past.last_asked for past in (asked, unreached) if past is not None)
+    return (older, True, last_asked, rank)
 
 
-def _back_off_is_over(asked: store.RequestHistory | None, now: datetime) -> bool:
+def _back_off_is_over(
+    asked: store.RequestHistory | None, now: datetime, for_new_call: bool
+) -> bool:
     if asked is None or asked.failures_since == 0:
         return True
+    if for_new_call:
+        return now - asked.last_asked >= NEW_CALL_RECHECK
     wait = BACK_OFF_DAYS[min(asked.failures_since, len(BACK_OFF_DAYS)) - 1]
     return _days_since(asked.last_asked, now) >= wait
 
 
 def _transcript_is_due(
-    check: tuple[bool, datetime] | None, announcement: Announcement, now: datetime
+    check: tuple[bool, datetime] | None, announcement: Announcement, now: datetime, *, is_new: bool
 ) -> bool:
     if check is None:
         return True
     found, asked_at = check
     if found or now - announcement.announced_at >= timedelta(days=TRANSCRIPT_EXPECTED_DAYS):
         return False
+    if is_new:
+        return now - asked_at >= NEW_CALL_RECHECK
     return _days_since(asked_at, now) >= TRANSCRIPT_RECHECK_DAYS
 
 
@@ -354,6 +441,36 @@ def _days_since(moment: datetime, now: datetime) -> int:
     return (eastern_date(now) - eastern_date(moment)).days
 
 
+def _planned(work: _Work, allowance: int) -> str:
+    """What a run would ask for now, if the source still had no transcript of a New Call."""
+    chosen: list[_Item] = []
+    kept = ""
+    for item in work.items[:allowance]:
+        left = allowance - len(chosen)
+        if _is_kept(item, left, work):
+            kept = f"; {_kept(left, work)}"
+            break
+        chosen.append(item)
+    items = f": {', '.join(map(str, chosen))}" if chosen else ""
+    return (
+        f"Would ask Alpha Vantage for {len(chosen)} of {len(work.items)} missing items, with "
+        f"{allowance} of today's requests left{items}{kept}"
+    )
+
+
+def _is_kept(item: _Item, left: int, work: _Work) -> bool:
+    """Whether the `left` requests of today are kept from the item."""
+    return not item.for_new_call and left <= len(work.awaited)
+
+
+def _kept(left: int, work: _Work) -> str:
+    calls = len(work.awaited)
+    return (
+        f"kept {left} request{'' if left == 1 else 's'} for {calls} new "
+        f"call{'' if calls == 1 else 's'} whose transcript is still missing"
+    )
+
+
 class _Outcome(Enum):
     TRANSCRIPT = auto()
     NO_TRANSCRIPT = auto()
@@ -364,20 +481,23 @@ class _Outcome(Enum):
 def _work_through(
     conn: psycopg.Connection,
     source: _AlphaVantage,
-    work: list[_Item],
+    work: _Work,
     allowance: int,
     now: datetime,
     failures: list[Failure],
 ) -> str:
-    """Fetch and store the first `allowance` items, adding to `failures`. Returns the
+    """Fetch and store the first items, at most `allowance`, adding to `failures`. Returns the
     summary."""
-    if not work:
+    if not work.items:
         return "nothing to fetch: every transcript and EPS result due by now was asked for"
     done: Counter[_Outcome] = Counter()
     stopped = "" if allowance else "today's requests are already made; "
     without_eps: list[str] = []
     unreached = 0
-    for item in work[:allowance]:
+    for made, item in enumerate(work.items[:allowance]):
+        if _is_kept(item, allowance - made, work):
+            stopped = f"{_kept(allowance - made, work)}; "
+            break
         try:
             outcome = _fetch(conn, source, item, now)
         except _DailyLimit:
@@ -395,9 +515,11 @@ def _work_through(
             continue
         unreached = 0
         done[outcome] += 1
+        if item.quarter is not None and outcome is _Outcome.TRANSCRIPT:
+            work.awaited.discard((item.company.ticker, item.quarter))
         if outcome is _Outcome.NO_EPS_RESULTS:
             without_eps.append(item.company.ticker)
-    remaining = len(work) - done.total()
+    remaining = len(work.items) - done.total()
     days = math.ceil(remaining / DAILY_REQUESTS)
     absent_eps = (
         f"; Alpha Vantage has no EPS results for {', '.join(without_eps)}" if without_eps else ""

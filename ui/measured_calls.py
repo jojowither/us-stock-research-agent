@@ -4,6 +4,7 @@ import csv
 import io
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,17 @@ RULES = {
     "baseline_plus_signals": "Numbers + signals",
     "signals_only": "Signals only",
 }
+# Two of the checks, and the calls' returns as each of them counts them.
+WITHOUT_ANNOUNCING = "Without announcing peers"
+BETA_ADJUSTED = "Adjusted for beta"
+# Every kind of signal the API knows: each has its CSV columns, found or not.
+SIGNAL_KINDS = (
+    "guidance_cut",
+    "cautious_tone",
+    "customer_delay",
+    "milestone_delay",
+    "funding_pressure",
+)
 
 
 @dataclass(frozen=True)
@@ -34,6 +46,12 @@ class Peer:
 
 
 @dataclass(frozen=True)
+class Eps:
+    reported: Decimal
+    estimated: Decimal
+
+
+@dataclass(frozen=True)
 class MeasuredCall:
     ticker: str
     fiscal_quarter: str
@@ -43,6 +61,18 @@ class MeasuredCall:
     # None while its days are not over, or without a price it needs.
     secondary: Horizon | None
     peers: list[Peer]
+    # The main horizon's relative return computed in two other ways; None with too few peers or
+    # prices for it.
+    relative_without_announcing: float | None
+    beta: float | None
+    relative_beta_adjusted: float | None
+    # Each kind found, and whether it was new in the call.
+    signals: dict[str, bool]
+    # None when no result is stored.
+    eps: Eps | None
+    release_guidance: str
+    reaction: float
+    reaction_vs_peers: float
     caution_score: int
     avoided_by: list[str]
     read_at: datetime
@@ -79,6 +109,23 @@ def parse_horizon(body: dict[str, Any]) -> Horizon:
     )
 
 
+def parse_signals(body: list[dict[str, Any]]) -> dict[str, bool]:
+    """A kind found more than once is new when one of them is, as the caution score counts it."""
+    found: dict[str, bool] = {}
+    for signal in body:
+        kind = str(signal["kind"])
+        if kind not in SIGNAL_KINDS:
+            raise ValueError(f"unknown kind of signal: {kind}")
+        found[kind] = found.get(kind, False) or bool(signal["new_in_call"])
+    return found
+
+
+def parse_eps(body: dict[str, Any] | None) -> Eps | None:
+    if body is None:
+        return None
+    return Eps(Decimal(str(body["reported"])), Decimal(str(body["estimated"])))
+
+
 def parse_measured_call(body: dict[str, Any]) -> MeasuredCall:
     secondary = body["secondary"]
     return MeasuredCall(
@@ -91,6 +138,14 @@ def parse_measured_call(body: dict[str, Any]) -> MeasuredCall:
         peers=[
             Peer(str(p["ticker"]), float(p["percent"]), bool(p["announced"])) for p in body["peers"]
         ],
+        relative_without_announcing=number(body["relative_without_announcing"]),
+        beta=number(body["beta"]),
+        relative_beta_adjusted=number(body["relative_beta_adjusted"]),
+        signals=parse_signals(body["signals"]),
+        eps=parse_eps(body["eps"]),
+        release_guidance=str(body["release_guidance"]),
+        reaction=float(body["reaction"]),
+        reaction_vs_peers=float(body["reaction_vs_peers"]),
         caution_score=int(body["caution_score"]),
         avoided_by=[str(rule) for rule in body["avoided_by"]],
         read_at=datetime.fromisoformat(body["read_at"]),
@@ -98,6 +153,15 @@ def parse_measured_call(body: dict[str, Any]) -> MeasuredCall:
         opening_gap=number(body["opening_gap"]),
         cost_percent=number(body["cost_percent"]),
     )
+
+
+def signal_columns(call: MeasuredCall) -> dict[str, bool]:
+    """Two columns of each kind, so that a model can use them as they are."""
+    columns = {}
+    for kind in SIGNAL_KINDS:
+        columns[f"signal_{kind}"] = kind in call.signals
+        columns[f"signal_{kind}_new"] = call.signals.get(kind, False)
+    return columns
 
 
 def csv_row(call: MeasuredCall) -> dict[str, object]:
@@ -112,11 +176,20 @@ def csv_row(call: MeasuredCall) -> dict[str, object]:
         "return_percent": call.main.own,
         "peers_mean_percent": call.main.peers_mean,
         "relative_percent": call.main.relative,
+        "relative_without_announcing_percent": call.relative_without_announcing,
+        "beta": call.beta,
+        "relative_beta_adjusted_percent": call.relative_beta_adjusted,
         "later_trading_days": later and later.trading_days,
         "later_exit_day": later and later.exit_day,
         "later_return_percent": later and later.own,
         "later_peers_mean_percent": later and later.peers_mean,
         "later_relative_percent": later and later.relative,
+        "eps_reported": call.eps and f"{call.eps.reported:f}",
+        "eps_estimated": call.eps and f"{call.eps.estimated:f}",
+        "release_guidance": call.release_guidance,
+        "reaction_percent": call.reaction,
+        "reaction_vs_peers_percent": call.reaction_vs_peers,
+        **signal_columns(call),
         "caution_score": call.caution_score,
         **{f"avoided_by_{rule}": rule in call.avoided_by for rule in RULES},
         "read_at": call.read_at.isoformat(),
@@ -145,9 +218,13 @@ def show_measured_calls(calls: list[MeasuredCall]) -> None:
         return
     st.caption(
         "Returns run from the entry day's close and are in percent, relative to the peers. The "
+        "two columns after the main return compare the same days in another way: without the peers "
+        "that announced their own results meanwhile, and with the peers' mean multiplied by beta, "
+        "how much the share usually moves when its peers move by 1%. The "
         "opening gap is the move from the last close before the announcement to the next open, "
         "which nobody trading after the news could get. “None”: the days are "
-        "not over yet, or a price or volume is not stored."
+        "not over yet, a price or volume is not stored, or there are too few peers or prices to "
+        "compare with. The CSV file also holds the numbers each rule decided on."
     )
     after = f"After {calls[0].main.trading_days} days"
     later_days = next((c.secondary.trading_days for c in calls if c.secondary), None)
@@ -159,6 +236,8 @@ def show_measured_calls(calls: list[MeasuredCall]) -> None:
                 "Call": f"{call.ticker} {call.fiscal_quarter}",
                 "Announced": call.announced,
                 after: call.main.relative,
+                WITHOUT_ANNOUNCING: call.relative_without_announcing,
+                BETA_ADJUSTED: call.relative_beta_adjusted,
                 "Avoided by": call.avoided_because_of,
                 "Score": call.caution_score,
                 "In time": "Yes" if call.in_time else "No",
@@ -173,6 +252,8 @@ def show_measured_calls(calls: list[MeasuredCall]) -> None:
         column_config={
             "Call": st.column_config.Column(pinned=True),
             after: percent,
+            WITHOUT_ANNOUNCING: percent,
+            BETA_ADJUSTED: percent,
             later: percent,
             "Opening gap": percent,
             "Cost": st.column_config.NumberColumn(format="%.2f"),

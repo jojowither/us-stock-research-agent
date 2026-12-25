@@ -2,6 +2,7 @@
 formula was fixed on 2026-12-24, before it was computed on any call (ADR 0008)."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from math import sqrt
 from statistics import median, stdev
@@ -14,11 +15,32 @@ WINDOW_DAYS = 20
 FIXED_PERCENT = 0.05
 
 
+@dataclass(frozen=True)
+class TradingCost:
+    """What one position costs, and how large it is for the share."""
+
+    percent: float
+    # The position in percent of the median daily volume in dollars: the formula means little
+    # when this is large.
+    share_of_volume: float
+
+
 def trading_cost(
     trading_days: Sequence[date], prices: Mapping[date, DailyPrice], last_close: date
 ) -> float | None:
-    """The cost in percent, from the 20 Trading Days that end with `last_close`; None when a
-    price or a volume is missing on any of them."""
+    """The cost of the Validation Report's position, in percent; None as in `cost_of`."""
+    cost = cost_of(POSITION_USD, trading_days, prices, last_close)
+    return None if cost is None else cost.percent
+
+
+def cost_of(
+    position_usd: int,
+    trading_days: Sequence[date],
+    prices: Mapping[date, DailyPrice],
+    last_close: date,
+) -> TradingCost | None:
+    """The cost from the 20 Trading Days that end with `last_close`; None when a price or a
+    volume is missing on any of them."""
     end = trading_days.index(last_close) + 1
     # One close more than days: the first day's return needs the close before it.
     window = [prices.get(day) for day in trading_days[max(0, end - WINDOW_DAYS - 1) : end]]
@@ -36,4 +58,7 @@ def trading_cost(
         float((day.adjusted_close / before.adjusted_close - 1) * 100)
         for before, day in zip(known, known[1:], strict=False)
     ]
-    return FIXED_PERCENT + 2 * stdev(returns) * sqrt(POSITION_USD / daily_volume)
+    share = position_usd / daily_volume
+    return TradingCost(
+        percent=FIXED_PERCENT + 2 * stdev(returns) * sqrt(share), share_of_volume=share * 100
+    )
