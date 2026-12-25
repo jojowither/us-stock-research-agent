@@ -140,6 +140,10 @@ _Avoid_: Recent call, latest call, last night's call
 An Earnings Call that is not announced yet, listed by a day estimated from the same quarter's announcement a year ago. The day is usually right within a week, and is never an announced date.
 _Avoid_: Scheduled call, upcoming earnings date, New Call (that one is announced)
 
+**Expectation**:
+What the developer wrote down of a Coming Call before its announcement: the results against the Company's own outlook, the tone of the new one, and how sure they are. A changed mind adds another; the last one before the results may have been out counts, and a later one is late.
+_Avoid_: Prediction, forecast, bet, estimate (that is the analysts')
+
 **Beta**:
 How much a share moved, on average, when its Peers moved by one percent, measured before the announcement.
 _Avoid_: Correlation, market beta, sensitivity

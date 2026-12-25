@@ -1,5 +1,6 @@
 """The API's earnings signals endpoints: stored Call Readings and the Validation Report, read
-from Postgres without calling a model."""
+from Postgres without calling a model, and the log of what the developer expected, the one thing
+that is written."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,6 +15,14 @@ from pydantic import BaseModel, Field, ValidationError
 from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.coming_calls import ComingCalls, find_coming_calls
+from earnings_signals.expectations import (
+    ExpectationLog,
+    ExpectedCall,
+    NewExpectation,
+    NotComing,
+    add_expectation,
+    find_expectations,
+)
 from earnings_signals.groups import Group, companies, group_of, industry_of
 from earnings_signals.listed_calls import (
     CompanyCall,
@@ -24,6 +33,7 @@ from earnings_signals.listed_calls import (
     listed_calls,
     stored_company,
 )
+from earnings_signals.local_only import LocalRoute
 from earnings_signals.published import PublishedNumbers, published_numbers
 from earnings_signals.readings import find_transcript, instructions_hash
 from earnings_signals.signals import FLAG_SCORE, VALIDATED_MODEL, WEIGHTS, SignalKind
@@ -233,6 +243,35 @@ def signals_router(database_url: str) -> APIRouter:
         what is known from its last quarter."""
         with _earnings_tables(database_url) as conn:
             return find_coming_calls(conn, datetime.now(UTC))
+
+    own_log = APIRouter(route_class=LocalRoute)
+
+    @own_log.get("/expectations")
+    def expectations() -> ExpectationLog:
+        """What the developer wrote down before each announcement, with every entry, and what
+        came."""
+        with _earnings_tables(database_url) as conn:
+            return find_expectations(conn)
+
+    @own_log.post(
+        "/expectations",
+        status_code=201,
+        responses={
+            403: {"description": "Sent from another website, or not to this machine's own name."},
+            409: {"description": "The call is announced already, or not among the coming ones."},
+            415: {"description": "Not sent as application/json."},
+        },
+    )
+    def write_expectation(new: NewExpectation) -> ExpectedCall:
+        """Add an entry for a coming call, at the server's time. None is ever changed or removed:
+        a changed mind is another entry."""
+        with _earnings_tables(database_url) as conn:
+            try:
+                return add_expectation(conn, new, datetime.now(UTC))
+            except NotComing as error:
+                raise HTTPException(409, str(error)) from error
+
+    router.include_router(own_log)
 
     @router.get("/validation", responses={404: {"description": "No validation computed yet."}})
     def validation() -> ValidationReport:

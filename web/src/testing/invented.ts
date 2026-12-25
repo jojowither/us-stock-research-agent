@@ -4,6 +4,8 @@ import type {
   CallSignal,
   ComingCall,
   ComingCalls,
+  ExpectedCall,
+  JudgedExpectation,
   LatestCalls,
   ListedCall,
   PublishedNumbers,
@@ -159,6 +161,32 @@ export function comingCalls(changes: Partial<ComingCalls> = {}): ComingCalls {
     calls: [comingCall()],
     without_estimate: [],
     not_listed: [],
+    ...changes,
+  };
+}
+
+/** An entry that counts, written two days before `comingCall`'s estimated day. */
+export function entry(changes: Partial<JudgedExpectation> = {}): JudgedExpectation {
+  return {
+    results: "above",
+    next_outlook: "worse",
+    confidence: "medium",
+    note: "",
+    written_at: "2027-01-24T01:00:00Z",
+    standing: "counts",
+    ...changes,
+  };
+}
+
+/** What was expected of `comingCall`, which is not announced yet. */
+export function expectedCall(changes: Partial<ExpectedCall> = {}): ExpectedCall {
+  return {
+    ticker: "KAT",
+    name: "Kestrel Air Taxi",
+    group: "validation",
+    fiscal_quarter: "2026Q4",
+    entries: [entry()],
+    call: null,
     ...changes,
   };
 }

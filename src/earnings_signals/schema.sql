@@ -109,14 +109,28 @@ CREATE TABLE IF NOT EXISTS earnings.release_reading_log (
     PRIMARY KEY (cik, fiscal_quarter, read_at)
 );
 
--- The logs prove when a signal existed, so the database itself refuses to change them, whoever
--- asks. This stops a mistake, not an owner who drops the trigger first.
+-- What the developer expected of a call, written down before it was announced. The server sets the
+-- time; expectations.py decides which entry counts.
+CREATE TABLE IF NOT EXISTS earnings.expectations (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cik bigint NOT NULL REFERENCES companies (cik),
+    fiscal_quarter text NOT NULL,
+    results text NOT NULL,
+    next_outlook text NOT NULL,
+    confidence text NOT NULL,
+    note text NOT NULL CHECK (char_length(note) <= 500),
+    written_at timestamptz NOT NULL
+);
+
+-- The logs prove when a signal or an expectation existed, so the database itself refuses to change
+-- them, whoever asks. This stops a mistake, not an owner who drops the trigger first.
 DO $$
 DECLARE
     log regclass;
 BEGIN
     FOREACH log IN ARRAY ARRAY[
-        'earnings.call_reading_log', 'earnings.release_reading_log'
+        'earnings.call_reading_log', 'earnings.release_reading_log',
+        'earnings.expectations'
     ]::regclass[] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_trigger WHERE tgrelid = log AND tgname = 'only_adds_rows'

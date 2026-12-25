@@ -4,7 +4,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [react()],
   // In development the API runs on its own port; built, it serves these files itself.
-  server: { proxy: { "/signals": "http://localhost:8000" } },
+  // It keeps the page's own host, since the API takes no entry from a page of another origin.
+  server: { proxy: { "/signals": { target: "http://localhost:8000", changeOrigin: false } } },
   test: {
     environment: "jsdom",
     setupFiles: "src/testing/setup.ts",

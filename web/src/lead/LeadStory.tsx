@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { type LatestCalls, type ListedCall, useApi } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
+import { ExpectedOfCall } from "../expectations/ExpectedOfCall";
 import { ReadingNotes } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { TimelinessTag } from "../TimelinessTag";
@@ -95,6 +96,7 @@ export function LeadStory(props: LeadStoryProps) {
               positionUsd={positionUsd}
               previousScore={call.previous_score}
             />
+            <ExpectedOfCall ticker={call.ticker} quarter={call.fiscal_quarter} />
           </div>
         </div>
       </section>

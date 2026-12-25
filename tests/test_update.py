@@ -703,7 +703,7 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
 
     assert sec.requests
     captured = capsys.readouterr()
-    assert captured.out.startswith("Backed up 13 tables, ")
+    assert captured.out.startswith("Backed up 14 tables, ")
     # The stand-in, of the same day.
     assert captured.err == (
         f"signals-update: old backups that cannot be read were kept: {backup_name(NOW)}\n"

@@ -20,6 +20,13 @@ from psycopg.conninfo import make_conninfo
 from signals_fixtures import as_before_the_logs, change_log
 
 from earnings_signals import store
+from earnings_signals.expectations import (
+    Confidence,
+    NewExpectation,
+    NextOutlook,
+    ResultsExpected,
+    save_expectation,
+)
 from stock_agent import backup, db
 from stock_agent.backup import to_keep
 from stock_agent.facts import Filing
@@ -52,6 +59,15 @@ def filled(earnings_database, transcript, announcement, eps_result, reading) -> 
         store.save_announcement(conn, 1, announcement)
         store.save_eps_results(conn, 1, [eps_result], NOW)
         store.save_reading(conn, 1, reading, NOW)
+        expected = NewExpectation(
+            ticker="NVDA",
+            fiscal_quarter="2027Q4",
+            results=ResultsExpected.ABOVE,
+            next_outlook=NextOutlook.SAME,
+            confidence=Confidence.LOW,
+            note="Made up.",
+        )
+        save_expectation(conn, 1, expected, NOW)
         store.log_request(conn, 1, "2027Q3", NOW, answered=True)
         passage = db.StoredPassage("1A", 0, "Chipco faces risks.", "key", [0.5] * 768)
         db.save_passages(conn, 1, "0000000001-26-000002", FILING, [passage])
@@ -173,6 +189,12 @@ def test_a_backup_restores_every_table_and_the_labels(filled, folder, restored, 
     assert run("restore", NAME) == 0
 
     assert contents(restored) == before
+    assert before["earnings.expectations"]
+    with (
+        psycopg.connect(restored) as conn,
+        pytest.raises(psycopg.errors.RaiseException, match="never changed or deleted"),
+    ):
+        conn.execute("DELETE FROM earnings.expectations")
     assert contents(filled) == before
     assert Path("local-restored/labels.yaml").read_text() == SHEET
     assert Path("local-restored/deep/key.yaml").read_text() == "made-up: key\n"

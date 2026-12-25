@@ -17,10 +17,15 @@ export interface ComingCardProps {
   headingId: string;
   isOpen: boolean;
   toggle: () => void;
+  /** What the developer has written down so far, in a few words. */
+  expectation?: string;
+  /** Stands at the end of the details, and keeps what was typed in it while they are closed. */
+  children?: ReactNode;
 }
 
 /** One Company, short enough to scan nine of them; what stands behind it opens below. */
-export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingCardProps) {
+export function ComingCard(props: ComingCardProps) {
+  const { call, weights, headingId, isOpen, toggle, expectation, children } = props;
   const detailsId = useId();
   const { last_call, fiscal_quarter, past_reactions } = call;
   // Without a reading there is little to say, and in the season most of the page is such cards.
@@ -36,6 +41,7 @@ export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingC
           {call.ticker}, {readable(call.industry)}, {fiscal_quarter}
         </p>
         {call.group === "watch" && <p className="timely">Watch group, not validated</p>}
+        {expectation && <p className="coming-ticker">{expectation}</p>}
       </div>
       <dl>
         <Part name="when" label="When">
@@ -71,6 +77,7 @@ export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingC
       </button>
       <div id={detailsId} className="coming-details" hidden={!isOpen}>
         {isOpen && <ComingDetails call={call} weights={weights} />}
+        {children}
       </div>
     </article>
   );
