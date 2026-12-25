@@ -127,14 +127,20 @@ def eps_basis(source_eps: Decimal | None, reading: ReleaseReading | None) -> Eps
     if source_eps is None or reading is None:
         return EpsBasis.NOT_KNOWN
 
-    def is_source(own: Amount | None) -> bool:
-        return own is not None and abs(own.value - source_eps) <= EPS_ROUNDING
-
-    is_gaap, is_non_gaap = is_source(reading.eps_gaap), is_source(reading.eps_non_gaap)
-    if is_gaap and is_non_gaap:
-        return EpsBasis.BOTH
-    if is_gaap or is_non_gaap:
-        return EpsBasis.GAAP if is_gaap else EpsBasis.NON_GAAP
+    distances = {
+        basis: abs(own.value - source_eps)
+        for basis, own in (
+            (EpsBasis.GAAP, reading.eps_gaap),
+            (EpsBasis.NON_GAAP, reading.eps_non_gaap),
+        )
+        if own is not None and abs(own.value - source_eps) <= EPS_ROUNDING
+    }
+    if distances:
+        if reading.eps_gaap and reading.eps_non_gaap:
+            if reading.eps_gaap.value == reading.eps_non_gaap.value:
+                return EpsBasis.BOTH
+        nearest = [basis for basis, apart in distances.items() if apart == min(distances.values())]
+        return nearest[0] if len(nearest) == 1 else EpsBasis.NOT_KNOWN
     # Every release gives a GAAP figure, but not every one a non-GAAP figure.
     if reading.eps_gaap is None or FigureName.EPS_NON_GAAP in reading.refused:
         return EpsBasis.NOT_KNOWN

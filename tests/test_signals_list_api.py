@@ -87,6 +87,12 @@ def stored_call(earnings_database, reading, announcement):
         store.save_announcement(conn, 1, announcement)
 
 
+@pytest.fixture
+def reading(reading, announcement):
+    """Made with the release that is stored."""
+    return reading.model_copy(update={"release_accession": announcement.accession_number})
+
+
 def both() -> list[dict]:
     """NVDA's call from the list and from the Company's own answer."""
     return [listed("newest")["calls"][0], get("/signals/calls/NVDA").json()[0]]
@@ -205,6 +211,20 @@ def test_a_corrected_release_puts_its_release_reading_out_of_date(
         store.save_announcement(conn, 1, corrected)
 
     assert [call["release"]["read_at"] for call in both()] == [None, None]
+
+
+def test_a_call_reading_of_a_release_replaced_since_says_nothing_about_the_new_one(
+    stored_call, announcement, release_reading
+):
+    corrected = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_announcement(conn, 1, corrected)
+    assert [call["release"]["outlook"] for call in both()] == ["not_known"] * 2
+
+    new = release_reading.model_copy(update={"release_accession": corrected.accession_number})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, new)
+    assert [call["release"]["outlook"] for call in both()] == ["none"] * 2
 
 
 def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_database):

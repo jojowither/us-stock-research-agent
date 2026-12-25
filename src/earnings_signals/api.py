@@ -172,8 +172,8 @@ class LatestCalls(BaseModel):
         description="The kinds of signal every reading looks for, found or not."
     )
     hand_check: store.HandCheck | None = Field(
-        description="How many signals a person found missing in the readings that the validated "
-        "model made under the current instructions; null: not measured."
+        description="What a person found missing in the readings that the validated model made "
+        "under the current instructions; null: not measured."
     )
     unreadable: int = Field(description="Readings left out: made in an older format.")
     calls: list[ListedCall] = Field(
@@ -203,6 +203,8 @@ class StoredReadings:
     """What a query for some Companies' readings found."""
 
     calls: list[ReadCall]
+    # Those of `calls`, by the Company's current ticker.
+    readings: dict[tuple[Ticker, FiscalQuarter], CallReading]
     # Every quarter that is announced or read.
     rows: list[store.QuarterRow]
     # The Company of each reading whose stored shape is not this version's.
@@ -216,7 +218,7 @@ class StoredReadings:
 def _find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadings:
     """Every read call of `tickers`, by ticker, newest quarter first."""
     rows = store.announced_or_read_quarters(conn, tickers)
-    found = StoredReadings([], rows, [], {}, set())
+    found = StoredReadings([], {}, rows, [], {}, set())
     for row in rows:
         found.newest.setdefault(row.ticker, row)
         if row.announced_at is not None:
@@ -229,6 +231,7 @@ def _find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadin
             found.unreadable.append(row.ticker)
         else:
             found.calls.append(_read_call(row, row.read_at, reading))
+            found.readings[row.ticker, reading.fiscal_quarter] = reading
     return found
 
 
@@ -303,7 +306,9 @@ def _listed_calls(
                 previous_flagged=None if previous is None else previous.flagged,
                 transcript_requests=transcript_requests(history, quarter),
                 published=published,
-                release=company.release_numbers(quarter, call, published),
+                release=company.release_numbers(
+                    quarter, found.readings.get((ticker, quarter)), published
+                ),
             )
         )
     return sorted(listed, key=_rank)
@@ -321,16 +326,17 @@ class _Company:
         return next((a for a in self.announcements if a.fiscal_quarter == quarter), None)
 
     def release_numbers(
-        self, quarter: FiscalQuarter, call: ReadCall | None, published: PublishedNumbers
+        self, quarter: FiscalQuarter, call: CallReading | None, published: PublishedNumbers
     ) -> ReleaseNumbers:
         """What is known of the quarter's release; `call` is None when it is not read."""
         announcement = self.announcement(quarter)
+        accession = None if announcement is None else announcement.accession_number
+        # Read without the release, or with one replaced since, it says nothing of this one; the
+        # validation leaves such a call out.
+        is_of_it = call is not None and call.had_release and call.release_accession == accession
         return release_numbers(
-            current_reading(
-                self.release_readings.get(quarter),
-                None if announcement is None else announcement.accession_number,
-            ),
-            None if call is None or not call.had_release else call.release_guidance,
+            current_reading(self.release_readings.get(quarter), accession),
+            call.release_guidance if call is not None and is_of_it else None,
             None if published.eps is None else published.eps.reported,
         )
 
@@ -454,7 +460,11 @@ def signals_router(database_url: str) -> APIRouter:
                     **call.model_dump(),
                     in_time=_in_time(call, published),
                     published=published,
-                    release=company.release_numbers(call.fiscal_quarter, call, published),
+                    release=company.release_numbers(
+                        call.fiscal_quarter,
+                        found.readings[ticker, call.fiscal_quarter],
+                        published,
+                    ),
                 )
             )
         return calls

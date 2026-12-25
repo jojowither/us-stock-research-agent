@@ -138,6 +138,9 @@ class ReleaseReading(BaseModel):
             raise ValueError("year is neither the reported quarter's Fiscal Year nor the next one")
         if not self.gives_outlook and (self.next_quarter or self.year):
             raise ValueError("there is an outlook, so gives_outlook must be true")
+        of_an_outlook = [n for n in self.refused if n.startswith(("next_quarter_", "year_"))]
+        if self.gives_outlook is False and of_an_outlook:
+            raise ValueError("an outlook was refused, so gives_outlook must be null, not false")
         if both := [name for name in self.refused if self.figure(name) is not None]:
             raise ValueError(f"refused, but there: {', '.join(both)}")
         return self

@@ -379,7 +379,7 @@ export interface components {
             calls: number;
             /**
              * Missed
-             * @description Signals that these calls have and the readings do not.
+             * @description Kinds of signal that these calls have and their readings lack, each kind counted once a call.
              */
             missed: number;
             /**
@@ -470,7 +470,7 @@ export interface components {
              * @description The kinds of signal every reading looks for, found or not.
              */
             looked_for: components["schemas"]["SignalKind"][];
-            /** @description How many signals a person found missing in the readings that the validated model made under the current instructions; null: not measured. */
+            /** @description What a person found missing in the readings that the validated model made under the current instructions; null: not measured. */
             hand_check: components["schemas"]["HandCheck"] | null;
             /**
              * Unreadable
