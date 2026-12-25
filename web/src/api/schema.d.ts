@@ -46,6 +46,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/signals/calls/{ticker}/{fiscal_quarter}/shape": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Shape Of Call
+         * @description The shape of one call's text, for a waveform: height is how long the sentences are,
+         *     shade is whether somebody speaks at length, and a mark is a new warning. It is drawn from
+         *     the stored transcript, not from sound, and holds none of its words. Without a Call
+         *     Reading, or with one in an older format, nothing is marked.
+         */
+        get: operations["shape_of_call_signals_calls__ticker___fiscal_quarter__shape_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/signals/validation": {
         parameters: {
             query?: never;
@@ -146,6 +169,14 @@ export interface components {
              */
             cost_percent: number | null;
         };
+        /** CallShape */
+        CallShape: {
+            /**
+             * Slices
+             * @description The call from start to end in 72 slices of equally many words. In a shorter call, neighbouring slices share a word.
+             */
+            slices: components["schemas"]["CallSlice"][];
+        };
         /** CallSignal */
         CallSignal: {
             kind: components["schemas"]["SignalKind"];
@@ -165,6 +196,27 @@ export interface components {
             lowered?: components["schemas"]["OutlookItem"] | null;
             /** @description For a guidance_cut that is new in the call only: the outlook the company gave before, quoted from the previous call or the release; null when neither has it. */
             earlier_outlook?: components["schemas"]["Evidence"] | null;
+        };
+        /**
+         * CallSlice
+         * @description One of the equally long pieces of a call.
+         */
+        CallSlice: {
+            /**
+             * Height
+             * @description The mean length in words of the sentences the slice's words belong to, scaled within the call: 0 is its slice with the shortest sentences, 1 the one with the longest. All are 0 when they are equally long.
+             */
+            height: number;
+            /**
+             * Long Speech
+             * @description The shade: true when most of the slice belongs to speeches of 250 words or more, false in the quick exchange of questions and answers.
+             */
+            long_speech: boolean;
+            /**
+             * New Warning
+             * @description Whether the slice holds words of a quote from this call for a Call Signal that is New in the Call.
+             */
+            new_warning: boolean;
         };
         /**
          * CallState
@@ -652,6 +704,52 @@ export interface operations {
                 };
             };
             /** @description The Company's calls are not read. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The earnings data cannot be read; `detail` says why. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    shape_of_call_signals_calls__ticker___fiscal_quarter__shape_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ticker: string;
+                fiscal_quarter: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallShape"];
+                };
+            };
+            /** @description No transcript, or a Company in neither group. */
             404: {
                 headers: {
                     [name: string]: unknown;
