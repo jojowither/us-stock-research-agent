@@ -122,6 +122,22 @@ CREATE TABLE IF NOT EXISTS earnings.expectations (
     written_at timestamptz NOT NULL
 );
 
+-- What a person answered about a call before the model's signals were shown: yes or no for each
+-- kind, and no word of the call. Locked like the logs of readings.
+CREATE TABLE IF NOT EXISTS earnings.blind_answers (
+    cik bigint NOT NULL REFERENCES companies (cik),
+    fiscal_quarter text NOT NULL,
+    -- Names the texts the person read.
+    texts_hash text NOT NULL,
+    answers jsonb NOT NULL,
+    -- When the sheet that asked was written: later ones hold only readings made after it.
+    exported_at timestamptz NOT NULL,
+    locked_at timestamptz NOT NULL,
+    -- Of the columns above, the Company's aside.
+    answers_hash text NOT NULL,
+    PRIMARY KEY (cik, fiscal_quarter)
+);
+
 -- The logs prove when a signal or an expectation existed, and the reports what was found and
 -- decided, so the database itself refuses to change them, whoever asks. This stops a mistake, not
 -- an owner who drops the trigger first.
@@ -131,7 +147,8 @@ DECLARE
 BEGIN
     FOREACH log IN ARRAY ARRAY[
         'earnings.call_reading_log', 'earnings.release_reading_log',
-        'earnings.validation_reports', 'earnings.expectations'
+        'earnings.validation_reports', 'earnings.expectations',
+        'earnings.blind_answers'
     ]::regclass[] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_trigger WHERE tgrelid = log AND tgname = 'only_adds_rows'
@@ -234,33 +251,6 @@ BEGIN
             ADD COLUMN flagged integer NOT NULL,
             ADD COLUMN flagged_agreed integer NOT NULL,
             ADD COLUMN added integer NOT NULL;
-    END IF;
-END
-$$;
-
--- What a person answered about a call before the model's signals were shown: yes or no for each
--- kind, and no word of the call. Locked like the logs of readings, by the same trigger.
-CREATE TABLE IF NOT EXISTS earnings.blind_answers (
-    cik bigint NOT NULL REFERENCES companies (cik),
-    fiscal_quarter text NOT NULL,
-    -- Names the texts the person read.
-    texts_hash text NOT NULL,
-    answers jsonb NOT NULL,
-    locked_at timestamptz NOT NULL,
-    -- Of the columns above, the Company's aside.
-    answers_hash text NOT NULL,
-    PRIMARY KEY (cik, fiscal_quarter)
-);
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT FROM pg_trigger
-        WHERE tgrelid = 'earnings.blind_answers'::regclass AND tgname = 'only_adds_rows'
-    ) THEN
-        CREATE TRIGGER only_adds_rows
-            BEFORE UPDATE OR DELETE OR TRUNCATE ON earnings.blind_answers
-            FOR EACH STATEMENT EXECUTE FUNCTION earnings.refuse_change();
     END IF;
 END
 $$;

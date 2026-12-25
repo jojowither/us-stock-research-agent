@@ -359,6 +359,7 @@ def locked(quarter: str = "2027Q3") -> LockedAnswers:
         fiscal_quarter=quarter,
         texts_hash="abc",
         answers={kind: KindAnswer(in_call=True, new=False) for kind in SignalKind},
+        exported_at=NOW,
         locked_at=NOW,
     )
 
@@ -396,6 +397,7 @@ def test_a_call_is_locked_once_and_a_batch_wholly_or_not_at_all(earnings_databas
         "answers = jsonb_set(answers, '{guidance_cut,new}', 'true')",
         "locked_at = locked_at - interval '1 day'",
         "texts_hash = 'other'",
+        "exported_at = exported_at - interval '1 day'",
     ],
 )
 def test_locked_answers_changed_behind_the_trigger_are_noticed(change, earnings_database):

@@ -524,15 +524,19 @@ def lock_answers(conn: psycopg.Connection, answers: Sequence[LockedAnswers]) -> 
             conn.execute(
                 """
                 INSERT INTO earnings.blind_answers (
-                    cik, fiscal_quarter, texts_hash, answers, locked_at, answers_hash
+                    cik, fiscal_quarter, texts_hash, answers, exported_at, locked_at,
+                    answers_hash
                 )
-                VALUES ((SELECT cik FROM companies WHERE ticker = %s), %s, %s, %s, %s, %s)
+                VALUES (
+                    (SELECT cik FROM companies WHERE ticker = %s), %s, %s, %s, %s, %s, %s
+                )
                 """,
                 (
                     locked.ticker,
                     locked.fiscal_quarter,
                     locked.texts_hash,
                     Jsonb(locked.model_dump(mode="json")["answers"]),
+                    locked.exported_at,
                     locked.locked_at,
                     locked.digest,
                 ),
@@ -540,14 +544,15 @@ def lock_answers(conn: psycopg.Connection, answers: Sequence[LockedAnswers]) -> 
 
 
 def locked_answers(conn: psycopg.Connection) -> dict[CallKey, LockedAnswers]:
-    """Every locked blind answer. Raises Failure for one that no longer matches its hash."""
+    """Every locked blind answer. Raises Failure for one that this version cannot read, or that no
+    longer matches its hash."""
     if not _exists(conn, "earnings.blind_answers"):
         return {}
     with conn.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
             """
-            SELECT c.ticker, a.fiscal_quarter, a.texts_hash, a.answers, a.locked_at,
-                   a.answers_hash
+            SELECT c.ticker, a.fiscal_quarter, a.texts_hash, a.answers, a.exported_at,
+                   a.locked_at, a.answers_hash
             FROM earnings.blind_answers a JOIN companies c USING (cik)
             ORDER BY c.ticker, a.fiscal_quarter
             """
@@ -555,7 +560,14 @@ def locked_answers(conn: psycopg.Connection) -> dict[CallKey, LockedAnswers]:
     found = {}
     for row in rows:
         digest = row.pop("answers_hash")
-        locked = LockedAnswers.model_validate(row)
+        try:
+            locked = LockedAnswers.model_validate(row)
+        except ValidationError:
+            raise Failure(
+                f"the locked answers of {row['ticker']} {row['fiscal_quarter']} do not have the "
+                "form this version reads, for example because the kinds of signal have changed "
+                "since; use the version that locked them"
+            ) from None
         if locked.digest != digest:
             raise Failure(
                 f"the locked answers of {locked.ticker} {locked.fiscal_quarter} no longer match "

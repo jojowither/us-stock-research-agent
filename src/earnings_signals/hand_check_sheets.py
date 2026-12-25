@@ -2,11 +2,14 @@
 the model answered, and the quotes sheet, written once the blind answers are locked."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Self
 
 import yaml
 from pydantic import (
+    AfterValidator,
+    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -18,7 +21,7 @@ from pydantic import (
 )
 
 from earnings_signals.calls import FiscalQuarter
-from earnings_signals.hand_check import KindAnswer
+from earnings_signals.hand_check import KindAnswer, with_every_kind
 from earnings_signals.signals import CallReading, Evidence, SignalKind
 from stock_agent.facts import Ticker
 
@@ -41,11 +44,12 @@ HOW_TO_FILL = """\
 # Not sure? Write no. Many calls have none of the five, so five times no is a normal answer.
 # Analysts' words do not count, and neither do standard legal warnings.
 #
-# The five kinds:
-#   guidance_cut      The company lowers or withdraws its own forecast.
-#                     Not: a forecast that is repeated, or a first one for a new period.
+# The five kinds. The company's "outlook" is what it says it expects for the coming months, for
+# example its sales next quarter:
+#   guidance_cut      The company lowers or withdraws its own outlook.
+#                     Not: an outlook that is repeated, or a first one for a new period.
 #   cautious_tone     Managers sound more careful about the future than before, but the
-#                     forecast stays. Not: a weak past quarter, or risks every company names.
+#                     outlook stays. Not: a weak past quarter, or risks every company names.
 #   customer_delay    Customers postpone, reduce or cancel orders or projects.
 #                     Not: a delay that is over, or slow sales with no word about customers.
 #   milestone_delay   A step of the company's own comes later than planned: a product launch,
@@ -53,8 +57,9 @@ HOW_TO_FILL = """\
 #   funding_pressure  Cash may run out, or the company must raise money to go on.
 #                     Not: money for share buybacks, or for buying another company.
 #
-# These calls are not a random sample: more of them than usual were flagged by the model. This
-# file does not say which.
+# The calls of the first export are not a random sample: more of them than usual were flagged by
+# the model. This file does not say which. Calls added later are drawn at random.
+# Leave the lines "call", "read" and "exported" as they are, and keep this file.
 #
 # When you are done:   uv run signals-label score
 # It locks every call that is filled in completely: after that its answers cannot be changed.
@@ -93,9 +98,9 @@ class SheetAnswer(BaseModel):
     new: YesNo
 
     @model_validator(mode="after")
-    def _new_needs_in_call(self) -> Self:
-        if self.in_call is False and self.new:
-            raise ValueError("what is not in the call cannot be new in it")
+    def _makes_sense(self) -> Self:
+        # Builds the KindAnswer, which refuses what contradicts itself.
+        _ = self.final
         return self
 
     @property
@@ -132,16 +137,9 @@ class _Entry(BaseModel):
 class BlindCall(_Entry):
     """One call of the blind sheet."""
 
-    answers: dict[SignalKind, SheetAnswer]
-
-    @field_validator("answers")
-    @classmethod
-    def _has_every_kind(
-        cls, answers: dict[SignalKind, SheetAnswer]
-    ) -> dict[SignalKind, SheetAnswer]:
-        if set(answers) != set(SignalKind):
-            raise ValueError("a kind is missing")
-        return answers
+    # When the call was put on the sheet.
+    exported: AwareDatetime
+    answers: Annotated[dict[SignalKind, SheetAnswer], AfterValidator(with_every_kind)]
 
     @property
     def final(self) -> dict[SignalKind, KindAnswer] | None:
@@ -179,13 +177,14 @@ class JudgedCall(_Entry):
         ]
 
 
-def blind_entry(call: str, texts: Path) -> str:
+def blind_entry(call: str, texts: Path, exported: datetime) -> str:
     """The lines for one call, with nothing answered."""
     width = max(map(len, SignalKind)) + 2
     return "\n".join(
         [
             f"- call: {call}",
             "  " + yaml.safe_dump({"read": str(texts)}, allow_unicode=True, width=10_000).strip(),
+            f"  exported: {exported.isoformat(sep=' ')}",
             "  answers:",
             *(f"    {f'{kind}:':<{width}}{{in_call: , new: }}" for kind in SignalKind),
             "",
@@ -283,6 +282,8 @@ def _explain_entry(raw: object, loc: tuple[int | str, ...], message: str) -> str
     match loc[1:]:
         case ("call", *_):
             return f"{where}: call must be a ticker and a fiscal quarter, like NVDA 2027Q3"
+        case ("exported", *_):
+            return f"{where}: exported must stay as `signals-label export` wrote it"
         case ("answers", kind, *_) if kind in list(SignalKind):
             return (
                 f"{where}: {kind} must look like {{in_call: yes, new: no}}, with a space after "

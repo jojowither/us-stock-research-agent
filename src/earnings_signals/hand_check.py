@@ -7,8 +7,16 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from math import comb
+from typing import Annotated, Self
 
-from pydantic import AwareDatetime, BaseModel, Field, computed_field
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    Field,
+    computed_field,
+    model_validator,
+)
 
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.signals import (
@@ -28,8 +36,20 @@ class KindAnswer(BaseModel):
     """A person's answer about one kind of signal in one call."""
 
     in_call: bool
-    # New in the Call; False when the call does not have it.
+    # New in the Call.
     new: bool
+
+    @model_validator(mode="after")
+    def _only_what_is_in_the_call_is_new(self) -> Self:
+        if self.new and not self.in_call:
+            raise ValueError("what is not in the call cannot be new in it")
+        return self
+
+
+def with_every_kind[Answer](answers: dict[SignalKind, Answer]) -> dict[SignalKind, Answer]:
+    if set(answers) != set(SignalKind):
+        raise ValueError("a kind is missing")
+    return answers
 
 
 type Answers = Mapping[SignalKind, KindAnswer]
@@ -41,7 +61,8 @@ class LockedAnswers(BaseModel):
     ticker: Ticker
     fiscal_quarter: FiscalQuarter
     texts_hash: str
-    answers: dict[SignalKind, KindAnswer]
+    answers: Annotated[dict[SignalKind, KindAnswer], AfterValidator(with_every_kind)]
+    exported_at: AwareDatetime
     locked_at: AwareDatetime
 
     @property
@@ -51,6 +72,7 @@ class LockedAnswers(BaseModel):
             "fiscal_quarter": self.fiscal_quarter,
             "texts_hash": self.texts_hash,
             "answers": self.model_dump(mode="json")["answers"],
+            "exported_at": self.exported_at.astimezone(UTC).isoformat(),
             "locked_at": self.locked_at.astimezone(UTC).isoformat(),
         }
         return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
@@ -61,7 +83,7 @@ class HandCheck(BaseModel):
 
     calls: int = Field(
         description="Calls a person judged before seeing the model's signals. They were not "
-        "chosen at random: every flagged call is sought out."
+        "chosen at random: the first ones hold every call that was flagged then."
     )
     agreed: int = Field(
         description="Of these, the calls where the person's answers and the reading lead to the "
@@ -157,7 +179,8 @@ def agreement_report(calls: Sequence[CheckedCall], check: HandCheck) -> str:
         f"  calls the model flags:          {_share(check.flagged_agreed, check.flagged)}",
         "  calls the model does not flag:  "
         + _share(check.agreed - check.flagged_agreed, check.calls - check.flagged),
-        "Flagged calls were sought out, so the first line is not the share in all calls.",
+        "Flagged calls were sought out for the first sheet, so the first line is not the share in "
+        "all calls.",
     ]
     if check.flagged < MIN_FLAGGED:
         lines.append(

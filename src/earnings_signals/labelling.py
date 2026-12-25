@@ -63,15 +63,16 @@ def main(argv: list[str] | None = None, *, labels: Path = DEFAULT_LABELS) -> int
     )
     commands = parser.add_subparsers(dest="command", required=True)
     export = commands.add_parser(
-        "export", help=f"write the sheet to fill in, {labels}, or add calls to it"
+        "export",
+        help=f"write the sheet to fill in, {labels}, or add calls read since the last export",
     )
     export.add_argument(
         "--count",
         type=int,
         default=DEFAULT_COUNT,
         metavar="N",
-        help="calls to have in all, those done included (default: %(default)s); more are taken "
-        "where the sheet would otherwise show which calls are flagged",
+        help="calls to have in all, those done included (default: %(default)s); the first export "
+        "takes more where the sheet would otherwise show which calls are flagged",
     )
     export.add_argument(
         "--quarter",
@@ -112,11 +113,15 @@ class _Texts:
         return " ".join(self.key)
 
     def path(self, labels: Path) -> Path:
-        # With the hash, so that a sheet says which version of the texts it is about.
-        return labels.parent / CALLS_FOLDER / f"{'-'.join(self.key)}-{self.hash}.txt"
+        return _texts_path(labels, self.key, self.hash)
 
     def are_those_of(self, call: BlindCall, labels: Path) -> bool:
         return Path(call.read).name == self.path(labels).name
+
+
+def _texts_path(labels: Path, key: CallKey, texts_hash: str) -> Path:
+    # With the hash, so that a sheet says which version of the texts it is about.
+    return labels.parent / CALLS_FOLDER / f"{'-'.join(key)}-{texts_hash}.txt"
 
 
 def _export(labels: Path, count: int, quarter: FiscalQuarter | None) -> str:
@@ -126,10 +131,13 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None) -> str:
     sheet = _read(labels) if labels.exists() else None
     calls = [] if sheet is None else _parsed(parse_blind_sheet, sheet, labels)
     on_sheet = {call.key: call for call in calls}
+    now = datetime.now(UTC)
 
     def query(conn: psycopg.Connection) -> tuple[_Sample, list[_Texts], list[_Texts]]:
         locked = store.locked_answers(conn)
-        sample = _sample(conn, count, quarter, on_sheet.keys() | locked.keys())
+        exports = [call.exported for call in calls] + [a.exported_at for a in locked.values()]
+        done = on_sheet.keys() | locked.keys()
+        sample = _sample(conn, count, quarter, done, max(exports, default=None))
         still_open = [_texts(conn, key) for key in on_sheet if key not in locked]
         return sample, still_open, [_texts(conn, _key(reading)) for reading in sample.added]
 
@@ -138,23 +146,23 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None) -> str:
     changed = [t for t in still_open if not t.are_those_of(on_sheet[t.key], labels)]
     for texts in changed:
         text = text.replace(on_sheet[texts.key].read, str(texts.path(labels)))
-    text = with_entries(text, [blind_entry(t.call, t.path(labels)) for t in added])
+    text = with_entries(text, [blind_entry(t.call, t.path(labels), now) for t in added])
     if added or changed:
         # Before the person's file is replaced: it must still be one that can be read.
         _parsed(parse_blind_sheet, text, labels)
     _write({texts.path(labels): texts.content for texts in [*still_open, *added]})
     if added or changed:
         _write({labels: text})
-    lines = [
-        f"Added {_calls(len(added))} to {labels}. Fill it in, then run `uv run signals-label score`"
-        if added
-        else "There is no call to add."
-    ]
-    if sample.in_all < count:
+    else:
+        raise Failure(sample.note)
+    lines = []
+    if added:
         lines.append(
-            f"That makes {_calls(sample.in_all)}, fewer than {count}: every reading there is. Run "
-            "this again when there are more."
+            f"Added {_calls(len(added))} to {labels}. Fill it in, then run "
+            "`uv run signals-label score`"
         )
+    if sample.note:
+        lines.append(sample.note)
     if changed:
         lines.append(
             f"The texts of {_names(t.key for t in changed)} have changed since they were "
@@ -166,12 +174,16 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None) -> str:
 @dataclass(frozen=True)
 class _Sample:
     added: list[CallReading]
-    # With the calls that were on the sheet or locked before.
-    in_all: int
+    # How they were chosen, or why there are none. Never says anything about flags.
+    note: str
 
 
 def _sample(
-    conn: psycopg.Connection, count: int, quarter: FiscalQuarter | None, done: Collection[CallKey]
+    conn: psycopg.Connection,
+    count: int,
+    quarter: FiscalQuarter | None,
+    done: Collection[CallKey],
+    last_export: datetime | None,
 ) -> _Sample:
     """The readings to add, among those that count."""
     eligible = {
@@ -192,10 +204,12 @@ def _sample(
         # The validation leaves out a call read without one of its texts, and the call is read
         # again when that text arrives.
         complete = reading.had_previous_call and reading.had_release
-        if chosen.counts and (complete or quarter is not None):
-            readings.append(reading)
-        else:
+        if not chosen.counts or not (complete or quarter is not None):
             some_do_not_count = True
+        elif last_export is None or (chosen.read_at > last_export and key not in done):
+            readings.append(reading)
+    if last_export is not None:
+        return _later_sample(readings, count, quarter, done, last_export)
     if not readings:
         which = f" for {quarter}" if quarter else ""
         if some_do_not_count:
@@ -207,12 +221,35 @@ def _sample(
             f"no readings of the Validation Group are stored yet{which}; make them with "
             "`uv run signals-read`"
         )
-    done = [key for key in done if quarter in (None, key[1])]
-    added = choose([r for r in readings if _key(r) not in done], count - len(done))
-    return _Sample(added, len(done) + len(added))
+    added = choose_first(readings, count)
+    if len(added) >= count:
+        return _Sample(added, "")
+    return _Sample(
+        added,
+        f"That is fewer than {count}: every reading there is. Run this again when there are more.",
+    )
 
 
-def choose(readings: Sequence[CallReading], count: int) -> list[CallReading]:
+def _later_sample(
+    readings: Sequence[CallReading],
+    count: int,
+    quarter: FiscalQuarter | None,
+    done: Collection[CallKey],
+    last_export: datetime,
+) -> _Sample:
+    """`readings` are those made since the last export."""
+    since = f"since the last export ({last_export.astimezone(UTC):%Y-%m-%d %H:%M} UTC)"
+    if not readings:
+        return _Sample([], f"nothing to add: no reading that can be used was made {since}")
+    room = count - sum(quarter in (None, key[1]) for key in done)
+    if room < 1:
+        return _Sample([], f"nothing to add: {count} calls are done or on the sheet; raise --count")
+    added = choose_later(readings, room)
+    how = "all of them" if len(added) == len(readings) else "drawn at random"
+    return _Sample(added, f"Only readings made {since} were looked at: {how}.")
+
+
+def choose_first(readings: Sequence[CallReading], count: int) -> list[CallReading]:
     """Every flagged reading, and others at random up to `count`; in random order, the same each
     time. At least as many others as flagged ones, as far as there are any: a person who is given
     only flagged calls knows the model's answer."""
@@ -224,6 +261,13 @@ def choose(readings: Sequence[CallReading], count: int) -> list[CallReading]:
     chosen = flagged + pick.sample(others, min(wanted, len(others)))
     pick.shuffle(chosen)
     return chosen
+
+
+def choose_later(readings: Sequence[CallReading], count: int) -> list[CallReading]:
+    """Up to `count` at random, whatever they say. The first export took every flagged reading, so
+    a later one that sought them again, or drew from what was left, would give them away."""
+    readings = sorted(readings, key=_key)
+    return random.Random(SEED).sample(readings, min(count, len(readings)))
 
 
 def _key(reading: CallReading) -> CallKey:
@@ -333,6 +377,7 @@ def _lock(
                 fiscal_quarter=quarter,
                 texts_hash=texts.hash,
                 answers=answers,
+                exported_at=call.exported,
                 locked_at=now,
             )
         )
@@ -395,9 +440,7 @@ def _judge_quotes(
         )
     there = {call.key for call in quotes}
     entries = [
-        quotes_entry(
-            " ".join(key), _Texts(key, locked[key].texts_hash, "").path(labels), call.reading
-        )
+        quotes_entry(" ".join(key), _texts_path(labels, key, locked[key].texts_hash), call.reading)
         for key, call in checked.items()
         if key not in there and call.reading.signals
     ]
