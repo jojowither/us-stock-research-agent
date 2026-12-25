@@ -109,14 +109,16 @@ CREATE TABLE IF NOT EXISTS earnings.release_reading_log (
     PRIMARY KEY (cik, fiscal_quarter, read_at)
 );
 
--- The logs prove when a signal existed, so the database itself refuses to change them, whoever
--- asks. This stops a mistake, not an owner who drops the trigger first.
+-- The logs prove when a signal existed, and the reports what was found and decided, so the
+-- database itself refuses to change them, whoever asks. This stops a mistake, not an owner who
+-- drops the trigger first.
 DO $$
 DECLARE
     log regclass;
 BEGIN
     FOREACH log IN ARRAY ARRAY[
-        'earnings.call_reading_log', 'earnings.release_reading_log'
+        'earnings.call_reading_log', 'earnings.release_reading_log',
+        'earnings.validation_reports'
     ]::regclass[] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_trigger WHERE tgrelid = log AND tgname = 'only_adds_rows'
