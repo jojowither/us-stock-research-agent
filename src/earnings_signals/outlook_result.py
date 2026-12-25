@@ -28,6 +28,8 @@ class NoResult(StrEnum):
     OUTLOOK_REFUSED = "outlook_refused"
     # That outlook was too far from the quarter it was given in (`next_quarter_not_compared`).
     SCOPE_CHANGED = "scope_changed"
+    # The release before has no known revenue to tell that by.
+    SCOPE_NOT_CHECKED = "scope_not_checked"
     # There is no Release Reading of the quarter's own release.
     RESULT_NOT_READ = "result_not_read"
     RESULT_REFUSED = "result_refused"
@@ -64,14 +66,14 @@ class FigureResult(BaseModel):
         "smaller loss than expected is `above`. Null for the reason in `not_compared`."
     )
     percent_from_midpoint: float | None = Field(
-        description="For revenue: from the middle of the outlook to the reported figure. Null "
-        "also when that middle is zero."
+        description="For revenue: from the middle of the outlook to the reported figure."
     )
     usd_from_midpoint: Decimal | None = Field(description="The same for EPS, in US dollars.")
     not_compared: NoResult | None = Field(
         description="`outlook_refused` and `result_refused`: the figure did not match its quote. "
         "`scope_changed`: the outlook was more than 40% above or below the quarter it was given "
-        "in. `result_not_read`: there is no reading of the quarter's own release. "
+        "in. `scope_not_checked`: the release before has no known revenue above zero, so that "
+        "cannot be told. `result_not_read`: there is no reading of the quarter's own release. "
         "`not_in_release`: none was found there; EPS on the other basis does not count."
     )
 
@@ -152,6 +154,8 @@ def _figure_result(
     # Of revenue, but another scope has another EPS too.
     if next_quarter_not_compared(before):
         return result(why=NoResult.SCOPE_CHANGED)
+    if before.revenue is None or not before.revenue.value:
+        return result(why=NoResult.SCOPE_NOT_CHECKED)
     if now is None:
         return result(why=NoResult.RESULT_NOT_READ)
     if reported is None:
@@ -162,8 +166,8 @@ def _figure_result(
     difference = reported.value - expected.midpoint
     match name:
         case FigureName.REVENUE:
-            middle = expected.midpoint
-            return result(against, percent=float(difference * 100 / middle) if middle else None)
+            # Not zero: that is too far from any revenue to get here.
+            return result(against, percent=float(difference * 100 / expected.midpoint))
         case FigureName.EPS_GAAP | FigureName.EPS_NON_GAAP:
             return result(against, dollars=difference)
         case _:

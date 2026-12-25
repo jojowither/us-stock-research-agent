@@ -553,7 +553,7 @@ export interface components {
             against: components["schemas"]["ResultAgainst"] | null;
             /**
              * Percent From Midpoint
-             * @description For revenue: from the middle of the outlook to the reported figure. Null also when that middle is zero.
+             * @description For revenue: from the middle of the outlook to the reported figure.
              */
             percent_from_midpoint: number | null;
             /**
@@ -561,7 +561,7 @@ export interface components {
              * @description The same for EPS, in US dollars.
              */
             usd_from_midpoint: string | null;
-            /** @description `outlook_refused` and `result_refused`: the figure did not match its quote. `scope_changed`: the outlook was more than 40% above or below the quarter it was given in. `result_not_read`: there is no reading of the quarter's own release. `not_in_release`: none was found there; EPS on the other basis does not count. */
+            /** @description `outlook_refused` and `result_refused`: the figure did not match its quote. `scope_changed`: the outlook was more than 40% above or below the quarter it was given in. `scope_not_checked`: the release before has no known revenue above zero, so that cannot be told. `result_not_read`: there is no reading of the quarter's own release. `not_in_release`: none was found there; EPS on the other basis does not count. */
             not_compared: components["schemas"]["NoResult"] | null;
         };
         /**
@@ -849,7 +849,7 @@ export interface components {
          * @description Why one figure is not compared.
          * @enum {string}
          */
-        NoResult: "outlook_refused" | "scope_changed" | "result_not_read" | "result_refused" | "not_in_release";
+        NoResult: "outlook_refused" | "scope_changed" | "scope_not_checked" | "result_not_read" | "result_refused" | "not_in_release";
         /**
          * NoResults
          * @description Why there is no outlook to compare anything with.

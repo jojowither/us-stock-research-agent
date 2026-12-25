@@ -52,6 +52,28 @@ def expecting(low: str = "95", high: str = "105", **changes: object) -> ReleaseR
     return release("2027Q2", **fields | changes)
 
 
+def test_an_outlook_whose_scope_cannot_be_checked_is_not_compared():
+    outlook = Outlook(
+        period="2027Q3",
+        revenue=RevenueRange(low=Decimal(95), high=Decimal(105), quote=BEFORE),
+        eps_gaap=Range(low=Decimal("0.1"), high=Decimal("0.2"), quote=BEFORE),
+    )
+    refused = expecting(revenue=None, next_quarter=outlook, refused=[FigureName.REVENUE])
+    absent = expecting(revenue=None, next_quarter=outlook)
+    # Any outlook is infinitely far from a revenue of zero.
+    zero = expecting(revenue=RevenueAmount(value=Decimal(0), quote=BEFORE), next_quarter=outlook)
+
+    for before in (refused, absent, zero):
+        figures = of(before, reporting("100", eps_gaap=eps("0.15"))).figures
+
+        assert [f.not_compared for f in figures] == [NoResult.SCOPE_NOT_CHECKED] * 2
+        assert [(f.against, f.percent_from_midpoint, f.usd_from_midpoint) for f in figures] == [
+            (None, None, None)
+        ] * 2
+        assert [f.reported for f in figures] == [100, Decimal("0.15")]
+        assert all(f.expected for f in figures)
+
+
 def expecting_eps(low: str, high: str, basis: str = "eps_gaap") -> ReleaseReading:
     eps = Range(low=Decimal(low), high=Decimal(high), quote=BEFORE)
     return expecting(next_quarter=Outlook.model_validate({"period": "2027Q3", basis: eps}))
@@ -155,12 +177,6 @@ def test_every_figure_of_the_outlook_is_compared():
     ]
 
 
-def test_a_midpoint_of_zero_gives_no_percentage():
-    figure = only(of(expecting("0", "0", revenue=None), reporting("5")))
-
-    assert (figure.against, figure.percent_from_midpoint) == (ResultAgainst.ABOVE, None)
-
-
 def test_a_refused_result_is_not_known_rather_than_not_given():
     figure = only(of(expecting(), reporting(None, refused=[FigureName.REVENUE])))
 
@@ -253,6 +269,7 @@ def test_a_first_quarter_follows_the_fourth_of_the_year_before():
     before = release(
         "2026Q4",
         gives_outlook=True,
+        revenue=RevenueAmount(value=Decimal(100), quote=BEFORE),
         next_quarter=Outlook(
             period="2027Q1",
             revenue=RevenueRange(low=Decimal(95), high=Decimal(105), quote=BEFORE),

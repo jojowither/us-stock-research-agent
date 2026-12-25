@@ -287,6 +287,7 @@ def quarter_before(earnings_database, announcement, release_reading):
             "fiscal_quarter": quarter,
             "release_accession": accession,
             "gives_outlook": True,
+            "revenue": RevenueAmount(value=Decimal(90), quote="Made up before."),
             "next_quarter": outlook,
         }
         with psycopg.connect(earnings_database) as conn:

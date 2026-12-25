@@ -31,6 +31,11 @@ export function resultLines(quarter: string, result: OutlookResult | null): Line
           },
         ]
       : []),
+    ...(figures.some((figure) => figure.not_compared === "scope_not_checked")
+      ? [
+          `No revenue above zero is known for ${before}, so nobody can tell whether the outlook had the same scope`,
+        ]
+      : []),
     ...figures.map(bothSides),
     `Outlook from the release of ${before}`,
   ];

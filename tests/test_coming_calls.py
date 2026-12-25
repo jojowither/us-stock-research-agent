@@ -356,6 +356,7 @@ def test_an_unread_last_call_is_set_against_the_outlook_before_it(
     before = {
         "fiscal_quarter": "2026Q2",
         "gives_outlook": True,
+        "revenue": RevenueAmount(value=Decimal(98), quote="Made up."),
         "next_quarter": Outlook(period="2026Q3", revenue=expected),
         "release_accession": "2-2026Q2",
     }

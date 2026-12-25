@@ -62,13 +62,6 @@ test("a single figure has no middle, and one that was met no difference", () => 
   ]);
 });
 
-test("a middle of zero gives no percentage", () => {
-  const zero = { low: "0", high: "0", quote: "Made up." };
-  expect(lines({ ...revenueAbove, expected: zero, percent_from_midpoint: null })[1]).toBe(
-    "Revenue USD 43 million, expected USD 0",
-  );
-});
-
 test.each<[string, FigureResult, string]>([
   [
     "a refused outlook",
@@ -112,6 +105,15 @@ test("another scope is said once for all figures, and stressed", () => {
     },
     "Revenue USD 43 million, expected USD 38 to 42 million",
     "GAAP EPS -0.08, expected -0.12 to -0.10",
+    "Outlook from the release of 2026Q2",
+  ]);
+});
+
+test("an outlook whose scope cannot be checked shows both sides and the reason", () => {
+  expect(lines(uncompared(revenueAbove, "scope_not_checked"))).toEqual([
+    "Not compared",
+    "No revenue above zero is known for 2026Q2, so nobody can tell whether the outlook had the same scope",
+    "Revenue USD 43 million, expected USD 38 to 42 million",
     "Outlook from the release of 2026Q2",
   ]);
 });
