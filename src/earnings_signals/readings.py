@@ -3,6 +3,7 @@ what they were made with. Loads neither the model nor tracing, unlike `reading`.
 
 import hashlib
 import json
+from collections.abc import Mapping, Sequence, Set
 from importlib.resources import files
 from typing import Any, Self
 
@@ -18,9 +19,20 @@ from pydantic import (
 )
 
 from earnings_signals import store
-from earnings_signals.calls import Announcement, FiscalQuarter, StoredCall, Transcript, eastern_date
+from earnings_signals.calls import (
+    Announcement,
+    FiscalQuarter,
+    StoredCall,
+    Transcript,
+    eastern_date,
+    previous_quarter,
+)
+from earnings_signals.reading_log import ChosenReading, LoggedReading, choose_reading
+from earnings_signals.release_instructions import release_instructions_hash
+from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.signals import (
     VALIDATED_FROM,
+    VALIDATED_MODEL,
     CallReading,
     CallSignal,
     Evidence,
@@ -165,20 +177,49 @@ def can_be_validated(call: StoredCall) -> bool:
     return call.announced_at is not None and eastern_date(call.announced_at) >= VALIDATED_FROM
 
 
-def stored_readings(conn: psycopg.Connection) -> dict[tuple[str, str], CallReading | None]:
-    """Every stored Call Reading by ticker and Fiscal Quarter; None for one stored in an older
-    format, on which store.find_readings fails."""
-    rows = conn.execute(
-        "SELECT c.ticker, r.fiscal_quarter, r.reading "
-        "FROM earnings.readings r JOIN companies c USING (cik) ORDER BY 1, 2"
-    ).fetchall()
-    readings: dict[tuple[str, str], CallReading | None] = {}
-    for ticker, quarter, raw in rows:
-        try:
-            readings[ticker, quarter] = CallReading.model_validate(raw)
-        except ValidationError:
-            readings[ticker, quarter] = None
-    return readings
+def chosen_call_readings(
+    conn: psycopg.Connection, tickers: list[str] | None = None, *, model: str = VALIDATED_MODEL
+) -> dict[store.CallKey, ChosenReading[CallReading]]:
+    """The Call Reading that counts for each read call of `tickers`, or of all Companies, by ticker
+    and Fiscal Quarter; see `reading_log.choose_reading` for when none does."""
+    log = store.call_reading_log(conn, tickers)
+    return _chosen(
+        log,
+        store.release_accessions(conn, tickers),
+        model,
+        instructions_hash(),
+        store.calls_with_transcript(conn, tickers),
+    )
+
+
+def chosen_release_readings(
+    conn: psycopg.Connection, tickers: list[str] | None = None, *, model: str = VALIDATED_MODEL
+) -> dict[store.CallKey, ChosenReading[ReleaseReading]]:
+    """The same for Release Readings."""
+    log = store.release_reading_log(conn, tickers)
+    return _chosen(log, store.release_accessions(conn, tickers), model, release_instructions_hash())
+
+
+def _chosen[Reading: (CallReading, ReleaseReading)](
+    log: Mapping[store.CallKey, Sequence[LoggedReading[Reading]]],
+    accessions: Mapping[store.CallKey, str],
+    model: str,
+    instructions: str,
+    transcripts: Set[store.CallKey] = frozenset(),
+) -> dict[store.CallKey, ChosenReading[Reading]]:
+    return {
+        key: chosen
+        for key, readings in log.items()
+        if (
+            chosen := choose_reading(
+                readings,
+                model=model,
+                instructions=instructions,
+                release_accession=accessions.get(key),
+                previous_call_stored=(key[0], previous_quarter(key[1])) in transcripts,
+            )
+        )
+    }
 
 
 def find_release(
@@ -186,11 +227,9 @@ def find_release(
 ) -> Announcement | None:
     """The announcement with the quarter's release; None also when the Company published none
     through the SEC, which is stored as an empty text."""
-    return next(
-        (
-            announcement
-            for announcement in find_announcements(conn, ticker)
-            if announcement.fiscal_quarter == quarter and announcement.release_text.strip()
-        ),
-        None,
-    )
+    announcements = {a.fiscal_quarter: a for a in find_announcements(conn, ticker)}
+    # Whether it has a text is not decided here: `chosen_call_readings` must agree, or a call would
+    # be read without a release that is taken to be stored, again and again.
+    if (ticker, quarter) not in store.release_accessions(conn, [ticker]):
+        return None
+    return announcements.get(quarter)

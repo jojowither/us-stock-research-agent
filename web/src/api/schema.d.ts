@@ -68,6 +68,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/signals/coming": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Coming Calls
+         * @description The Companies of both groups expected to announce soon, by estimated date, each with
+         *     what is known from its last quarter.
+         */
+        get: operations["coming_calls_signals_coming_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/signals/validation": {
         parameters: {
             query?: never;
@@ -153,9 +174,11 @@ export interface components {
             outlook: components["schemas"]["OutlookState"];
             /**
              * Next Quarter Change
-             * @description From the reported quarter's revenue to the midpoint of the next quarter's outlook, in percent; null when not known.
+             * @description From the reported quarter's revenue to the midpoint of the next quarter's outlook, in percent; null when not known or not compared.
              */
             next_quarter_change: number | null;
+            /** @description Why the two are not compared although both are known. */
+            next_quarter_not_compared?: components["schemas"]["NotCompared"] | null;
             /**
              * Release Eps
              * @description The Company's own EPS, non-GAAP or else GAAP; null when not known.
@@ -188,6 +211,12 @@ export interface components {
              * @description Whether the reading was stored after the announcement and before the entry day's close. When false, the call is a backtest: nobody could have acted on its signals at entry.
              */
             in_time: boolean;
+            /**
+             * Migrated
+             * @description Whether the reading was taken over from the tables before the logs. Its time proves nothing, so it is never In Time and never on the Signal Card.
+             * @default false
+             */
+            migrated: boolean;
             /**
              * Opening Gap
              * @description Percent from the last close before the announcement to the next open; null without that open, and when the release came while the market was open.
@@ -273,6 +302,104 @@ export interface components {
             improvement: components["schemas"]["Improvement"];
         };
         /**
+         * ComingCall
+         * @description One Company's next Earnings Call, before it is announced.
+         */
+        ComingCall: {
+            /** Ticker */
+            ticker: string;
+            /** Name */
+            name: string;
+            /** Industry */
+            industry: string;
+            group: components["schemas"]["Group"];
+            /**
+             * Fiscal Quarter
+             * @description The quarter to be announced.
+             */
+            fiscal_quarter: string;
+            /**
+             * Expected On
+             * Format: date
+             * @description Estimated from last year, usually right within a week: `last_year_on` plus 364 days.
+             */
+            expected_on: string;
+            /**
+             * Last Year On
+             * Format: date
+             * @description When the same quarter was announced a year ago, in US Eastern time.
+             */
+            last_year_on: string;
+            /**
+             * Overdue
+             * @description Whether the estimated day has passed without an announcement stored.
+             */
+            overdue: boolean;
+            /** @description The quarter before, read or not: `state` says why it is unread, and `release.next_quarter` holds the outlook it gave for the coming quarter. Null when it is not announced either. */
+            last_call: components["schemas"]["ListedCall"] | null;
+            /**
+             * Past Reactions
+             * @description Up to five, newest first. One without the prices it needs is left out.
+             */
+            past_reactions: components["schemas"]["PastReaction"][];
+        };
+        /** ComingCalls */
+        ComingCalls: {
+            /**
+             * As Of
+             * Format: date
+             * @description Today in US Eastern time.
+             */
+            as_of: string;
+            /**
+             * Days Ahead
+             * @description How far ahead an estimated day is listed.
+             */
+            days_ahead: number;
+            /**
+             * Days Overdue
+             * @description How long a call stays listed after its estimated day.
+             */
+            days_overdue: number;
+            /**
+             * Weights
+             * @description What each kind of signal adds to a Caution Score when it is new in the call.
+             */
+            weights: {
+                [key: string]: number;
+            };
+            /**
+             * Flag Score
+             * @description A Caution Score from here on is flagged.
+             */
+            flag_score: number;
+            /**
+             * Calls
+             * @description The first estimated day first.
+             */
+            calls: components["schemas"]["ComingCall"][];
+            /**
+             * Without Estimate
+             * @description Companies without a stored Earnings Release for the same quarter a year ago. One dated only by its 10-Q or 10-K does not say when the news came. Also those whose estimated day would not lie about a quarter after their newest announcement, as when a Company moved its fiscal year. Empty before any announcement is stored.
+             */
+            without_estimate: components["schemas"]["ComingCompany"][];
+            /**
+             * Not Listed
+             * @description Companies whose estimated day is more than `days_ahead` away, or passed more than `days_overdue` ago.
+             */
+            not_listed: components["schemas"]["EstimatedCompany"][];
+        };
+        /** ComingCompany */
+        ComingCompany: {
+            /** Ticker */
+            ticker: string;
+            /** Name */
+            name: string;
+            /** Industry */
+            industry: string;
+            group: components["schemas"]["Group"];
+        };
+        /**
          * CompanyCall
          * @description A read call with the published numbers around it.
          */
@@ -311,7 +438,7 @@ export interface components {
             /**
              * Read At
              * Format: date-time
-             * @description Reading a call again moves it.
+             * @description When the reading shown was made. Reading the call again moves it only when that reading does not count (`record.standing`).
              */
             read_at: string;
             /** Model */
@@ -321,6 +448,7 @@ export interface components {
              * @description Changes with the reading instructions.
              */
             instructions_hash: string;
+            record: components["schemas"]["ReadingRecord"];
             /**
              * In Time
              * @description Whether the reading was stored before the deadline, as the validation decides it; false: a backtest. Null when the call has no reading or no known deadline.
@@ -329,6 +457,36 @@ export interface components {
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
         };
+        /**
+         * Coverage
+         * @description How many of the calls announced in one week by one industry were read. Which transcripts are
+         *     fetched first depends on dates, so an industry or a week can be over-represented.
+         */
+        Coverage: {
+            /** Industry */
+            industry: string;
+            /**
+             * Week
+             * Format: date
+             * @description Its Monday, in US Eastern time.
+             */
+            week: string;
+            /** Announced */
+            announced: number;
+            /**
+             * Read
+             * @description Those with a reading that counts.
+             */
+            read: number;
+            /** In Time */
+            in_time: number;
+        };
+        /**
+         * Decision
+         * @description What the stopping rule says of the Caution Score.
+         * @enum {string}
+         */
+        Decision: "not_yet" | "due" | "keep" | "retire" | "not_measured";
         /** EpsAgainstEstimate */
         EpsAgainstEstimate: {
             /** Reported */
@@ -342,6 +500,22 @@ export interface components {
          * @enum {string}
          */
         EpsBasis: "gaap" | "non_gaap" | "both" | "neither" | "not_known";
+        /** EstimatedCompany */
+        EstimatedCompany: {
+            /** Ticker */
+            ticker: string;
+            /** Name */
+            name: string;
+            /** Industry */
+            industry: string;
+            group: components["schemas"]["Group"];
+            /**
+             * Expected On
+             * Format: date
+             * @description The estimated day of its next announcement.
+             */
+            expected_on: string;
+        };
         /** Evidence */
         Evidence: {
             /** @description Which of the given texts the quote is copied from. */
@@ -439,6 +613,60 @@ export interface components {
             /** Newly Avoided */
             newly_avoided: number;
         };
+        /**
+         * Increment
+         * @description What the signals add to the published numbers: among the calls the baseline keeps, those
+         *     the signals flag against the others, at the main horizon (ADR 0008).
+         */
+        Increment: {
+            /**
+             * Flagged
+             * @description Kept by the baseline and flagged: the newly avoided calls.
+             */
+            flagged: number;
+            /**
+             * Flagged Weeks
+             * @description Different weeks in which those were announced.
+             */
+            flagged_weeks: number;
+            /**
+             * Flagged Not In Time
+             * @description Those of `flagged` that are backtests: nobody could have acted on their signals at entry. They count like the others.
+             */
+            flagged_not_in_time: number;
+            /**
+             * Unflagged
+             * @description Kept by the baseline and not flagged.
+             */
+            unflagged: number;
+            /**
+             * Overlap
+             * @description Avoided by the baseline and flagged as well, so in neither group. When every flagged call is, there is no increment to measure, which is not an increment of 0.
+             */
+            overlap: number;
+            /**
+             * Flagged Mean
+             * @description Mean return against the Peers, percent. Null, like the figures below, under the minimum sample: 10 flagged calls in 4 different weeks and 5 unflagged; and when these sit in too few of the weeks for an interval.
+             */
+            flagged_mean: number | null;
+            /** Unflagged Mean */
+            unflagged_mean: number | null;
+            /**
+             * Value
+             * @description The unflagged mean minus the flagged one, in points. Above zero: the signals found laggards that the published numbers had missed.
+             */
+            value: number | null;
+            /**
+             * Low
+             * @description Lower end of the 95% interval.
+             */
+            low: number | null;
+            /**
+             * High
+             * @description Upper end of the 95% interval.
+             */
+            high: number | null;
+        };
         /** IndustryProgress */
         IndustryProgress: {
             /** Industry */
@@ -528,7 +756,7 @@ export interface components {
             signals: components["schemas"]["CallSignal"][] | null;
             /**
              * Read At
-             * @description Null unless `state` is `read`. Reading a call again moves it.
+             * @description Null unless `state` is `read`. When the reading shown was made. Reading the call again moves it only when that reading does not count (`record.standing`).
              */
             read_at: string | null;
             /**
@@ -547,6 +775,18 @@ export interface components {
              */
             instructions_hash: string | null;
             /**
+             * Had Previous Call
+             * @description Whether the call was read with the one before it; false: it was missing then, so what is new in the call was judged against less. Null unless `state` is `read`.
+             */
+            had_previous_call: boolean | null;
+            /**
+             * Had Release
+             * @description The same for its Earnings Release. Null unless `state` is `read`.
+             */
+            had_release: boolean | null;
+            /** @description Null unless `state` is `read`. */
+            record: components["schemas"]["ReadingRecord"] | null;
+            /**
              * Previous Score
              * @description The previous fiscal quarter's Caution Score; null when that quarter has no readable Call Reading.
              */
@@ -556,10 +796,26 @@ export interface components {
              * @description Null when `previous_score` is.
              */
             previous_flagged: boolean | null;
+            /**
+             * Next Score
+             * @description The next fiscal quarter's Caution Score, for a call that is not the newest; null when that quarter has no readable Call Reading.
+             */
+            next_score: number | null;
+            /**
+             * Next Flagged
+             * @description Null when `next_score` is.
+             */
+            next_flagged: boolean | null;
             transcript_requests: components["schemas"]["TranscriptRequests"];
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
         };
+        /**
+         * NotCompared
+         * @description Why an outlook with known figures is not compared with the quarter just reported.
+         * @enum {string}
+         */
+        NotCompared: "scope_changed";
         /**
          * Outlook
          * @description What the release expects of one period; null for a figure it does not give, or one that
@@ -587,6 +843,39 @@ export interface components {
          * @enum {string}
          */
         OutlookState: "raised" | "maintained" | "lowered" | "new_period" | "none" | "not_known";
+        /**
+         * PastReaction
+         * @description How the share moved on one earlier announcement.
+         */
+        PastReaction: {
+            /** Fiscal Quarter */
+            fiscal_quarter: string;
+            /**
+             * Announced At
+             * Format: date-time
+             */
+            announced_at: string;
+            /**
+             * Reaction
+             * @description The share's own Price Change over the reaction, percent.
+             */
+            reaction: number;
+            /**
+             * Reaction Vs Peers
+             * @description The same minus the Peers' mean; null with too few Peers with prices.
+             */
+            reaction_vs_peers: number | null;
+            /**
+             * Reaction Days
+             * @description Trading Days it covers, 1 or 2: moves over one and two days do not compare.
+             */
+            reaction_days: number;
+            /**
+             * Reported Earlier
+             * @description Whether the results were reported on an earlier day than the SEC accepted the release, so that the reaction may miss the first move.
+             */
+            reported_earlier: boolean;
+        };
         /**
          * PeerReturn
          * @description One Peer over the main horizon.
@@ -680,6 +969,30 @@ export interface components {
             quote: string;
         };
         /**
+         * ReadingRecord
+         * @description Which of a call's stored readings is shown. None is ever overwritten: the earliest one by the
+         *     validated model, under the current instructions and with the texts stored now, counts.
+         */
+        ReadingRecord: {
+            /** @description `counts`, or why no reading of the call does; the one shown is then outdated and shown only until the call is read again. `missed_a_text`: it was made without the previous call or the release, which is stored by now. */
+            standing: components["schemas"]["Standing"];
+            /**
+             * Readings Made
+             * @description Readings stored of the call, this one included.
+             */
+            readings_made: number;
+            /**
+             * Migrated
+             * @description Whether it was made by a version that kept only one reading of each call.
+             */
+            migrated: boolean;
+            /**
+             * Overwrote An Earlier One
+             * @description Whether it is known to have overwritten an earlier reading then, whose time is no longer stored. False does not prove that there was none.
+             */
+            overwrote_an_earlier_one: boolean;
+        };
+        /**
          * ReleaseNumbers
          * @description What the Release Reading of the release stored now holds, and what follows from it. A null
          *     figure is not known when `refused` names it or `read_at` is null, and otherwise not in the
@@ -697,9 +1010,11 @@ export interface components {
             year?: components["schemas"]["Outlook"] | null;
             /**
              * Next Quarter Change
-             * @description From the reported quarter's revenue to the midpoint of the next quarter's outlook, in percent. It includes the season.
+             * @description From the reported quarter's revenue to the midpoint of the next quarter's outlook, in percent. It includes the season. Null when a figure is not known, and for the reason in `next_quarter_not_compared`.
              */
             next_quarter_change?: number | null;
+            /** @description `scope_changed`: the outlook is more than 40% above or below the reported quarter, so the scope has probably changed, for example by a merger. */
+            next_quarter_not_compared?: components["schemas"]["NotCompared"] | null;
             /** @description Of the reported quarter, in whole US dollars. */
             revenue?: components["schemas"]["RevenueAmount"] | null;
             eps_gaap?: components["schemas"]["Amount"] | null;
@@ -712,6 +1027,11 @@ export interface components {
              * @default []
              */
             refused: components["schemas"]["FigureName"][];
+            /**
+             * Gives Outlook
+             * @description Whether the release gives any outlook, also one for something else than total revenue or EPS. Null when not known.
+             */
+            gives_outlook?: boolean | null;
         };
         /**
          * RevenueAmount
@@ -790,6 +1110,92 @@ export interface components {
             kept_mean_after_hedged_costs?: number | null;
         };
         /**
+         * SignalCard
+         * @description What the signals are judged by, fixed before the calls that judge them. Only calls announced
+         *     after `counted_after` are in any figure here.
+         */
+        SignalCard: {
+            /**
+             * Fixed On
+             * Format: date
+             * @description When the increment and the rule were written down.
+             */
+            fixed_on: string;
+            /**
+             * Confirmed On
+             * @description When the developer confirmed the rule. Null: it is still a proposal.
+             */
+            confirmed_on: string | null;
+            /**
+             * Known At Confirmation
+             * @description Newly avoided calls known by the end of `confirmed_on`. Above 0 the rule was confirmed with a part of the result in sight, which weakens the test. Null while it is not confirmed.
+             */
+            known_at_confirmation?: number | null;
+            /**
+             * Counted After
+             * Format: date
+             */
+            counted_after: string;
+            /**
+             * Comparisons
+             * @description Intervals the whole report can show, the one of `decided_by` aside.
+             */
+            comparisons: number;
+            /**
+             * Announced
+             * @description Calls of the Validation Group.
+             */
+            announced: number;
+            /**
+             * In Time
+             * @description Those of them with a reading that counts and was In Time.
+             */
+            in_time: number;
+            /**
+             * Waiting For Eps
+             * @description Measured calls that do not count yet: their EPS is not known, nor given up. A miss could still show that the published numbers avoid them.
+             * @default 0
+             */
+            waiting_for_eps: number;
+            /**
+             * Read Too Late
+             * @description Measured calls that never count: they were read after the close of their fifth Trading Day, when the result could be seen, or their reading was taken over from the tables before the logs. They are in the main result.
+             * @default 0
+             */
+            read_too_late: number;
+            /** @description Of these calls alone, without those of the two counts above; interim, so no decision, while `decision` is `not_yet` or `due`. */
+            increment: components["schemas"]["Increment"];
+            /**
+             * Needed
+             * @description Newly avoided calls the one decision needs.
+             */
+            needed: number;
+            /**
+             * Ends On
+             * Format: date
+             * @description The last day to reach them.
+             */
+            ends_on: string;
+            /**
+             * Next Review On
+             * @description Null once `decision` is due or made, and after the last review.
+             */
+            next_review_on: string | null;
+            decision: components["schemas"]["Decision"];
+            /**
+             * Due Since
+             * @description The first day whose calls allowed a decision. Only what was known on it counts, so it does not depend on when the report was computed.
+             */
+            due_since?: string | null;
+            /**
+             * Decided On
+             * @description Null while `decision` is `not_yet` or `due`, which waits for `confirmed_on`.
+             */
+            decided_on: string | null;
+            /** @description The increment the decision was made on. Later calls never change it. */
+            decided_by: components["schemas"]["Increment"] | null;
+        };
+        /**
          * SignalKind
          * @enum {string}
          */
@@ -808,6 +1214,11 @@ export interface components {
          * @enum {string}
          */
         Source: "call" | "previous_call" | "release";
+        /**
+         * Standing
+         * @enum {string}
+         */
+        Standing: "counts" | "older_format" | "other_model" | "other_instructions" | "release_replaced" | "missed_a_text";
         /**
          * StoredEps
          * @description The outside source's figures for one quarter.
@@ -904,6 +1315,15 @@ export interface components {
             measured: components["schemas"]["CallResult"][];
             /** Notes */
             notes: string[];
+            /** @description Of every measured call. Null: the report does not have it. */
+            increment?: components["schemas"]["Increment"] | null;
+            /** @description Null: the report does not have it. */
+            card?: components["schemas"]["SignalCard"] | null;
+            /**
+             * Coverage
+             * @description Of the Validation Group, by week, then industry; only weeks with an announcement. Null: the report does not have it.
+             */
+            coverage?: components["schemas"]["Coverage"][] | null;
         };
         /**
          * Weeks
@@ -1044,6 +1464,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The earnings data cannot be read; `detail` says why. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    coming_calls_signals_coming_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComingCalls"];
                 };
             };
             /** @description The earnings data cannot be read; `detail` says why. */

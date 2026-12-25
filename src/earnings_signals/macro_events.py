@@ -54,6 +54,9 @@ CPI_RELEASES = (
     date(2027, 12, 10),
 )
 
+# The stopping rule runs until 2028-12-31 (stopping_rule.ENDS_ON). Add 2028's dates once they are
+# published, before December 2027, and those of January 2029 before December 2028. signals-validate
+# stops at the first call whose five days end after this day, and no decision can then be made.
 # Past this day a window without an event may only be one nobody has listed yet.
 LISTED_UNTIL = date(2027, 12, 31)
 

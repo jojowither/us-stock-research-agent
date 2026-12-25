@@ -50,6 +50,14 @@ CHECKS = {
 }
 
 
+# What each decision of the stopping rule means, but for the one not made yet.
+DECISIONS = {
+    "keep": "the score stays as a filter",
+    "retire": "the score is retired, and the quotes stay",
+    "not_measured": "could not be measured, and the validation ends",
+}
+
+
 @dataclass(frozen=True)
 class Result:
     rule: str
@@ -98,6 +106,59 @@ class Improvement:
 
 
 @dataclass(frozen=True)
+class Increment:
+    """What the signals add among the calls that the published numbers keep."""
+
+    flagged: int
+    flagged_weeks: int
+    flagged_not_in_time: int
+    unflagged: int
+    overlap: int
+    value: float | None
+    low: float | None
+    high: float | None
+
+
+@dataclass(frozen=True)
+class SignalCard:
+    """When the score is judged, and how far that is."""
+
+    fixed_on: str
+    # None while the rule is a proposal.
+    confirmed_on: str | None
+    counted_after: str
+    comparisons: int
+    announced: int
+    in_time: int
+    increment: Increment
+    needed: int
+    ends_on: str
+    next_review_on: str | None
+    decision: str
+    decided_on: str | None
+    decided_by: Increment | None
+    # The first day whose calls allowed a decision.
+    due_since: str | None
+    # Newly avoided calls known when the rule was confirmed; None while it is not.
+    known_at_confirmation: int | None
+    # Measured calls that do not count yet.
+    waiting_for_eps: int
+    # Measured calls that never count.
+    read_too_late: int
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """The calls one industry announced in one week."""
+
+    industry: str
+    week: str
+    announced: int
+    read: int
+    in_time: int
+
+
+@dataclass(frozen=True)
 class Check:
     """The main question asked again with one thing changed."""
 
@@ -125,6 +186,10 @@ class Report:
     checks: list[Check]
     measured: list[MeasuredCall]
     notes: list[str]
+    # None in a report stored before they existed.
+    increment: Increment | None
+    card: SignalCard | None
+    coverage: list[Coverage] | None
 
     @property
     def horizons(self) -> list[int]:
@@ -180,6 +245,65 @@ def parse_improvement(body: dict[str, Any]) -> Improvement:
     )
 
 
+def parse_increment(body: dict[str, Any] | None) -> Increment | None:
+    if body is None:
+        return None
+    return Increment(
+        flagged=int(body["flagged"]),
+        flagged_weeks=int(body["flagged_weeks"]),
+        flagged_not_in_time=int(body["flagged_not_in_time"]),
+        unflagged=int(body["unflagged"]),
+        overlap=int(body["overlap"]),
+        value=number(body["value"]),
+        low=number(body["low"]),
+        high=number(body["high"]),
+    )
+
+
+def parse_card(body: dict[str, Any] | None) -> SignalCard | None:
+    if body is None:
+        return None
+    if body["decision"] not in ("not_yet", "due", *DECISIONS):
+        raise ValueError(f"unknown decision: {body['decision']}")
+    increment = parse_increment(body["increment"])
+    if increment is None:
+        raise ValueError("a signal card without its increment")
+    return SignalCard(
+        fixed_on=str(body["fixed_on"]),
+        confirmed_on=body["confirmed_on"],
+        counted_after=str(body["counted_after"]),
+        comparisons=int(body["comparisons"]),
+        announced=int(body["announced"]),
+        in_time=int(body["in_time"]),
+        increment=increment,
+        needed=int(body["needed"]),
+        ends_on=str(body["ends_on"]),
+        next_review_on=body["next_review_on"],
+        decision=str(body["decision"]),
+        decided_on=body["decided_on"],
+        decided_by=parse_increment(body["decided_by"]),
+        due_since=body["due_since"],
+        known_at_confirmation=body["known_at_confirmation"],
+        waiting_for_eps=int(body["waiting_for_eps"]),
+        read_too_late=int(body["read_too_late"]),
+    )
+
+
+def parse_coverage(body: list[dict[str, Any]] | None) -> list[Coverage] | None:
+    if body is None:
+        return None
+    return [
+        Coverage(
+            industry=str(row["industry"]),
+            week=str(row["week"]),
+            announced=int(row["announced"]),
+            read=int(row["read"]),
+            in_time=int(row["in_time"]),
+        )
+        for row in body
+    ]
+
+
 def parse_check(body: dict[str, Any]) -> Check:
     title, changes = CHECKS[body["check"]]
     return Check(
@@ -208,6 +332,9 @@ def parse_report(body: dict[str, Any]) -> Report:
         checks=[parse_check(check) for check in body["checks"]],
         measured=[parse_measured_call(call) for call in body["measured"]],
         notes=[str(note) for note in body["notes"]],
+        increment=parse_increment(body.get("increment")),
+        card=parse_card(body.get("card")),
+        coverage=parse_coverage(body.get("coverage")),
     )
 
 
@@ -223,6 +350,10 @@ def interval(low: float | None, high: float | None) -> str:
     return TOO_FEW if low is None or high is None else f"{low:+.2f} to {high:+.2f}"
 
 
+OLDER_REPORT = (
+    "Not in this report: it was computed before this was measured. Run `uv run signals-validate` "
+    "to compute it again."
+)
 NO_DIFFERENCE = "no difference shown: the 95% interval includes zero."
 
 
@@ -259,6 +390,15 @@ def answer(improvement: Improvement | None) -> str:
     return f"Adding the signals {did} the spread, and the 95% interval does not include zero."
 
 
+def lagging(result: Result) -> str:
+    """A percentage only for a sample large enough for an interval, and else the calls."""
+    if result.lagging_share is None:
+        return "–"
+    if result.enough_calls:
+        return f"{result.lagging_share:.0%}"
+    return f"{round(result.lagging_share * result.avoided)} of {result.avoided}"
+
+
 def show_table(results: list[Result]) -> None:
     st.dataframe(
         [
@@ -268,11 +408,7 @@ def show_table(results: list[Result]) -> None:
                 "95% interval": interval(r.low, r.high),
                 "Avoided": r.avoided,
                 "Kept": r.kept,
-                "Avoided that lagged": (
-                    f"{r.lagging_share:.0%}"
-                    if r.enough_calls and r.lagging_share is not None
-                    else "–"
-                ),
+                "Avoided that lagged": lagging(r),
             }
             for r in results
         ],
@@ -453,6 +589,174 @@ def show_checks(report: Report) -> None:
     )
 
 
+def reading_of_increment(increment: Increment) -> str:
+    """What the interval allows to be said about what the signals add."""
+    if increment.flagged == 0:
+        if increment.overlap:
+            return (
+                "There is no increment to measure, which is not an increment of 0: the published "
+                "numbers already avoid every call the signals flag."
+            )
+        return "There is no increment to measure: the signals flag no call."
+    if increment.low is None or increment.high is None:
+        return "Too few calls to tell."
+    if increment.low <= 0 <= increment.high:
+        return NO_DIFFERENCE.capitalize()
+    if increment.low > 0:
+        return (
+            "In this sample the signals found laggards the published numbers had missed; an early "
+            "indication only."
+        )
+    return (
+        "In this sample the flagged calls did better than the others the numbers keep; an early "
+        "indication only."
+    )
+
+
+def increment_cells(increment: Increment) -> dict[str, object]:
+    nothing = increment.flagged == 0
+    return {
+        "Flagged": increment.flagged,
+        "In weeks": increment.flagged_weeks,
+        "Not flagged": increment.unflagged,
+        "Overlap": increment.overlap,
+        "Increment": "Nothing to measure" if nothing else points(increment.value),
+        "95% interval": "–" if nothing else interval(increment.low, increment.high),
+    }
+
+
+def show_increment(report: Report) -> None:
+    st.markdown("**What the signals add to the published numbers**")
+    if report.increment is None:
+        st.caption(OLDER_REPORT)
+        return
+    rows = [{"Calls": "All measured", **increment_cells(report.increment)}]
+    lines = [f"All measured calls: {in_sentence(reading_of_increment(report.increment))}"]
+    if report.card is not None:
+        card = report.card
+        cells = increment_cells(card.increment)
+        if card.increment.low is not None:
+            interim = card.decision in ("not_yet", "due")
+            still = "interim, no decision" if interim else "decides nothing now"
+            cells["95% interval"] = f"{cells['95% interval']} ({still})"
+        since = f"Announced after {card.counted_after}"
+        rows.append({"Calls": since, **cells})
+        lines.append(f"{since}: {in_sentence(reading_of_increment(card.increment))}")
+    st.markdown("\n".join(f"- {line}" for line in lines))
+    st.table(rows, hide_index=True)
+    st.caption(
+        "Increment: among the calls that the published numbers keep, the average return of those "
+        "not flagged minus that of the flagged ones, in points relative to peers. Above zero, the "
+        "signals found laggards that the numbers had missed. Overlap: calls that both the numbers "
+        "avoid and the signals flag; they are in neither group. An interval needs 10 flagged calls "
+        "in 4 different weeks and 5 that are not flagged. This check was added on 2026-12-25, "
+        "after 11 calls had been seen. It does not replace the main result, and only calls "
+        "announced after that date are an honest test of it."
+    )
+
+
+def in_sentence(text: str) -> str:
+    return text[0].lower() + text[1:]
+
+
+def show_card(card: SignalCard | None) -> None:
+    st.subheader("When the signals are judged", anchor=False)
+    if card is None:
+        st.caption(OLDER_REPORT)
+        return
+    if card.confirmed_on is None:
+        st.warning(
+            "This stopping rule is a proposal. The developer still has to confirm it before the "
+            "first announcement of January 2027."
+        )
+    newly = card.increment.flagged
+    if card.decision == "not_yet":
+        st.markdown(f"**No decision yet: {newly} of the {card.needed} calls it needs.**")
+    elif card.decision == "due":
+        st.markdown(
+            f"**The decision is due since {card.due_since} and waits for the developer's "
+            "confirmation of the rule.**"
+        )
+    else:
+        st.markdown(f"**Decided on {card.decided_on}, once: {DECISIONS[card.decision]}.**")
+        if (by := card.decided_by) is not None:
+            found = "" if by.value is None else f"increment {points(by.value)}, "
+            since = f"the calls known on {card.due_since}: " if card.due_since else ""
+            st.markdown(
+                f"It rests on {since}{by.flagged} newly avoided calls, "
+                f"{by.flagged_not_in_time} of them not in time, and {by.unflagged} not flagged: "
+                f"{found}95% interval {in_sentence(interval(by.low, by.high))}. Later calls never "
+                "change it."
+            )
+    confirmed = "" if card.confirmed_on is None else f", confirmed on {card.confirmed_on}"
+    if card.known_at_confirmation is not None:
+        weaker = ", which weakens the test" if card.known_at_confirmation else ""
+        confirmed += f" (newly avoided calls known by then: {card.known_at_confirmation}{weaker})"
+    lines = [
+        f"**Definition fixed on:** {card.fixed_on}{confirmed}. Only calls announced after "
+        f"{card.counted_after} count here",
+        f"**Comparisons in this report:** {card.comparisons} intervals. The more there are, the "
+        "more likely one of them leaves out zero by chance",
+        f"**Read in time:** {card.in_time} of {card.announced} announced calls",
+        f"**Newly avoided calls:** {newly}. The published numbers keep them and the signals flag "
+        f"them. Not in time, but counted all the same: {card.increment.flagged_not_in_time}",
+        f"**Overlap:** {card.increment.overlap}",
+        f"**Not counted yet:** {card.waiting_for_eps} measured calls whose earnings per share are "
+        "not settled yet",
+        f"**Never counted:** {card.read_too_late} measured calls that were read only after the "
+        "close of their fifth trading day, when the result could be seen, or whose reading has no "
+        "proven time",
+        *(
+            []
+            if card.next_review_on is None
+            else [f"**Next review of these counts:** {card.next_review_on}"]
+        ),
+    ]
+    st.markdown("\n".join(f"- {line}" for line in lines))
+    rule = "The rule as proposed" if card.confirmed_on is None else "The rule"
+    st.caption(
+        f"{rule}: one decision, at {card.needed} newly avoided calls. With that many in too "
+        "few weeks for an interval, it waits for one. If the lower end of the increment's 95% "
+        "interval is then above zero, the score stays as a filter. Otherwise the score is retired "
+        f"and the quotes stay. Without an interval from {card.needed} calls by {card.ends_on}, the "
+        "answer is “could not be measured”, and the validation ends. Only calls known on the day "
+        "that allowed the decision count, and a day is looked at a week later, so the day of the "
+        "run changes nothing. A call counts once its earnings per share are known, or given up 60 "
+        "days after the announcement. Only calls read before the close of their fifth trading day "
+        "count, so nobody can choose what to read by the finished result. Not passing means no "
+        "evidence, not proof of no effect: 20 calls can only show a difference of about 5.5 points "
+        "reliably. With a true effect of 3 points the score would be retired about half of "
+        "the time."
+    )
+
+
+def show_coverage(coverage: list[Coverage] | None) -> None:
+    st.markdown("**Calls read of those announced**")
+    if coverage is None:
+        st.caption(OLDER_REPORT)
+        return
+    st.caption(
+        "Which transcripts are fetched first depends on dates alone, never on returns. Companies "
+        "that announce early are favoured, so a week or an industry can weigh more than its share."
+    )
+    totals = [
+        coverage_cells("All", industry, [row for row in coverage if row.industry == industry])
+        for industry in sorted({row.industry for row in coverage})
+    ]
+    weeks = [coverage_cells(row.week, row.industry, [row]) for row in reversed(coverage)]
+    st.dataframe([*totals, *weeks], hide_index=True, width="stretch")
+
+
+def coverage_cells(week: str, industry: str, rows: list[Coverage]) -> dict[str, object]:
+    return {
+        "Week of": week,
+        "Industry": industry.capitalize(),
+        "Announced": sum(row.announced for row in rows),
+        "Read": sum(row.read for row in rows),
+        "In time": sum(row.in_time for row in rows),
+    }
+
+
 def show_in_time(report: Report) -> None:
     """The result of the calls somebody could have acted on, when it differs from the main one."""
     if len({call.in_time for call in report.measured}) == 2:
@@ -475,6 +779,7 @@ def show_main(report: Report) -> None:
         "relative to its peers. Above zero, the rule avoided the weaker shares."
     )
     show_checks(report)
+    show_increment(report)
 
     st.markdown("**Each rule on its own**")
     results = [
@@ -572,6 +877,8 @@ def show_more(report: Report) -> None:
             st.markdown(f"**{title}**")
             show_table(results)
 
+    show_coverage(report.coverage)
+
     st.markdown("**Calls left out**")
     if report.excluded:
         st.dataframe(
@@ -592,8 +899,8 @@ def show_definitions(report: Report) -> None:
   on, after the model's knowledge cutoff, so it cannot remember what the shares did.
 - **Entry:** the close of the first trading day after the announcement's date in US Eastern
   time.
-- **In time:** the call was read before 16:00 US Eastern time on the entry day. Reading it
-  again later makes it a backtest.
+- **In time:** the call was read before 16:00 US Eastern time on the entry day. A later
+  reading never replaces an earlier one that counts.
 - **Return:** the share's price change minus the average change of the other companies in its
   industry over the same trading days.{main}
 - **Fed or inflation weeks:** calls with a Fed decision or a consumer price report between
@@ -612,7 +919,9 @@ def show_definitions(report: Report) -> None:
   over the 120 trading days before the announcement. New-period outlook looks at a release that
   compares no outlook with an earlier one: it warns when the middle of the outlook for the next
   quarter's revenue is below the revenue just reported, which can be the season alone. A release
-  without any outlook, or without one for the next quarter's revenue, is no warning. Earnings per
+  without any outlook, or without one for the next quarter's revenue, is no warning. An outlook
+  more than 40% above or below the quarter just reported is not compared, since the scope has
+  probably changed, for example by a merger; the notes name the call. Earnings per
   share from the release takes the company's own non-GAAP figure, or its GAAP one when there is
   no other, against the same estimate; without an estimate it is no warning either. A call that a
   check cannot measure, or for which a figure it needs is not known, is left out of that check
@@ -635,6 +944,7 @@ def show_page() -> None:
         f"{plain(', '.join(report.models) or 'no model')}. Computed on {report.computed}."
     )
     show_main(report)
+    show_card(report.card)
     show_measured_calls(report.measured)
     show_costs(report)
     show_notes(report.notes)

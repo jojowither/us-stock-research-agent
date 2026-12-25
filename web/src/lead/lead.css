@@ -145,7 +145,7 @@
   color: var(--quiet);
 }
 
-.signal h4 {
+.signal :is(h4, h5) {
   margin: 0;
   font: 500 25px / 1.15 var(--display);
 }

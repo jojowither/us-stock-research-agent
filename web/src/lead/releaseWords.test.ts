@@ -3,6 +3,8 @@ import type { ReleaseNumbers } from "../api/api";
 import { nothingReleased } from "../testing/invented";
 import { epsLines, type Line, outlookLines } from "./releaseWords";
 
+const outlookOf = (release: ReleaseNumbers) => outlookLines(release, { isCallRead: true });
+
 const words = (lines: Line[]) =>
   lines.map((line) => (typeof line === "string" ? line : `!${line.stressed}`));
 const read = (changes: Partial<ReleaseNumbers> = {}): ReleaseNumbers => ({
@@ -28,7 +30,7 @@ test("an outlook for a new period is shown with its difference, which includes t
     revenue,
     next_quarter_change: -6.9767,
   });
-  expect(words(outlookLines(release))).toEqual([
+  expect(words(outlookOf(release))).toEqual([
     "New period, not compared with an earlier outlook",
     "2027Q1: revenue USD 38 to 42 million; EPS -0.20 to -0.18 GAAP, -0.12 non-GAAP",
     "!-6.98% from the USD 43 million just reported to the middle of that outlook",
@@ -38,23 +40,23 @@ test("an outlook for a new period is shown with its difference, which includes t
 });
 
 test("a new period without a known difference says so", () => {
-  expect(words(outlookLines(read({ outlook: "new_period", next_quarter })))).toContain(
+  expect(words(outlookOf(read({ outlook: "new_period", next_quarter })))).toContain(
     "Difference to the revenue just reported: not known",
   );
   // An outlook for the year alone has no such difference.
-  expect(words(outlookLines(read({ outlook: "new_period", year })))).toEqual([
+  expect(words(outlookOf(read({ outlook: "new_period", year })))).toEqual([
     "New period, not compared with an earlier outlook",
     "2027: revenue USD 180 million",
   ]);
 });
 
 test.each(["raised", "maintained", "lowered"] as const)("an outlook that is %s", (outlook) => {
-  expect(words(outlookLines(read({ outlook, year })))).toEqual([
+  expect(words(outlookOf(read({ outlook, year })))).toEqual([
     outlook,
     "2027: revenue USD 180 million",
   ]);
   // The Call Reading knows this without a Release Reading.
-  expect(words(outlookLines({ ...nothingReleased, outlook }))).toEqual([
+  expect(words(outlookOf({ ...nothingReleased, outlook }))).toEqual([
     outlook,
     "Its figures have not been read.",
   ]);
@@ -62,37 +64,52 @@ test.each(["raised", "maintained", "lowered"] as const)("an outlook that is %s",
 
 test.each(["new_period", "raised"] as const)("an outlook without a figure, %s", (outlook) => {
   // For margins, or in words only.
-  expect(words(outlookLines(read({ outlook }))).slice(1)).toEqual([
+  expect(words(outlookOf(read({ outlook }))).slice(1)).toEqual([
     "No revenue or EPS figure was found for the next quarter or the year.",
   ]);
 });
 
 test("from a reported revenue of zero there is no percentage, which is not unknown", () => {
   const zero = { value: "0", quote };
-  const lines = words(outlookLines(read({ outlook: "new_period", next_quarter, revenue: zero })));
+  const lines = words(outlookOf(read({ outlook: "new_period", next_quarter, revenue: zero })));
   expect(lines).toContain(
     "The revenue just reported is zero, so the difference has no percentage.",
   );
   expect(lines.join()).not.toContain("not known");
 });
 
+test("an outlook that is too far away keeps its figures and says why it is not compared", () => {
+  const release = read({
+    outlook: "new_period",
+    next_quarter,
+    revenue,
+    next_quarter_change: null,
+    next_quarter_not_compared: "scope_changed",
+  });
+  expect(words(outlookOf(release))).toEqual([
+    "New period, not compared with an earlier outlook",
+    "2027Q1: revenue USD 38 to 42 million; EPS -0.20 to -0.18 GAAP, -0.12 non-GAAP",
+    "!Not compared with the USD 43 million just reported: it differs by more than 40%, so the scope has probably changed, for example by a merger",
+  ]);
+});
+
 test("no outlook at all and one that is not known are different answers", () => {
-  expect(words(outlookLines(read({ outlook: "none" })))).toEqual([
+  expect(words(outlookOf(read({ outlook: "none" })))).toEqual([
     "none",
     "No outlook was found in the release.",
   ]);
-  expect(words(outlookLines(nothingReleased))).toEqual([
+  expect(words(outlookOf(nothingReleased))).toEqual([
     "not known",
     "There is no reading of a release for this call.",
   ]);
-  expect(words(outlookLines(read()))).toEqual([
+  expect(words(outlookOf(read()))).toEqual([
     "not known",
     "The reading of the release does not settle it.",
   ]);
 });
 
 test("an outlook whose direction is not known is still shown", () => {
-  expect(words(outlookLines(read({ year })))).toEqual([
+  expect(words(outlookOf(read({ year })))).toEqual([
     "given",
     "Whether it was raised or lowered is not known.",
     "2027: revenue USD 180 million",
@@ -105,7 +122,7 @@ test("a refused figure is not known, and one the release lacks is left out", () 
     next_quarter: { period: "2027Q1", eps_non_gaap: next_quarter.eps_non_gaap },
     refused: ["next_quarter_revenue", "next_quarter_eps_gaap", "year_revenue", "year_eps_non_gaap"],
   });
-  expect(words(outlookLines(release))).toEqual([
+  expect(words(outlookOf(release))).toEqual([
     "New period, not compared with an earlier outlook",
     "2027Q1: revenue not known; EPS GAAP not known, -0.12 non-GAAP",
     "The year: revenue not known; EPS non-GAAP not known",

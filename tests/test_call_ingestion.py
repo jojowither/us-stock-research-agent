@@ -386,14 +386,14 @@ def store_no_transcript(database: str, cik: int, quarter: str, *answered: dateti
 
 
 def test_older_calls_are_asked_for_by_announcement_not_by_company(earnings_database, run, source):
-    announce(earnings_database, "NVDA", 1, newest=NOW - timedelta(days=80))
+    announce(earnings_database, "NVDA", 1, newest=NOW - timedelta(days=60))
     announce(earnings_database, "MSFT", 2, newest=NOW - timedelta(days=40))
     announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=20))
 
     assert run() == 0
 
     assert source.asked == [
-        # 20, 40 and 80 days ago, each with the call it is read against.
+        # 20, 40 and 60 days ago, each with the call it is read against.
         *["OKLO 2027Q3", "OKLO 2027Q2"],
         *["MSFT 2027Q3", "MSFT 2027Q2"],
         *["NVDA 2027Q3", "NVDA 2027Q2"],
@@ -403,7 +403,7 @@ def test_older_calls_are_asked_for_by_announcement_not_by_company(earnings_datab
 
 
 def test_a_previous_call_left_over_from_yesterday_comes_first(earnings_database, run, source):
-    announce(earnings_database, "NVDA", 1, newest=NOW - timedelta(days=80))
+    announce(earnings_database, "NVDA", 1, newest=NOW - timedelta(days=60))
     announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=20))
     assert run("--limit", "1") == 0
     assert source.asked == ["OKLO 2027Q3"]
@@ -413,12 +413,119 @@ def test_a_previous_call_left_over_from_yesterday_comes_first(earnings_database,
     assert source.asked == ["OKLO 2027Q2", "NVDA 2027Q3"]
 
 
+# Companies expected to announce soon
+
+
+def expect(database: str, ticker: str, cik: int, days: int, count: int = 5) -> None:
+    """Store a Company whose next announcement is expected `days` after today in New York."""
+    # Its newest announcement came 39 weeks after the same quarter's of a year ago.
+    newest = NOW + timedelta(days=days) - timedelta(weeks=13)
+    announce(database, ticker, cik, newest=newest, count=count)
+
+
+def test_companies_expected_soon_come_before_older_work_soonest_first(
+    earnings_database, run, source
+):
+    # By announcement, newest first, the order would be OKLO, INTC, AMD, NVDA, MSFT.
+    expect(earnings_database, "OKLO", 1, days=40)
+    expect(earnings_database, "INTC", 2, days=21)
+    expect(earnings_database, "AMD", 3, days=5)
+    expect(earnings_database, "NVDA", 4, days=-3)
+    expect(earnings_database, "MSFT", 5, days=-15)
+
+    assert run() == 0
+
+    assert source.asked[:10] == [
+        # Three days past its day, and not announced yet.
+        *["NVDA 2027Q3", "NVDA 2027Q2"],
+        *["AMD 2027Q3", "AMD 2027Q2"],
+        *["INTC 2027Q3", "INTC 2027Q2"],
+        # Too far ahead or too long past: older work, newest announcement first.
+        *["OKLO 2027Q3", "OKLO 2027Q2"],
+        *["MSFT 2027Q3", "MSFT 2027Q2"],
+    ]
+    # Only the last two transcripts are brought forward, not EPS results or older calls.
+    assert {name.split()[1] for name in source.asked[10:14]} == {"EPS"}
+
+
+@pytest.mark.parametrize(
+    ("days", "first"), [(22, "OKLO"), (21, "NVDA"), (-14, "NVDA"), (-15, "OKLO")]
+)
+def test_a_company_is_expected_from_21_days_before_to_14_days_after_its_day(
+    earnings_database, run, source, days, first
+):
+    expect(earnings_database, "NVDA", 1, days=days)
+    expect(earnings_database, "OKLO", 2, days=40)
+
+    assert run("--limit", "1") == 0
+
+    assert source.asked == [f"{first} 2027Q3"]
+
+
+def test_a_company_that_announces_unexpectedly_still_gets_the_first_request(
+    earnings_database, run, source
+):
+    now = JUST_ANNOUNCED + timedelta(hours=1)
+    announce(earnings_database, "NVDA", 1, newest=now + timedelta(days=1) - timedelta(weeks=13))
+    # Without a call of a year ago, so nothing was expected of it.
+    announce(earnings_database, "OKLO", 2, newest=JUST_ANNOUNCED, count=2)
+
+    assert run(now=now) == 0
+
+    assert source.asked[:4] == ["OKLO 2027Q3", "OKLO 2027Q2", "NVDA 2027Q3", "NVDA 2027Q2"]
+
+
+def test_expected_companies_leave_the_requests_kept_for_new_calls(
+    earnings_database, run, source, capsys
+):
+    now = JUST_ANNOUNCED + timedelta(hours=12)
+    announce(earnings_database, "NVDA", 1, newest=now + timedelta(days=1) - timedelta(weeks=13))
+    announce(earnings_database, "OKLO", 2, newest=JUST_ANNOUNCED, count=1)
+    source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
+
+    assert run("--limit", "3", now=now) == 0
+
+    assert source.asked == ["OKLO 2027Q3", "NVDA 2027Q3"]
+    assert capsys.readouterr().out.startswith("kept 1 request for 1 new call ")
+
+
+def test_an_expected_companys_failed_item_waits_for_the_others_but_not_for_older_work(
+    earnings_database, run, source
+):
+    expect(earnings_database, "NVDA", 1, days=2)
+    expect(earnings_database, "AMD", 2, days=9)
+    expect(earnings_database, "OKLO", 3, days=40)
+    with psycopg.connect(earnings_database) as conn:
+        store.log_request(conn, 1, "2027Q3", NOW - timedelta(days=1), answered=False)
+
+    assert run() == 0
+
+    assert source.asked[:5] == [
+        *["NVDA 2027Q2", "AMD 2027Q3", "AMD 2027Q2"],
+        *["NVDA 2027Q3", "OKLO 2027Q3"],
+    ]
+
+
+def test_a_date_that_is_only_a_10qs_moves_nobody_forward(earnings_database, run, source):
+    expect(earnings_database, "NVDA", 1, days=2)
+    expect(earnings_database, "OKLO", 2, days=40)
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute(
+            "UPDATE earnings.announcements SET release_text = ''"
+            " WHERE cik = 1 AND fiscal_quarter = '2026Q4'"
+        )
+
+    assert run("--limit", "1") == 0
+
+    assert source.asked == ["OKLO 2027Q3"]
+
+
 def test_eps_results_go_by_the_newest_call_that_lacks_one(nvidia, run, source):
     announce(nvidia, "MSFT", 2, newest=NEWEST - timedelta(days=10))
     result = {"ticker": "NVDA", "report_time": None, "reported_eps": 1, "estimated_eps": 1}
     with psycopg.connect(nvidia) as conn:
         newest = EpsResult(period_end=date(2026, 10, 28), reported_on=NEWEST.date(), **result)
-        store.save_eps_results(conn, 1, [newest])
+        store.save_eps_results(conn, 1, [newest], NOW)
 
     assert run("--limit", "7") == 0
 
@@ -516,7 +623,7 @@ def test_no_eps_results_in_the_source_is_a_note_that_keeps_the_stored_ones(
 ):
     stored = eps_result.model_copy(update={"reported_on": date(2025, 11, 18)})
     with psycopg.connect(nvidia) as conn:
-        store.save_eps_results(conn, 1, [stored])
+        store.save_eps_results(conn, 1, [stored], NOW)
     source.answers["NVDA EPS"] = httpx.Response(200, json=body)
 
     assert run("NVDA") == 0
@@ -539,7 +646,7 @@ def test_an_eps_result_within_three_days_is_the_announcements(nvidia, run, sourc
         for month, day in [(4, "2026-05-19"), (7, "2026-08-18"), (10, reported)]
     ]
     with psycopg.connect(nvidia) as conn:
-        store.save_eps_results(conn, 1, results)
+        store.save_eps_results(conn, 1, results, NOW)
 
     assert run("NVDA", now=datetime(2026, 11, 26, 2, 0, tzinfo=UTC)) == 0
 
@@ -636,7 +743,7 @@ def test_unusable_eps_results_leave_the_stored_ones(nvidia, run, source, capsys,
         estimated_eps=None,
     )
     with psycopg.connect(nvidia) as conn:
-        store.save_eps_results(conn, 1, [stored])
+        store.save_eps_results(conn, 1, [stored], NOW)
     source.answers["NVDA EPS"] = httpx.Response(200, json=body)
 
     assert run("NVDA", now=NEWEST + timedelta(days=1)) == 1

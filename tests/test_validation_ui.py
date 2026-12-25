@@ -71,6 +71,208 @@ def test_the_made_up_report_is_one_the_api_could_serve():
     )
 
 
+def increment(value=None, low=None, high=None, **changes) -> dict:
+    return {
+        "flagged": 12,
+        "flagged_weeks": 5,
+        "flagged_not_in_time": 3,
+        "unflagged": 30,
+        "overlap": 2,
+        "flagged_mean": None if value is None else -7.77,
+        "unflagged_mean": None if value is None else -7.77 + value,
+        "value": value,
+        "low": low,
+        "high": high,
+        **changes,
+    }
+
+
+def card(**changes) -> dict:
+    return {
+        "fixed_on": "2026-12-25",
+        "confirmed_on": None,
+        "counted_after": "2026-12-25",
+        "comparisons": 27,
+        "announced": 40,
+        "in_time": 9,
+        "increment": increment(4.0, 0.5, 7.0),
+        "needed": 20,
+        "ends_on": "2028-12-31",
+        "next_review_on": "2027-03-31",
+        "decision": "not_yet",
+        "decided_on": None,
+        "decided_by": None,
+        "due_since": None,
+        "known_at_confirmation": None,
+        "waiting_for_eps": 0,
+        "read_too_late": 0,
+        **changes,
+    }
+
+
+WEEK = {"week": "2027-01-25", "announced": 8, "read": 5, "in_time": 2}
+NO_FLAGGED = {"flagged": 0, "flagged_weeks": 0, "flagged_not_in_time": 0}
+
+
+def test_the_increment_and_the_signal_card_are_on_the_page(api):
+    body = report(increment=increment(-1.0, -2.0, 0.5), card=card(), coverage=[])
+    ValidationReport.model_validate(body)
+
+    page = open_report(api, **{name: body[name] for name in ("increment", "card", "coverage")})
+
+    (table,) = (element.value for element in page.table)
+    assert table.to_dict("list") == {
+        "Calls": ["All measured", "Announced after 2026-12-25"],
+        "Flagged": [12, 12],
+        "In weeks": [5, 5],
+        "Not flagged": [30, 30],
+        "Overlap": [2, 2],
+        "Increment": ["-1.00", "+4.00"],
+        "95% interval": ["-2.00 to +0.50", "+0.50 to +7.00 (interim, no decision)"],
+    }
+    shown = words(page)
+    assert "All measured calls: no difference shown: the 95% interval includes zero." in shown
+    assert "Announced after 2026-12-25: in this sample the signals found laggards" in shown
+    assert "No decision yet: 12 of the 20 calls it needs." in shown
+    assert "Not in time, but counted all the same: 3" in shown
+    assert "**Comparisons in this report:** 27 intervals" in shown
+    assert "**Read in time:** 9 of 40 announced calls" in shown
+    assert "**Overlap:** 2" in shown
+    assert "**Next review of these counts:** 2027-03-31" in shown
+    assert "no evidence, not proof of no effect" in shown
+    assert "added on 2026-12-25, after 11 calls had been seen" in shown
+    # The change of the main result stays the only large figure.
+    assert [metric.value for metric in page.metric] == ["+0.60 pts"]
+
+
+def test_the_stopping_rule_is_called_a_proposal_until_it_is_confirmed(api):
+    (warning,) = open_report(api, card=card()).warning
+    assert "This stopping rule is a proposal. The developer still has to confirm it" in (
+        warning.value
+    )
+
+    page = open_report(api, card=card(confirmed_on="2027-01-02"))
+    assert not page.warning
+    assert "2026-12-25, confirmed on 2027-01-02" in words(page)
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected", "cells"),
+    [
+        (NO_FLAGGED, "not an increment of 0", ["Nothing to measure", "–"]),
+        (NO_FLAGGED | {"overlap": 0}, "the signals flag no call", ["Nothing to measure", "–"]),
+        ({"flagged": 9}, "too few calls to tell", ["–", "Too few calls"]),
+        (
+            {"value": -3.0, "low": -5.0, "high": -1.0},
+            "in this sample the flagged calls did better",
+            ["-3.00", "-5.00 to -1.00"],
+        ),
+    ],
+)
+def test_the_page_says_what_an_increment_allows(api, changes, expected, cells):
+    page = open_report(api, increment=increment(**changes))
+
+    assert expected in words(page)
+    (table,) = (element.value for element in page.table)
+    assert [*table["Increment"], *table["95% interval"]] == cells
+
+
+@pytest.mark.parametrize(
+    ("decision", "by", "expected"),
+    [
+        ("keep", increment(4.0, 0.5, 7.0, flagged=20), "the score stays as a filter"),
+        ("retire", increment(flagged=20), "the score is retired, and the quotes stay"),
+        ("not_measured", increment(flagged=7), "could not be measured, and the validation ends"),
+    ],
+)
+def test_a_decision_is_shown_with_what_it_rests_on(api, decision, by, expected):
+    made = card(decision=decision, decided_on="2027-09-01", decided_by=by, next_review_on=None)
+    page = open_report(api, increment=increment(), card=made)
+
+    shown = words(page)
+    assert f"**Decided on 2027-09-01, once: {expected}.**" in shown
+    assert f"It rests on {by['flagged']} newly avoided calls, 3 of them not in time" in shown
+    assert ("increment +4.00, 95% interval +0.50" in shown) == (decision == "keep")
+    assert "Later calls never change it" in shown
+    assert "Next review" not in shown
+    assert "No decision yet" not in shown
+    (table,) = (element.value for element in page.table)
+    assert list(table["95% interval"])[1] == "+0.50 to +7.00 (decides nothing now)"
+
+
+def test_a_due_decision_waits_for_the_confirmation(api):
+    due = card(decision="due", due_since="2027-08-24", next_review_on=None)
+    page = open_report(api, increment=increment(), card=due)
+
+    shown = words(page)
+    assert "The decision is due since 2027-08-24 and waits for the developer's" in shown
+    assert "The rule as proposed: one decision" in shown
+    assert "Decided on" not in shown
+    assert len(page.warning) == 1
+    (table,) = (element.value for element in page.table)
+    assert list(table["95% interval"])[1].endswith("(interim, no decision)")
+
+
+def test_the_page_says_how_much_was_known_when_the_rule_was_confirmed(api):
+    confirmed = {"confirmed_on": "2027-09-01", "known_at_confirmation": 3}
+
+    late = words(open_report(api, card=card(**confirmed)))
+    assert "2027-09-01 (newly avoided calls known by then: 3, which weakens the test)" in late
+
+    in_time = words(open_report(api, card=card(**confirmed | {"known_at_confirmation": 0})))
+    assert "(newly avoided calls known by then: 0)" in in_time
+    assert "weakens the test" not in in_time
+
+
+def test_an_increment_is_never_claimed_for_more_than_this_sample(api):
+    page = open_report(api, increment=increment(4.0, 0.5, 7.0), card=card())
+
+    said = [line for line in words(page).splitlines() if "found laggards the" in line]
+    assert len(said) == 2
+    assert all("in this sample" in line and "an early indication only" in line for line in said)
+
+
+def test_calls_that_do_not_count_yet_are_named(api):
+    assert "**Not counted yet:** 4 measured calls" in words(
+        open_report(api, card=card(waiting_for_eps=4))
+    )
+    assert "**Never counted:** 3 measured calls that were read only after" in words(
+        open_report(api, card=card(read_too_late=3))
+    )
+
+
+def test_the_page_says_what_retiring_the_score_would_mean(api):
+    assert "With a true effect of 3 points the score would be retired about half of the time" in (
+        words(open_report(api, card=card()))
+    )
+
+
+def test_the_calls_read_are_shown_by_week_and_industry_newest_first(api):
+    rows = [
+        {**WEEK, "industry": "semiconductors"},
+        {**WEEK, "industry": "software", "read": 1, "in_time": 0},
+        {**WEEK, "industry": "software", "week": "2027-02-01"},
+    ]
+
+    page = open_report(api, coverage=rows)
+
+    (table,) = [d.value for d in page.dataframe if "Week of" in d.value]
+    assert table.to_numpy().tolist() == [
+        ["All", "Semiconductors", 8, 5, 2],
+        ["All", "Software", 16, 6, 2],
+        ["2027-02-01", "Software", 8, 5, 2],
+        ["2027-01-25", "Software", 8, 1, 0],
+        ["2027-01-25", "Semiconductors", 8, 5, 2],
+    ]
+
+
+def test_an_older_report_says_that_it_has_none_of_them(api):
+    # Absent as from an older API, and null as from the present one.
+    for older in ({}, {"increment": None, "card": None, "coverage": None}):
+        shown = words(open_report(api, **older))
+        assert shown.count("Not in this report: it was computed before this was measured.") == 3
+
+
 def test_the_checks_stand_below_the_main_answer(api):
     page = open_report(api, checks=checks(HELPED, HURT, SMALL))
 

@@ -1,5 +1,4 @@
-import type { CallSignal, CompanyCall, SignalKind } from "../api/api";
-import { Sentence } from "../Sentence";
+import type { CallSignal, SignalKind } from "../api/api";
 import { readable } from "../words";
 import type { Details } from "./details";
 
@@ -18,43 +17,22 @@ const LONG_QUOTE = 180;
 const SHORTENED = " … (shortened)";
 
 export function shorten(quote: string): string {
-  const text = quote.trim().replace(/\s+/g, " ");
+  const text = quote
+    .replace(/^[\s•]+/, "")
+    .trim()
+    .replace(/\s+/g, " ");
   if (text.length <= MAX_QUOTE_LENGTH) return text;
   const room = MAX_QUOTE_LENGTH - SHORTENED.length;
   const lastSpace = text.lastIndexOf(" ", room);
   return text.slice(0, lastSpace > 0 ? lastSpace : room) + SHORTENED;
 }
 
-/** Whether the reading could tell what is new. */
-export function ReadWith({ details }: { details: Details }) {
-  return (
-    <p className="read-with">
-      {details.state === "loading" && "Loading what this call was read with."}
-      {details.state === "failed" && (
-        <>
-          What this call was read with could not be loaded. <Sentence text={details.reason} />
-        </>
-      )}
-      {details.state === "ready" && readWith(details.call)}
-    </p>
-  );
-}
-
-function readWith(call: CompanyCall): string {
-  const missing = [
-    ...(call.had_previous_call ? [] : ["previous call"]),
-    ...(call.had_release ? [] : ["earnings release"]),
-  ];
-  return missing.length === 0
-    ? "Read with the earnings release and the previous call."
-    : `Read without the ${missing.join(" or the ")}, so “new in the call” is less certain.`;
-}
-
 export interface SignalsProps {
   signals: CallSignal[];
-  /** They say whether the reading looked for the outlook before a guidance cut. */
-  details: Details;
-  heading: "h3" | "h4";
+  /** They say whether the reading looked for the outlook before a guidance cut; undefined where
+   * the page does not ask for them. */
+  details?: Details | undefined;
+  heading: "h3" | "h4" | "h5";
   /** The first explanation stands under the headline already. */
   firstIsExplained?: boolean;
 }
@@ -93,7 +71,7 @@ function Quotes({
   details,
 }: {
   signal: CallSignal;
-  details: Details;
+  details: Details | undefined;
 }) {
   const quotes = evidence.map((quote, index) => (
     <QuoteFigure
@@ -121,7 +99,8 @@ function Quotes({
   );
 }
 
-function withoutEarlierOutlook(details: Details): string {
+function withoutEarlierOutlook(details: Details | undefined): string {
+  if (details === undefined) return "This reading names no earlier outlook.";
   if (details.state === "loading") return "Loading the earlier outlook.";
   if (details.state === "failed") return "Whether there is an earlier outlook could not be loaded.";
   return details.call.earlier_outlook_asked

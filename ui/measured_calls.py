@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import streamlit as st
+from listed_calls import not_compared
 
 # Each rule as the report names it, and as `signals-validate` prints it.
 RULES = {
@@ -75,6 +76,7 @@ class MeasuredCall:
     # From the release alone; None when not known.
     outlook: str
     next_quarter_change: float | None
+    next_quarter_not_compared: str | None
     release_eps: Decimal | None
     release_eps_basis: str | None
     reaction: float
@@ -159,6 +161,7 @@ def parse_measured_call(body: dict[str, Any]) -> MeasuredCall:
         release_guidance=str(body["release_guidance"]),
         outlook=str(body["outlook"]),
         next_quarter_change=number(body["next_quarter_change"]),
+        next_quarter_not_compared=not_compared(body.get("next_quarter_not_compared")),
         release_eps=None if body["release_eps"] is None else Decimal(str(body["release_eps"])),
         release_eps_basis=body.get("release_eps_basis"),
         reaction=float(body["reaction"]),
@@ -212,6 +215,7 @@ def csv_row(call: MeasuredCall) -> dict[str, object]:
         "release_guidance": call.release_guidance,
         "outlook": call.outlook,
         "next_quarter_change_percent": call.next_quarter_change,
+        "next_quarter_not_compared": call.next_quarter_not_compared,
         "reaction_percent": call.reaction,
         "reaction_vs_peers_percent": call.reaction_vs_peers,
         **signal_columns(call),

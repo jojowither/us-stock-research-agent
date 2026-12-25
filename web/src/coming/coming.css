@@ -1,0 +1,417 @@
+.coming h1 {
+  padding-block: 32px 16px;
+  border-top: var(--heavy-rule);
+  font-size: clamp(42px, 6vw, 72px);
+}
+
+.coming-head {
+  padding-bottom: 24px;
+}
+
+.coming-head p {
+  max-width: 80ch;
+}
+
+.coming .controls {
+  padding-block: 6px 20px;
+}
+
+/* The browser's own list opens on its own ground. */
+.coming option {
+  background: var(--ground);
+  color: var(--text);
+}
+
+.coming-index {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: 0 32px;
+  padding-bottom: 32px;
+  font-size: var(--small);
+}
+
+.coming-index p {
+  grid-column: 1 / -1;
+  margin-bottom: 6px;
+  color: var(--quiet);
+}
+
+.coming-index a {
+  display: block;
+  padding-block: 6px;
+  border-top: 1px solid var(--quiet);
+  text-decoration: none;
+}
+
+/* The name and the score, and under them the day and the last reaction. */
+.coming-index a > span {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.coming-index a span > :nth-child(2) {
+  flex: none;
+}
+
+.coming-index a > :last-child > :first-child {
+  color: var(--quiet);
+}
+
+.coming-why {
+  font-size: 21px;
+}
+
+.coming-week {
+  padding-bottom: 32px;
+}
+
+.coming-week h2 {
+  padding-block: 16px 12px;
+  border-top: var(--heavy-rule);
+  font-size: 32px;
+}
+
+.coming-card {
+  display: grid;
+  grid-template-areas:
+    "company last guided reactions"
+    "when last guided reactions"
+    "more last guided reactions"
+    "details details details details";
+  grid-template-columns: 24fr 32fr 23fr 35fr;
+  grid-template-rows: auto auto 1fr auto;
+  gap: 6px 32px;
+  padding-block: 14px 16px;
+  border-top: var(--rule);
+  overflow-wrap: anywhere;
+}
+
+.coming-card > dl {
+  display: contents;
+}
+
+/* A long word must not widen its column. */
+.coming-card > *,
+.coming-card > dl > div {
+  min-width: 0;
+}
+
+.coming-card p {
+  margin: 0;
+  max-width: none;
+}
+
+.coming-company {
+  grid-area: company;
+}
+
+.coming-ticker {
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.coming-company .timely {
+  margin-top: 6px;
+}
+
+.coming-when {
+  position: relative; /* holds the words that only a screen reader says */
+  grid-area: when;
+}
+
+.coming-last {
+  grid-area: last;
+}
+
+.coming-guided {
+  grid-area: guided;
+}
+
+.coming-reactions {
+  grid-area: reactions;
+}
+
+.coming-card > button {
+  grid-area: more;
+  place-self: start;
+}
+
+.coming-details {
+  grid-area: details;
+}
+
+.coming-card dt {
+  margin-bottom: 2px;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.coming-card dd {
+  margin: 0;
+}
+
+:is(.coming-card dd, .coming-lines) :is(strong, span:not(.timely, .unseen, .coming-score)) {
+  display: block;
+  font-size: var(--small);
+  line-height: 1.4;
+}
+
+:is(.coming-card dd, .coming-lines) .first {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+:is(.coming-card dd, .coming-lines) strong::first-letter {
+  text-transform: uppercase;
+}
+
+.coming-card .stressed {
+  font-weight: 600;
+}
+
+.coming-last dd {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+/* Not known at all: there is no score beside it. */
+.coming-last dd > :is(strong, span:not(.coming-score)) {
+  grid-column: 1 / -1;
+}
+
+.coming-card dd .coming-score {
+  position: relative; /* holds the words that only a screen reader says */
+  font: 500 44px / 1 var(--display);
+}
+
+.coming-card dd .coming-score > :not(.unseen) {
+  font: inherit;
+}
+
+/* The day stands right under the name; only a screen reader needs to hear what it is. */
+.coming-card .coming-when dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.coming-last blockquote {
+  display: -webkit-box;
+  margin: 6px 0 0;
+  overflow: hidden;
+  font: 400 19px / 1.3 var(--display);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.coming-card .coming-read {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.coming-read .timely {
+  padding: 2px 6px;
+  font-size: 14px;
+}
+
+.coming-reactions ol {
+  display: grid;
+  /* As wide as "+12.40%*" and no less: where five do not fit, the rest goes below. */
+  grid-template-columns: repeat(auto-fill, minmax(62px, 1fr));
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.coming-reactions li strong {
+  font-size: 16px;
+}
+
+.coming-reactions li i {
+  font-style: normal;
+}
+
+.coming-reactions li > span {
+  position: relative; /* holds the words that only a screen reader says */
+}
+
+/* Little is known of these, so they take little room. */
+.coming-short {
+  padding-block: 10px 12px;
+}
+
+.coming-short h3 {
+  font-size: 22px;
+}
+
+.coming-short dd .first {
+  font-size: 16px;
+}
+
+.coming-short .coming-last dd {
+  display: block;
+}
+
+/* Its text says it. */
+.coming-short .coming-last dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.coming-short .coming-last {
+  position: relative;
+}
+
+.coming-details:not([hidden]) {
+  display: grid;
+  gap: 32px 40px;
+  margin-top: 12px;
+  padding-top: 20px;
+  border-top: 1px dashed var(--text);
+}
+
+.coming-details h4 {
+  margin: 0 0 10px;
+  font: 500 25px / 1.15 var(--display);
+}
+
+.coming-details p {
+  margin-bottom: 8px;
+  max-width: 62ch;
+}
+
+.coming-details blockquote,
+.coming-details .signal blockquote {
+  margin: 0;
+  font: 400 clamp(20px, 1.75vw, 22px) / 1.3 var(--display);
+}
+
+.coming-details .signal {
+  margin-top: 16px;
+  padding-top: 14px;
+}
+
+.coming-details .signal .signal-explanation {
+  margin-top: 8px;
+}
+
+.coming-details figure {
+  margin: 16px 0 0;
+}
+
+.coming-details .signal figure {
+  margin: 0;
+}
+
+.coming-details figcaption {
+  margin-bottom: 4px;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.coming-details a {
+  display: inline-block;
+  padding-block: 10px;
+}
+
+.coming-details table {
+  width: 100%;
+  margin-bottom: 12px;
+  border-collapse: collapse;
+  font-size: var(--small);
+  font-variant-numeric: tabular-nums;
+}
+
+.coming-details :is(th, td) {
+  padding: 8px 8px 8px 0;
+  border-bottom: 1px solid var(--quiet);
+  font-weight: inherit;
+  text-align: left;
+  vertical-align: top;
+}
+
+.coming-details thead {
+  color: var(--quiet);
+}
+
+.coming-notes {
+  padding-block: 0 48px;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+@media (min-width: 900px) {
+  .coming-details:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .coming-details > section:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 1399px) {
+  .coming-card {
+    grid-template-areas: "company last guided" "when last reactions" "more last reactions" "details details details";
+    grid-template-columns: 5fr 7fr 9fr;
+  }
+}
+
+@media (max-width: 899px) {
+  .coming-card {
+    grid-template: "company" "when" "last" "guided" "reactions" "more" "details" / 100%;
+    gap: 10px;
+  }
+
+  .coming-card.coming-short {
+    grid-template:
+      "company more" "when when" "last last" "guided guided" "reactions reactions"
+      "details details" / minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+
+  .coming-last blockquote {
+    -webkit-line-clamp: 2;
+  }
+}
+
+@media (max-width: 600px) {
+  .coming-details table {
+    font-size: 14px;
+  }
+
+  .coming-details :is(th, td) {
+    padding-right: 6px;
+    overflow-wrap: normal;
+  }
+
+  .coming-details tbody :is(th, td:nth-child(3), td:last-child) {
+    white-space: nowrap;
+  }
+
+  .coming-reactions ol {
+    grid-template-columns: repeat(auto-fill, minmax(60px, 1fr));
+  }
+
+  .coming-reactions li strong {
+    font-size: 15px;
+  }
+
+  .coming-reactions li span {
+    font-size: 14px;
+  }
+}

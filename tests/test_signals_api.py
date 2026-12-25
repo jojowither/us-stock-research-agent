@@ -43,7 +43,7 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
     assert datetime.fromisoformat(call.pop("announced_at")) == announcement.announced_at
     assert datetime.fromisoformat(call.pop("read_at")) == READ_AT
     # Tested on their own, here and in test_signals_list_api.py.
-    for name in ("published", "release", "transcript_requests"):
+    for name in ("published", "release", "transcript_requests", "record"):
         del call[name]
     assert call == {
         "ticker": "NVDA",
@@ -70,8 +70,12 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
                 "earlier_outlook": None,
             }
         ],
+        "had_previous_call": True,
+        "had_release": True,
         "previous_score": None,
         "previous_flagged": None,
+        "next_score": None,
+        "next_flagged": None,
         # Read on 1 December, after the entry day's close on 18 November.
         "in_time": False,
         "model": "test-model",
@@ -143,7 +147,7 @@ def announced_call(earnings_database, reading, announcement, eps_result):
     with psycopg.connect(earnings_database) as conn:
         store.save_reading(conn, 1, reading, READ_AT)
         store.save_announcement(conn, 1, announcement)
-        store.save_eps_results(conn, 1, [eps_result])
+        store.save_eps_results(conn, 1, [eps_result], READ_AT)
     store_prices("NVDA", 1, {MONDAY: "80", TUESDAY: "100", WEDNESDAY: "90"})
 
 
@@ -176,7 +180,7 @@ def test_a_release_before_the_open_has_its_reaction_from_the_day_before(announce
     store_peer_prices(PEERS)
     early = eps_result.model_copy(update={"report_time": "pre-market"})
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_eps_results(conn, 1, [early])
+        store.save_eps_results(conn, 1, [early], READ_AT)
 
     numbers = published()
 
@@ -189,7 +193,7 @@ def test_a_release_before_the_open_has_its_reaction_from_the_day_before(announce
 def test_a_release_reported_on_an_earlier_day_says_so(announced_call, eps_result):
     earlier = eps_result.model_copy(update={"reported_on": MONDAY})
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_eps_results(conn, 1, [earlier])
+        store.save_eps_results(conn, 1, [earlier], READ_AT)
 
     assert published()["reported_earlier"] is True
 
@@ -337,7 +341,7 @@ def test_the_trading_cost_ends_before_the_news_was_out(announced_call, eps_resul
 
     early = eps_result.model_copy(update={"report_time": "pre-market"})
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_eps_results(conn, 1, [early])
+        store.save_eps_results(conn, 1, [early], READ_AT)
     assert published()["trading_cost"] == MILLION
 
 
@@ -349,7 +353,7 @@ def test_results_reported_on_an_earlier_day_end_the_cost_before_that_day(
         for day in (MONDAY, TUESDAY):
             conn.execute("INSERT INTO share_prices VALUES (1, %s, 50, 100)", (day,))
         earlier = eps_result.model_copy(update={"reported_on": MONDAY})
-        store.save_eps_results(conn, 1, [earlier])
+        store.save_eps_results(conn, 1, [earlier], READ_AT)
 
     assert published()["trading_cost"] == MILLION
 
@@ -505,7 +509,7 @@ def store_opens(opens: dict[date, str]) -> None:
 def test_the_opening_gap_is_the_part_nobody_could_trade(announced_call, eps_result, changes, gap):
     store_opens({TUESDAY: "88", WEDNESDAY: "95"})
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_eps_results(conn, 1, [eps_result.model_copy(update=changes)])
+        store.save_eps_results(conn, 1, [eps_result.model_copy(update=changes)], READ_AT)
 
     assert published()["opening_gap"] == (None if gap is None else pytest.approx(gap))
 
@@ -514,7 +518,7 @@ def test_there_is_no_opening_gap_before_the_reaction_is_over(announced_call, eps
     early = eps_result.model_copy(update={"report_time": "pre-market"})
     store_opens({TUESDAY: "88"})
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_eps_results(conn, 1, [early])
+        store.save_eps_results(conn, 1, [early], READ_AT)
         conn.execute("DELETE FROM share_prices WHERE trading_day = %s", (WEDNESDAY,))
 
     numbers = published()
@@ -709,7 +713,7 @@ def test_an_unreachable_database_is_a_503_without_its_password(monkeypatch, path
 
 def test_a_failed_query_is_a_503(earnings_database):
     with psycopg.connect(earnings_database) as conn:
-        conn.execute("DROP TABLE earnings.readings")
+        conn.execute("DROP TABLE earnings.call_reading_log")
 
     response = get("/signals/calls/NVDA")
 
@@ -741,7 +745,7 @@ def test_a_reading_stored_under_an_old_ticker_is_listed_under_the_current_one(sa
 def save_old_format(cik: int, quarter: str) -> None:
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.execute(
-            "INSERT INTO earnings.readings VALUES (%s, %s, %s, now())",
+            "INSERT INTO earnings.call_reading_log VALUES (%s, %s, %s, now())",
             (cik, quarter, Jsonb({"old": 1})),
         )
 
@@ -753,7 +757,9 @@ def test_a_reading_from_before_the_earlier_outlook_was_asked_is_told_apart(
     for field in ("lowered", "earlier_outlook"):
         del old["signals"][0][field]
     with psycopg.connect(earnings_database) as conn:
-        conn.execute("INSERT INTO earnings.readings VALUES (1, '2027Q3', %s, now())", (Jsonb(old),))
+        conn.execute(
+            "INSERT INTO earnings.call_reading_log VALUES (1, '2027Q3', %s, now())", (Jsonb(old),)
+        )
 
     (call,) = get("/signals/calls/NVDA").json()
 

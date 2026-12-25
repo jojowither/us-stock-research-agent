@@ -1,6 +1,7 @@
 """signals-update: the daily backup, then one run of the three steps that turn a new Earnings
 Release into a Call Reading and a Release Reading: store the announcements, fetch transcripts and
-EPS results, read the calls that are ready and their releases."""
+EPS results, read the calls that are ready, their releases, and the newest release of each Company
+expected to announce soon."""
 
 import argparse
 import asyncio
@@ -22,6 +23,7 @@ from earnings_signals.call_ingestion import (
     print_result,
 )
 from earnings_signals.calls import EASTERN, StoredCall, previous_quarter
+from earnings_signals.estimates import EXPECTED_DAYS_AHEAD
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.reading import (
     Clock,
@@ -30,13 +32,13 @@ from earnings_signals.reading import (
     incomplete_calls,
     read_stored_calls,
 )
+from earnings_signals.reading_log import Standing
 from earnings_signals.readings import (
+    chosen_call_readings,
     find_announcements,
     find_release,
     stored_calls,
-    stored_readings,
 )
-from earnings_signals.returns import is_in_time
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.trading_calendar import entry_day, in_time_deadline, is_new_call
 from stock_agent import answering, backup, db
@@ -72,7 +74,10 @@ def main(
         prog=COMMAND,
         description="Back up the database when the newest backup is more than 20 hours old, store "
         "new earnings announcements, fetch missing transcripts and EPS results, and read the calls "
-        "that are ready, the calls that can still be read in time first, and their releases. "
+        "that are ready, the calls that can still be read in time first, and their releases. The "
+        "newest release of a Company expected to announce within "
+        f"{EXPECTED_DAYS_AHEAD} days is read even when its call is not: it holds the outlook for "
+        "the coming quarter. "
         "Prices have a command of their own, stock-ingest-prices.",
     )
     parser.add_argument(
@@ -80,8 +85,10 @@ def main(
         type=count_argument,
         default=DEFAULT_READINGS,
         metavar="N",
-        help="read at most N calls, each with its release, which costs money; the release of a "
-        "call read before counts as one too (default: %(default)s)",
+        help="read at most N calls, each with its release, which costs money. A release read "
+        "alone counts as one too. Up to a third of N is kept for the releases of Companies "
+        "expected soon, the first ones first; only calls that can still be read in time go "
+        "before them (default: %(default)s)",
     )
     parser.add_argument(
         "--dry-run",
@@ -227,16 +234,25 @@ def _describe(
     deadline: datetime,
     now: datetime,
 ) -> str:
-    read_at = store.reading_times(conn, call.ticker).get(call.fiscal_quarter)
+    chosen = chosen_call_readings(conn, [call.ticker]).get((call.ticker, call.fiscal_quarter))
     check = store.transcript_checks(conn, call.ticker).get(call.fiscal_quarter)
-    if read_at is not None:
-        in_time = is_in_time(read_at, announced_at, entry_day(announced_at))
+    until = "in time until" if now < deadline else "too late since"
+    if chosen is not None and chosen.standing is Standing.MISSED_A_TEXT:
+        state = (
+            f"read without a text that is stored now, so it is read again; {until} "
+            f"{_clocks(deadline)}"
+        )
+    elif chosen is not None and not chosen.counts:
+        state = (
+            f"its reading does not count ({chosen.standing.replace('_', ' ')}); "
+            f"`signals-read --redo` reads it again, {until} {_clocks(deadline)}"
+        )
+    elif chosen is not None:
+        in_time = chosen.in_time(announced_at, entry_day(announced_at))
         state = "read in time" if in_time else "read, but not in time"
-        reading = stored_readings(conn).get((call.ticker, call.fiscal_quarter))
-        if reading is not None and not reading.had_previous_call:
+        if chosen.reading is not None and not chosen.reading.had_previous_call:
             state += ", without the previous call"
     else:
-        until = "in time until" if now < deadline else "too late since"
         state = f"{_waits_for(conn, call)}; {until} {_clocks(deadline)}"
     found = ""
     if check is not None and call.has_transcript:

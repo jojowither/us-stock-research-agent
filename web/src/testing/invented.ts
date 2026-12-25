@@ -2,6 +2,8 @@
 
 import type {
   CallSignal,
+  ComingCall,
+  ComingCalls,
   LatestCalls,
   ListedCall,
   PublishedNumbers,
@@ -24,12 +26,23 @@ export const nothingReleased: ReleaseNumbers = {
   refused: [],
 };
 
+/** The only reading of its call, which counts. */
+const onlyReading = {
+  standing: "counts",
+  readings_made: 1,
+  migrated: false,
+  overwrote_an_earlier_one: false,
+} satisfies ListedCall["record"];
+
 /** When and with what a read call was read. */
 export const readBefore = {
   read_at: "2027-01-27T09:00:00Z",
   in_time: true,
   model: "made-up-model",
   instructions_hash: "made-up",
+  had_previous_call: true,
+  had_release: true,
+  record: onlyReading,
 } satisfies Partial<ListedCall>;
 
 export const milestoneDelay: CallSignal = {
@@ -55,6 +68,8 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     ...readBefore,
     previous_score: null,
     previous_flagged: null,
+    next_score: null,
+    next_flagged: null,
     transcript_requests: {
       answered: 1,
       last_answered_at: "2027-01-27T08:00:00Z",
@@ -76,6 +91,9 @@ export const unread = (state: Exclude<ListedCall["state"], "read">): Partial<Lis
   in_time: null,
   model: null,
   instructions_hash: null,
+  had_previous_call: null,
+  had_release: null,
+  record: null,
 });
 
 export function listing(changes: Partial<LatestCalls> = {}): LatestCalls {
@@ -101,6 +119,46 @@ export function listing(changes: Partial<LatestCalls> = {}): LatestCalls {
     hand_check: null,
     unreadable: 0,
     calls: [listedCall()],
+    ...changes,
+  };
+}
+
+/** A call estimated for the Tuesday after `comingCalls` was asked for, whose last one was read
+ * and holds no signal. */
+export function comingCall(changes: Partial<ComingCall> = {}): ComingCall {
+  const { ticker = "KAT", name = "Kestrel Air Taxi", industry = "evtol", group } = changes;
+  return {
+    ticker,
+    name,
+    industry,
+    group: group ?? "validation",
+    fiscal_quarter: "2026Q4",
+    expected_on: "2027-01-26",
+    last_year_on: "2026-01-27",
+    overdue: false,
+    last_call: listedCall({
+      ticker,
+      name,
+      industry,
+      group: group ?? "validation",
+      fiscal_quarter: "2026Q3",
+      announced_at: "2026-10-27T20:05:00Z",
+    }),
+    past_reactions: [],
+    ...changes,
+  };
+}
+
+export function comingCalls(changes: Partial<ComingCalls> = {}): ComingCalls {
+  return {
+    as_of: "2027-01-24",
+    days_ahead: 14,
+    days_overdue: 14,
+    weights: listing().weights,
+    flag_score: listing().flag_score,
+    calls: [comingCall()],
+    without_estimate: [],
+    not_listed: [],
     ...changes,
   };
 }

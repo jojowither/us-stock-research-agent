@@ -894,6 +894,192 @@ Revenue $4,000 $3,100
     assert reported_revenue(text, "Revenue $4,000 $3,100", "$4,000") is None
 
 
+@pytest.mark.parametrize("heading", ["", "Loss contingencies are described below.\n"])
+def test_a_dash_between_a_higher_and_a_lower_figure_is_an_empty_cell(heading):
+    """Such a table elsewhere in the release once made one range of two years' revenue."""
+    adjusted = "Revenue $92,480 - $77,350 - 20% - $(310) 20% -"
+    row = "Total revenue 92,480 77,350"
+    text = f"""{heading}Three Months Ended October 25,
+2026 2025
+(in millions) As Reported (GAAP) As Adjusted (non-GAAP) As Reported (GAAP) As Adjusted (non-GAAP)
+{adjusted}
+Three Months Ended October 25,
+(in millions) 2026 2025
+{row}
+"""
+
+    assert reported_revenue(text, row, "92,480") == 92_480_000_000
+    assert reported_revenue(text, row, "77,350") is None
+
+
+def test_an_empty_cell_beside_income_or_loss_makes_no_range():
+    row = "Net income (loss) per diluted share $1.20 - $1.05 -"
+    text = f"Three Months Ended October 25,\n2026 2025\n{row}\n"
+
+    assert reported_eps(text, row, "$1.20") == Decimal("1.20")
+
+
+@pytest.mark.parametrize("figure", ["$0.25-$0.09", "$0.25 to $0.09"])
+def test_an_outlook_can_give_the_higher_end_first(figure):
+    row = f"Non-GAAP net income per diluted share {figure}"
+
+    assert next_eps(f"Fourth Quarter 2027 Outlook\n{row}\n", row, figure) == between("0.09", "0.25")
+
+
+@pytest.mark.parametrize(
+    "figure", ["$1.1 billion - $1.2", "$900 million - $1.2 billion", "$1.1 - $1.2 billion"]
+)
+def test_units_count_in_whether_a_range_rises(figure):
+    sentence = f"For the fourth quarter of fiscal 2027, we expect revenue of {figure}."
+    text = f"(in billions)\n{sentence}\n"
+
+    found = next_revenue(text, sentence, figure, "billions")
+
+    assert found is not None and found[1] == 1_200_000_000
+
+
+@pytest.mark.parametrize(
+    ("words", "figure"),
+    [
+        ("per share of", "$(0.15) - $(0.12)"),
+        ("per share of", "$(0.12) - $(0.15)"),
+        ("per share of", "-$0.12 to -$0.15"),
+        ("per share of", "-$0.15 to -$0.12"),
+        ("loss per share of", "$0.15 - $0.12"),
+        ("loss per share of", "$0.15 to $0.12"),
+        ("loss per share of", "$0.12 - $0.15"),
+    ],
+)
+def test_a_range_of_losses_is_one_in_either_order(words, figure):
+    sentence = f"For the fourth quarter of fiscal 2027, we expect a non-GAAP {words} {figure}."
+
+    assert next_eps(sentence, sentence, figure) == between("-0.15", "-0.12")
+
+
+@pytest.mark.parametrize(
+    ("words", "kept"),
+    [
+        ("Non-GAAP Financial Summary", True),
+        ("GAAP Financial Summary", False),
+        ("Financial Summary", False),
+        ("Non-GAAP results are explained at the end of this release.", False),
+    ],
+)
+def test_a_row_under_a_non_gaap_heading_belongs_to_it(words, kept):
+    row = "Net income per diluted share $0.72 $0.64"
+    text = f"""Highlights
+Non-GAAP net income per diluted share $0.72
+{words}
+Three Months Ended
+October 25, 2026 July 26, 2026
+{row}
+Reconciliation of GAAP Net Income to Non-GAAP Net Income
+Three Months Ended
+October 25, 2026 July 26, 2026
+Non-GAAP net income per diluted share $0.72 $0.64
+"""
+
+    found = reported_eps(text, row, "$0.72", non_gaap=True)
+
+    assert found == (Decimal("0.72") if kept else None)
+
+
+@pytest.mark.parametrize("joined", ["; non-GAAP", ", and non-GAAP"])
+def test_a_second_figure_with_a_basis_of_its_own_is_not_one_to_compare_with(joined):
+    sentence = f"GAAP EPS was $0.42{joined} net income per diluted share was $0.91."
+
+    assert reported_eps(sentence, sentence, "$0.91", non_gaap=True) == Decimal("0.91")
+    assert reported_eps(sentence, sentence, "$0.42", non_gaap=True) is None
+    assert reported_eps(sentence, sentence, "$0.91") is None
+
+
+@pytest.mark.parametrize("when", ["in the prior year", "a year ago", "in the previous quarter"])
+def test_a_second_figure_of_an_earlier_period_is_still_one_to_compare_with(when):
+    sentence = f"Non-GAAP EPS was $0.91; non-GAAP EPS {when} was $0.55."
+
+    assert reported_eps(sentence, sentence, "$0.55", non_gaap=True) is None
+
+
+def test_a_figure_after_non_gaap_tax_is_non_gaap_and_one_before_it_is_not_said_to_be():
+    before = "Net income per share before non-GAAP tax adjustments - diluted $1.11 $0.79"
+    row = "Net income per share after non-GAAP tax adjustments - diluted $0.91 $0.65"
+    text = f"""Three Months Ended
+October 25, 2026 October 26, 2025
+Non-GAAP net income after non-GAAP tax adjustments $334,300 $187,400
+{before}
+{row}
+"""
+
+    assert reported_eps(text, row, "$0.91", non_gaap=True) == Decimal("0.91")
+    assert reported_eps(text, row, "$0.91") is None
+    assert reported_eps(text, before, "$1.11", non_gaap=True) is None
+
+
+def test_a_sentence_above_a_table_gives_its_columns_no_length():
+    row = "Diluted earnings (loss) per share $1.27 ($2.79) $2.27 $3.10"
+    text = f"""Exampleco today announced results for its fiscal third quarter and nine months.
+Third Quarter Results
+GAAP Non-GAAP
+Q3 Fiscal 2027 Q3 Fiscal 2026 Q3 Fiscal 2027 Q3 Fiscal 2026
+{row}
+"""
+
+    assert reported_eps(text, row, "$2.27", non_gaap=True) == Decimal("2.27")
+    assert reported_eps(text, row, "$1.27") == Decimal("1.27")
+    assert reported_eps(text, row, "$3.10", non_gaap=True) is None
+    assert reported_eps(text, row, "$2.27") is None
+
+
+def test_the_coming_quarter_over_every_column_is_not_the_reported_one():
+    row = "Diluted earnings per share $1.31 $2.14"
+    text = f"""Exampleco reports fourth quarter and full-year 2026 earnings
+Fourth Quarter Fiscal 2027 Guidance
+GAAP Non-GAAP
+Q4 Fiscal 2027 Q4 Fiscal 2027
+{row}
+"""
+
+    assert reported_eps(text, row, "$1.31") is None
+    assert reported_eps(text, row, "$2.14", non_gaap=True) is None
+
+
+@pytest.mark.parametrize(
+    ("heading", "figures"),
+    [
+        ("Fiscal 2027 Fiscal 2027", "$1.31 $2.14"),
+        ("Q4 Fiscal 2027 Q4 Fiscal 2027", "$1.31 $2.14 $3.02"),
+    ],
+)
+def test_one_period_printed_twice_refuses_nothing_where_the_columns_stay_unclear(heading, figures):
+    row = f"Diluted earnings per share {figures}"
+
+    assert reported_eps(f"{heading}\n{row}\n", row, "$1.31") == Decimal("1.31")
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Weighted-average shares used to compute diluted net income per share",
+        "Shares used in computing diluted earnings per share",
+    ],
+)
+def test_the_number_of_shares_is_not_eps(label):
+    assert reported_eps(f"{label} 1.05", f"{label} 1.05", "1.05") is None
+
+
+def test_a_silent_row_beside_the_non_gaap_one_of_its_table_is_not_it():
+    row = "Net income per diluted share $0.71 $0.63"
+    text = f"""Non-GAAP Reconciliation
+Three Months Ended
+October 25, 2026 July 26, 2026
+{row}
+Amortization 0.01 0.01
+Non-GAAP net income per diluted share $0.72 $0.64
+"""
+
+    assert reported_eps(text, row, "$0.71", non_gaap=True) is None
+
+
 def test_revenue_below_zero_is_refused():
     row = "Total revenue $(480)"
     text = f"(in millions)\nThree Months Ended\nOctober 25, 2026\n{row}\n"

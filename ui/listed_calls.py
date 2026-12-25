@@ -3,6 +3,7 @@ CSV file."""
 
 import csv
 import io
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -56,6 +57,22 @@ class Published:
     opening_gap: float | None
 
 
+NOT_COMPARED = {
+    "scope_changed": "not compared: it differs by more than 40%, so the scope has probably "
+    "changed, for example by a merger",
+}
+
+
+@dataclass(frozen=True)
+class Record:
+    """How the reading shown stands among all that were made of its call."""
+
+    standing: str
+    readings_made: int
+    migrated: bool
+    overwrote_an_earlier_one: bool
+
+
 @dataclass(frozen=True)
 class Reading:
     """What the list shows of a read call."""
@@ -69,6 +86,10 @@ class Reading:
     in_time: bool | None
     model: str
     instructions_hash: str
+    # What it was read with; False for a text that was missing then.
+    had_previous_call: bool
+    had_release: bool
+    record: Record
 
 
 @dataclass(frozen=True)
@@ -77,6 +98,8 @@ class Release:
 
     outlook: str | None
     next_quarter_change: float | None
+    # Why there is none although both figures are known.
+    next_quarter_not_compared: str | None
     eps_basis: str | None
 
 
@@ -133,6 +156,15 @@ def parse_published(body: dict[str, Any]) -> Published:
     )
 
 
+def parse_record(body: dict[str, Any]) -> Record:
+    return Record(
+        standing=str(body["standing"]),
+        readings_made=int(body["readings_made"]),
+        migrated=bool(body["migrated"]),
+        overwrote_an_earlier_one=bool(body["overwrote_an_earlier_one"]),
+    )
+
+
 def parse_reading(body: dict[str, Any]) -> Reading:
     def kinds(*, new: bool) -> list[str]:
         found = (str(s["kind"]) for s in body["signals"] if s["new_in_call"] is new)
@@ -147,6 +179,9 @@ def parse_reading(body: dict[str, Any]) -> Reading:
         in_time=body["in_time"],
         model=str(body["model"]),
         instructions_hash=str(body["instructions_hash"]),
+        had_previous_call=bool(body["had_previous_call"]),
+        had_release=bool(body["had_release"]),
+        record=parse_record(body["record"]),
     )
 
 
@@ -154,7 +189,17 @@ def parse_release(body: dict[str, Any]) -> Release:
     def known(name: str) -> str | None:
         return None if body[name] == NOT_KNOWN else str(body[name])
 
-    return Release(known("outlook"), body["next_quarter_change"], known("eps_basis"))
+    return Release(
+        known("outlook"),
+        body["next_quarter_change"],
+        not_compared(body.get("next_quarter_not_compared")),
+        known("eps_basis"),
+    )
+
+
+def not_compared(reason: str | None) -> str | None:
+    """The reason in words, as in web/src/lead/releaseWords.ts."""
+    return None if reason is None else NOT_COMPARED[reason]
 
 
 def parse_listed_call(body: dict[str, Any]) -> ListedCall:
@@ -174,6 +219,7 @@ def parse_listed_call(body: dict[str, Any]) -> ListedCall:
 
 def csv_row(call: ListedCall, position_usd: int) -> dict[str, object]:
     reading, numbers, release = call.reading, call.published, call.release
+    record = None if reading is None else reading.record
     reported, estimated = numbers.eps or (None, None)
     cost = numbers.trading_cost
     return {
@@ -209,8 +255,30 @@ def csv_row(call: ListedCall, position_usd: int) -> dict[str, object]:
         "reaction_vs_watch_group_percent": numbers.against_watch_group,
         "outlook": release.outlook,
         "next_quarter_change_percent": release.next_quarter_change,
+        "next_quarter_not_compared": release.next_quarter_not_compared,
         "eps_basis": release.eps_basis,
+        "read_with_previous_call": None if reading is None else reading.had_previous_call,
+        "read_with_release": None if reading is None else reading.had_release,
+        "reading_standing": None if record is None else record.standing,
+        "readings_made": None if record is None else record.readings_made,
+        "made_by_a_version_keeping_one_reading": None if record is None else record.migrated,
+        "overwrote_an_earlier_reading": (
+            None if record is None else record.overwrote_an_earlier_one
+        ),
     }
+
+
+# A spreadsheet runs a text that starts like this as a formula, unless a ' stands before it.
+FORMULA = re.compile(r"[=+\-@\t\r]")
+NUMBER = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?(e[+-]?[0-9]+)?", re.IGNORECASE)
+
+
+def guarded(cell: object) -> object:
+    """A text cell as a spreadsheet can safely open it; a number, also one kept as text, as it is.
+    The same rule as in web/src/csv.ts."""
+    if isinstance(cell, str) and FORMULA.match(cell) and not NUMBER.fullmatch(cell):
+        return f"'{cell}"
+    return cell
 
 
 def as_csv(calls: list[ListedCall], position_usd: int) -> str:
@@ -220,7 +288,7 @@ def as_csv(calls: list[ListedCall], position_usd: int) -> str:
     text = io.StringIO()
     writer = csv.DictWriter(text, fieldnames=list(rows[0]) if rows else [], lineterminator="\n")
     writer.writeheader()
-    writer.writerows(rows)
+    writer.writerows({name: guarded(cell) for name, cell in row.items()} for row in rows)
     return text.getvalue()
 
 

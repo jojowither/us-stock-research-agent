@@ -1,7 +1,6 @@
-/** What the reader chose. It stands in the page's address, so that back, forward, reload and a
- * shared link show the same. */
+/** What the reader chose on the front page. */
 
-import { useEffect, useState } from "react";
+import { type AddressForm, useAddress } from "./address";
 import type { Group, Quarters } from "./api/api";
 import { GROUPS } from "./words";
 
@@ -109,23 +108,17 @@ export function addressOf(choices: Choices): string {
   return query.size > 0 ? `/?${query}` : "/";
 }
 
-/** The choices, and a function that changes some of them. A call or a group is a step that
- * "back" undoes; a filter changes the step the reader is on. */
-export function useChoices(): [Choices, (change: Partial<Choices>) => void] {
-  const [choices, setChoices] = useState(() => choicesIn(window.location.search));
-  useEffect(() => {
-    const read = () => setChoices(choicesIn(window.location.search));
-    window.addEventListener("popstate", read);
-    return () => window.removeEventListener("popstate", read);
-  }, []);
-  const choose = (change: Partial<Choices>) => {
-    const next = { ...choices, ...change };
-    const isStep =
-      next.company !== choices.company ||
-      next.quarter !== choices.quarter ||
-      next.group !== choices.group;
-    window.history[isStep ? "pushState" : "replaceState"](null, "", addressOf(next));
-    setChoices(next);
-  };
-  return [choices, choose];
-}
+/** The choices of the front page. A call or a group is a step that "back" undoes. */
+export const useChoices = () => useAddress(FORM);
+const FORM: AddressForm<Choices> = {
+  read: choicesIn,
+  write: addressOf,
+  isStep: (before, after) =>
+    after.company !== before.company ||
+    after.quarter !== before.quarter ||
+    after.group !== before.group,
+};
+
+/** The front page's address with this call as its lead story, and nothing else chosen. */
+export const addressOfCall = (group: Group, company: string, quarter: string) =>
+  addressOf({ ...AT_FIRST, group, company, quarter });

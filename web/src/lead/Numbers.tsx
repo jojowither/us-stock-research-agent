@@ -9,6 +9,7 @@ export interface NumbersProps {
   group: Group;
   published: PublishedNumbers;
   release: ReleaseNumbers;
+  isCallRead: boolean;
   /** The position the trading cost is for. */
   positionUsd: number;
   /** Null when the previous quarter is not read; undefined where nothing is said about it. */
@@ -17,13 +18,13 @@ export interface NumbersProps {
 
 /** The numbers around a call: first what the market and the Company said, then the frame. */
 export function Numbers(props: NumbersProps) {
-  const { announcedAt, group, published, release, positionUsd, previousScore } = props;
+  const { announcedAt, group, published, release, isCallRead, positionUsd, previousScore } = props;
   const now = useNow();
   const quotes = releaseQuotes(release);
   return (
     <>
       <dl className="numbers">
-        <Entry label="Outlook in the release" lines={outlookLines(release)} />
+        <Entry label="Outlook in the release" lines={outlookLines(release, { isCallRead })} />
         <Entry label="Earnings per share" lines={epsLines(published.eps, release)} />
         <Entry label="Share’s reaction" lines={reaction(published, group)} />
         <Entry label="Deadline to be read in time" lines={deadline(published, now)} />

@@ -7,11 +7,19 @@ from decimal import Decimal
 import psycopg
 import pytest
 from signals_api_fixtures import READ_AT, get
+from signals_fixtures import as_before_the_logs, change_log
 
 from earnings_signals import store
 from earnings_signals.readings import instructions_hash
-from earnings_signals.release_reading import Amount, Outlook, RevenueAmount, RevenueRange
-from earnings_signals.signals import VALIDATED_MODEL, Guidance, SignalKind
+from earnings_signals.release_instructions import release_instructions_hash
+from earnings_signals.release_reading import (
+    Amount,
+    Outlook,
+    ReleaseReading,
+    RevenueAmount,
+    RevenueRange,
+)
+from earnings_signals.signals import VALIDATED_MODEL, CallReading, Guidance, SignalKind
 from stock_agent.db import Company
 
 DELAY, TONE = SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE
@@ -76,6 +84,17 @@ def test_a_call_says_whether_the_quarter_before_was_flagged(quarters):
     }
 
 
+def test_a_flagged_call_says_what_the_next_quarter_scored(quarters):
+    found = {(c["ticker"], c["fiscal_quarter"]): c for c in listed("read")["calls"]}
+
+    assert {key: (c["next_score"], c["next_flagged"]) for key, c in found.items()} == {
+        ("AMD", "2026Q1"): (1, False),
+        ("AMD", "2026Q2"): (None, None),
+        ("INTC", "2026Q2"): (1, False),
+        ("INTC", "2026Q3"): (None, None),
+    }
+
+
 def test_an_unknown_choice_of_quarters_is_refused(earnings_database):
     assert get("/signals/calls?group=validation&quarters=all").status_code == 422
 
@@ -110,9 +129,9 @@ DEADLINE = datetime(2026, 11, 18, 21, tzinfo=UTC)
         (datetime(2026, 11, 17, 21, 19, tzinfo=UTC), False),
     ],
 )
-def test_a_read_call_says_when_and_with_what_it_was_read(stored_call, reading, read_at, in_time):
+def test_a_read_call_says_when_and_with_what_it_was_read(stored_call, read_at, in_time):
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_reading(conn, 1, reading, read_at)
+        change_log(conn, "UPDATE earnings.call_reading_log SET read_at = %s", (read_at,))
 
     for call in both():
         assert datetime.fromisoformat(call["read_at"]) == read_at
@@ -142,16 +161,25 @@ def test_an_unread_call_was_not_read_in_or_out_of_time(announce):
         assert call[name] is None
 
 
+@pytest.fixture
+def release_reading(release_reading) -> ReleaseReading:
+    """One that counts."""
+    made = {"model": VALIDATED_MODEL, "instructions_hash": release_instructions_hash()}
+    return release_reading.model_copy(update=made)
+
+
 NOTHING_READ = {
     "read_at": None,
     "next_quarter": None,
     "year": None,
     "next_quarter_change": None,
+    "next_quarter_not_compared": None,
     "revenue": None,
     "eps_gaap": None,
     "eps_non_gaap": None,
     "eps_basis": "not_known",
     "refused": [],
+    "gives_outlook": None,
 }
 
 
@@ -160,7 +188,7 @@ def test_without_a_release_reading_only_the_call_readings_outlook_is_known(store
 
     none = reading.model_copy(update={"release_guidance": Guidance.NONE})
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_reading(conn, 1, none, READ_AT)
+        store.save_reading(conn, 1, none, READ_AT + timedelta(hours=1))
     # Never "none": the release may give one for a new period.
     assert [call["release"]["outlook"] for call in both()] == ["not_known"] * 2
 
@@ -181,8 +209,8 @@ def test_a_release_reading_shows_a_new_period_outlook_and_the_companys_eps(
     )
     none = reading.model_copy(update={"release_guidance": Guidance.NONE})
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_reading(conn, 1, none, READ_AT)
-        store.save_eps_results(conn, 1, [eps_result])
+        store.save_reading(conn, 1, none, READ_AT + timedelta(hours=1))
+        store.save_eps_results(conn, 1, [eps_result], READ_AT)
         store.save_release_reading(conn, 1, first)
 
     for call in both():
@@ -195,7 +223,7 @@ def test_a_release_reading_shows_a_new_period_outlook_and_the_companys_eps(
     # Read without the release, so the Call Reading's "none" says nothing about it.
     alone = none.model_copy(update={"had_release": False})
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_reading(conn, 1, alone, READ_AT)
+        store.save_reading(conn, 1, alone, READ_AT + timedelta(hours=2))
     assert [call["release"]["outlook"] for call in both()] == ["not_known"] * 2
 
 
@@ -211,6 +239,17 @@ def test_a_corrected_release_puts_its_release_reading_out_of_date(
         store.save_announcement(conn, 1, corrected)
 
     assert [call["release"]["read_at"] for call in both()] == [None, None]
+
+
+@pytest.mark.parametrize("other", ["model", "instructions_hash"])
+def test_figures_of_a_release_reading_that_does_not_count_are_not_shown_as_current(
+    other, stored_call, release_reading
+):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        made = release_reading.model_copy(update={other: "other"})
+        store.save_release_reading(conn, 1, made)
+
+    assert [call["release"] for call in both()] == [NOTHING_READ | {"outlook": "maintained"}] * 2
 
 
 def test_a_call_reading_of_a_release_replaced_since_says_nothing_about_the_new_one(
@@ -252,7 +291,7 @@ def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_databas
 
 def test_a_database_from_before_release_readings_still_serves_its_calls(stored_call):
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        conn.execute("DROP TABLE earnings.release_readings, earnings.hand_checks")
+        conn.execute("DROP TABLE earnings.release_reading_log, earnings.hand_checks")
 
     assert [call["release"]["read_at"] for call in both()] == [None, None]
 
@@ -263,3 +302,91 @@ def test_a_reading_under_an_old_ticker_keeps_its_release(stored_call, release_re
         store.add_company(conn, Company(cik=1, ticker="NVDA", name="Renamed (made up)"))
 
     assert None not in [call["release"]["read_at"] for call in both()]
+
+
+@pytest.fixture
+def counting(reading) -> CallReading:
+    return reading.model_copy(
+        update={"model": VALIDATED_MODEL, "instructions_hash": instructions_hash()}
+    )
+
+
+def test_the_first_reading_that_counts_is_served_whatever_was_read_since(
+    earnings_database, counting, announcement
+):
+    first = counting.model_copy(update={"had_previous_call": False})
+    again = counting.model_copy(update={"signals": []})
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement)
+        store.save_reading(conn, 1, first, DEADLINE - timedelta(hours=1))
+        store.save_reading(conn, 1, again, DEADLINE + timedelta(hours=1))
+
+    for call in both():
+        assert (call["in_time"], call["caution_score"]) == (True, 2)
+        assert (call["had_previous_call"], call["had_release"]) == (False, True)
+        assert call["record"] == {
+            "standing": "counts",
+            "readings_made": 2,
+            "migrated": False,
+            "overwrote_an_earlier_one": False,
+        }
+
+
+def test_a_reading_without_a_text_stored_since_gives_way_to_a_later_complete_one(
+    earnings_database, counting, announcement, previous_transcript
+):
+    first = counting.model_copy(update={"had_previous_call": False})
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement)
+        store.save_reading(conn, 1, first, DEADLINE - timedelta(hours=1))
+        store.save_transcript(conn, 1, previous_transcript, READ_AT)
+
+    for call in both():
+        assert (call["in_time"], call["record"]["standing"]) == (True, "missed_a_text")
+
+    with psycopg.connect(earnings_database) as conn:
+        store.save_reading(conn, 1, counting, DEADLINE + timedelta(hours=1))
+
+    for call in both():
+        assert (call["in_time"], call["had_previous_call"]) == (False, True)
+        assert (call["record"]["standing"], call["record"]["readings_made"]) == ("counts", 2)
+
+
+def test_a_reading_that_does_not_count_says_why(stored_call):
+    assert [call["record"]["standing"] for call in both()] == ["other_model"] * 2
+
+
+def test_a_reading_from_before_the_logs_says_so_moved_or_not(
+    earnings_database, counting, announcement
+):
+    # NVDA 2027Q3 as it was read again on 2026-12-24; schema.sql names it.
+    again = datetime(2026, 12, 24, 15, 22, 24, 959043, tzinfo=UTC)
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement)
+        store.save_reading(conn, 1, counting, again)
+        as_before_the_logs(conn)
+
+    assert [call["record"]["migrated"] for call in both()] == [True, True]
+
+    with psycopg.connect(earnings_database) as conn:
+        store.apply_schema(conn)
+    for call in both():
+        assert call["record"] == {
+            "standing": "counts",
+            "readings_made": 1,
+            "migrated": True,
+            "overwrote_an_earlier_one": True,
+        }
+
+
+def test_an_unread_call_has_no_record_of_a_reading(quarters):
+    (amd, _) = listed("newest")["calls"]
+
+    assert (amd["record"], amd["had_previous_call"], amd["had_release"]) == (None, None, None)
+
+
+def test_the_coming_calls_are_served(earnings_database):
+    body = get("/signals/coming").json()
+
+    assert (body["days_ahead"], body["days_overdue"]) == (14, 14)
+    assert (body["calls"], body["without_estimate"]) == ([], [])

@@ -1,11 +1,12 @@
 import type { Answer, CompanyCall, LatestCalls } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
+import { ReadingNotes } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { day, newYorkDate, useNow } from "../time";
 import { timeliness } from "../timeliness";
 import { heaviestFirst } from "./headline";
 import { Numbers } from "./Numbers";
-import { ReadWith, Signals } from "./Signals";
+import { Signals } from "./Signals";
 
 export interface EarlierQuartersProps {
   answer: Answer<"/signals/calls/{ticker}">;
@@ -91,7 +92,7 @@ function Quarter({
           Make {call.fiscal_quarter} the lead story
         </CallLink>
       </p>
-      <ReadWith details={details} />
+      <ReadingNotes call={call} />
       {call.signals.length === 0 && <p>No warning was found in this call.</p>}
       <Signals signals={heaviestFirst(call.signals, weights)} details={details} heading="h4" />
       <Numbers
@@ -99,6 +100,7 @@ function Quarter({
         group={call.group}
         published={call.published}
         release={call.release}
+        isCallRead={true}
         positionUsd={positionUsd}
       />
     </details>

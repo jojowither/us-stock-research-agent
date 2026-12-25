@@ -28,6 +28,8 @@ test("the masthead has the time in Taiwan and the pages that are still in Stream
     );
     const links = within(screen.getByRole("navigation")).getAllByRole("link");
     expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["Latest calls", "/"],
+      ["Coming calls", "/?page=coming"],
       ["Ask a question", "http://localhost:8501/"],
       ["Validation", "http://localhost:8501/validation"],
     ]);

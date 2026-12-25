@@ -1,0 +1,17 @@
+.coming-strip h2 {
+  margin-bottom: 6px;
+}
+
+.coming-strip ol {
+  margin-block: 12px;
+}
+
+.coming-strip li {
+  display: block;
+}
+
+.coming-strip .coming-all a {
+  display: inline-block;
+  padding-block: 10px;
+  font-size: 16px;
+}

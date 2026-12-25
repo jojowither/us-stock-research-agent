@@ -108,6 +108,12 @@ _FROM = re.compile(
     r"(?:between|of|approximately|about)?\W*$",
     re.I,
 )
+# "GAAP EPS was $0.42; non-GAAP EPS was $0.91": the second is no figure to compare the first with.
+# With "in the prior year" between, it is.
+_OWN_STATEMENT = re.compile(
+    r"\W*(?:and\s+)?(?:non-?)?gaap\s+(?:(?:diluted|net|income|earnings|loss|common|per|share|EPS)\s+)+was\W*",
+    re.I,
+)
 _CHANGED_FROM = re.compile(
     r"\b(?:up|down|(?:in|de)creas\w*|improv\w*|rose|fell|grew)\b.*\bfrom\b", re.I
 )
@@ -137,7 +143,15 @@ _SENTENCE_LIKE = re.compile(
 _SENTENCE = re.compile(r"(?<=[a-z0-9)%\"][.;!?])\s+(?=[A-Z\"\u2022])")
 _BASIS = re.compile(r"(?P<non>\bnon-?\s?gaap\b|\badjusted\b)|\bgaap\b", re.I)
 _OTHER_BASIS = re.compile(
-    r"\b(?:non-?gaap\s+)?adjusted\s+(?:ebitda|free|gross)\b|\bnon-?gaap\s+(?:effective\s+)?tax",
+    r"\b(?:non-?gaap\s+)?adjusted\s+(?:ebitda|free|gross)\b"
+    # "After non-GAAP tax adjustments" is what makes a figure non-GAAP.
+    r"|(?<!\bafter )\bnon-?gaap\s+(?:effective\s+)?tax",
+    re.I,
+)
+# "Weighted-average shares used to compute net income per share" is a number of shares.
+_NO_MEASURE_ROW = re.compile(
+    r"\W*(?:(?:less|add|plus|adjustments?|impact|effects?)\b"
+    r"|(?:weighted[- ]average\s+)?(?:\w+\s+)?shares\s+used\b)",
     re.I,
 )
 _STATEMENT = re.compile(
@@ -504,7 +518,7 @@ class ReleaseText:
             raise Refused("the figure is only a part or a change of the one asked for")
         if (
             _COMPARED.search(words)
-            or (place.index and _FROM.search(words))
+            or (place.index and _FROM.search(words) and not _OWN_STATEMENT.fullmatch(words))
             or (_CHANGED_FROM.search(words) and not re.search(r"\bto\W*$", words))
             or _A_YEAR_AGO.match(place.behind)
         ):
@@ -524,7 +538,7 @@ class ReleaseText:
                 and not _TOTAL_OR_BASIS.fullmatch(FOOTNOTE.sub("", place.label))
             ):
                 raise refused
-            if re.match(r"\W*(?:less|add|plus|adjustments?|impact|effects?)\b", place.label, re.I):
+            if _NO_MEASURE_ROW.match(place.label):
                 raise refused
             return
         # "$8.0 billion of backlog", "a $0.50 per share quarterly dividend".
@@ -632,8 +646,19 @@ class ReleaseText:
         return None
 
     def _has_non_gaap_row(self, place: _Place) -> bool:
-        """Whether the table has a row for non-GAAP EPS beside this one, which says nothing."""
-        near = self._lines[max(0, place.row - TABLE_LINES) : place.row + TABLE_LINES]
+        """Whether the table has a row for non-GAAP EPS beside this one, which says nothing. A table
+        with a heading that is only non-GAAP ends at the next heading that names a basis."""
+        first, last = max(0, place.row - TABLE_LINES), place.row + TABLE_LINES
+        headings = [
+            row
+            for row, line in enumerate(self._lines[:last])
+            if _bases(line) and not _has_figures(line) and _is_column_line(line)
+        ]
+        above = [row for row in headings if row < place.row][-1:]
+        if above and set(_bases(self._lines[above[0]])) == {True}:
+            first = max(first, above[0])
+            last = min([last, *(row for row in headings if row > place.row)])
+        near = self._lines[first:last]
         labels = [_row_label(line) for line in near if _has_figures(line)]
         return any(
             set(_bases(label)) == {True} and _EPS_NAMES.name.search(label) for label in labels
@@ -739,7 +764,8 @@ class ReleaseText:
         above = [line for line in self._lines[:row] if line.strip()][-SPAN_LINES:]
         for line in reversed(above):
             spans = [m for m in find_mentions(line) if m.kind in ("quarter", "part", "year")]
-            if any(m.kind != "quarter" for m in spans) and not _has_figures(line):
+            if spans and not _has_figures(line):
+                # The nearest one that names a length decides: "Fourth Quarter Results" has no part.
                 kinds = [m.kind for m in _spread(spans, labels)]
                 return [replace(m, kind=k) for m, k in zip(labels, kinds, strict=True)]
         return labels
@@ -751,8 +777,9 @@ class ReleaseText:
         if len({_unplaced(label) for label in labels}) == 1:
             # Over several figures one date ("Current July 2026"), or one year printed twice, does
             # not say what each column is.
+            is_each = len(labels) == amounts and labels[0].kind == "quarter"
             is_unclear = amounts > 1 and (len(labels) > 1 or labels[0].kind in ("date", "bare"))
-            return [] if is_unclear else labels[:1]
+            return [] if is_unclear and not is_each else labels[:1]
         if (index := _column(column, amounts, len(labels))) is not None:
             return [labels[index]]
         # More figures than periods: changes that are no percentages stand behind them.

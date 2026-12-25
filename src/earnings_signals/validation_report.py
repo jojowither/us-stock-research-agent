@@ -7,7 +7,7 @@ from enum import StrEnum
 from pydantic import AwareDatetime, BaseModel, Field
 
 from earnings_signals.calls import FiscalQuarter
-from earnings_signals.release_numbers import EpsBasis, OutlookState
+from earnings_signals.release_numbers import EpsBasis, NotCompared, OutlookState
 from earnings_signals.signals import Guidance, SignalKind
 from stock_agent.facts import Ticker
 
@@ -137,7 +137,10 @@ class CallResult(BaseModel):
     )
     next_quarter_change: float | None = Field(
         description="From the reported quarter's revenue to the midpoint of the next quarter's "
-        "outlook, in percent; null when not known."
+        "outlook, in percent; null when not known or not compared."
+    )
+    next_quarter_not_compared: NotCompared | None = Field(
+        default=None, description="Why the two are not compared although both are known."
     )
     release_eps: Decimal | None = Field(
         description="The Company's own EPS, non-GAAP or else GAAP; null when not known."
@@ -161,6 +164,11 @@ class CallResult(BaseModel):
         description="Whether the reading was stored after the announcement and before the entry "
         "day's close. When false, "
         "the call is a backtest: nobody could have acted on its signals at entry."
+    )
+    migrated: bool = Field(
+        default=False,
+        description="Whether the reading was taken over from the tables before the logs. Its time "
+        "proves nothing, so it is never In Time and never on the Signal Card.",
     )
     opening_gap: float | None = Field(
         description="Percent from the last close before the announcement to the next open; null "
@@ -199,6 +207,114 @@ class CheckResult(BaseModel):
     improvement: Improvement
 
 
+class Increment(BaseModel):
+    """What the signals add to the published numbers: among the calls the baseline keeps, those
+    the signals flag against the others, at the main horizon (ADR 0008)."""
+
+    flagged: int = Field(description="Kept by the baseline and flagged: the newly avoided calls.")
+    flagged_weeks: int = Field(description="Different weeks in which those were announced.")
+    flagged_not_in_time: int = Field(
+        description="Those of `flagged` that are backtests: nobody could have acted on their "
+        "signals at entry. They count like the others."
+    )
+    unflagged: int = Field(description="Kept by the baseline and not flagged.")
+    overlap: int = Field(
+        description="Avoided by the baseline and flagged as well, so in neither group. When every "
+        "flagged call is, there is no increment to measure, which is not an increment of 0."
+    )
+    flagged_mean: float | None = Field(
+        description="Mean return against the Peers, percent. Null, like the figures below, under "
+        "the minimum sample: 10 flagged calls in 4 different weeks and 5 unflagged; and when these "
+        "sit in too few of the weeks for an interval."
+    )
+    unflagged_mean: float | None
+    value: float | None = Field(
+        description="The unflagged mean minus the flagged one, in points. Above zero: the signals "
+        "found laggards that the published numbers had missed."
+    )
+    low: float | None = Field(description="Lower end of the 95% interval.")
+    high: float | None = Field(description="Upper end of the 95% interval.")
+
+
+class Decision(StrEnum):
+    """What the stopping rule says of the Caution Score."""
+
+    NOT_YET = "not_yet"
+    # The calls or the last day are reached, but nobody has confirmed the rule: none is made.
+    DUE = "due"
+    # The interval at the deciding call is above zero: the score stays as a filter.
+    KEEP = "keep"
+    # It is not: the score is retired and the quotes stay.
+    RETIRE = "retire"
+    # The time limit came first.
+    NOT_MEASURED = "not_measured"
+
+
+class SignalCard(BaseModel):
+    """What the signals are judged by, fixed before the calls that judge them. Only calls announced
+    after `counted_after` are in any figure here."""
+
+    fixed_on: date = Field(description="When the increment and the rule were written down.")
+    confirmed_on: date | None = Field(
+        description="When the developer confirmed the rule. Null: it is still a proposal."
+    )
+    known_at_confirmation: int | None = Field(
+        default=None,
+        description="Newly avoided calls known by the end of `confirmed_on`. Above 0 the rule was "
+        "confirmed with a part of the result in sight, which weakens the test. Null while it is "
+        "not confirmed.",
+    )
+    counted_after: date
+    comparisons: int = Field(
+        description="Intervals the whole report can show, the one of `decided_by` aside."
+    )
+    announced: int = Field(description="Calls of the Validation Group.")
+    in_time: int = Field(description="Those of them with a reading that counts and was In Time.")
+    waiting_for_eps: int = Field(
+        default=0,
+        description="Measured calls that do not count yet: their EPS is not known, nor given up. "
+        "A miss could still show that the published numbers avoid them.",
+    )
+    read_too_late: int = Field(
+        default=0,
+        description="Measured calls that never count: they were read after the close of their "
+        "fifth Trading Day, when the result could be seen, or their reading was taken over from "
+        "the tables before the logs. They are in the main result.",
+    )
+    increment: Increment = Field(
+        description="Of these calls alone, without those of the two counts above; interim, so no "
+        "decision, while `decision` is `not_yet` or `due`."
+    )
+    needed: int = Field(description="Newly avoided calls the one decision needs.")
+    ends_on: date = Field(description="The last day to reach them.")
+    next_review_on: date | None = Field(
+        description="Null once `decision` is due or made, and after the last review."
+    )
+    decision: Decision
+    due_since: date | None = Field(
+        default=None,
+        description="The first day whose calls allowed a decision. Only what was known on it "
+        "counts, so it does not depend on when the report was computed.",
+    )
+    decided_on: date | None = Field(
+        description="Null while `decision` is `not_yet` or `due`, which waits for `confirmed_on`."
+    )
+    decided_by: Increment | None = Field(
+        description="The increment the decision was made on. Later calls never change it."
+    )
+
+
+class Coverage(BaseModel):
+    """How many of the calls announced in one week by one industry were read. Which transcripts are
+    fetched first depends on dates, so an industry or a week can be over-represented."""
+
+    industry: str
+    week: date = Field(description="Its Monday, in US Eastern time.")
+    announced: int
+    read: int = Field(description="Those with a reading that counts.")
+    in_time: int
+
+
 class ValidationReport(BaseModel):
     created_at: AwareDatetime
     announced_from: date
@@ -222,3 +338,13 @@ class ValidationReport(BaseModel):
     # What a reader must know to weigh the numbers, one plain sentence each: calls missing at 20
     # days, missing EPS estimates, and what the intervals do not correct for.
     notes: list[str]
+    # The three below are missing from a report stored before they existed.
+    increment: Increment | None = Field(
+        default=None, description="Of every measured call. Null: the report does not have it."
+    )
+    card: SignalCard | None = Field(default=None, description="Null: the report does not have it.")
+    coverage: list[Coverage] | None = Field(
+        default=None,
+        description="Of the Validation Group, by week, then industry; only weeks with an "
+        "announcement. Null: the report does not have it.",
+    )

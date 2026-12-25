@@ -267,7 +267,7 @@ test("a Company the group does not have is named, and no other one leads", async
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
     "No Company ELSE in this list",
   );
-  expect(document.querySelectorAll("[aria-current]")).toHaveLength(0);
+  expect(document.querySelectorAll("main [aria-current]")).toHaveLength(0);
   const other = screen.getByRole("link", { name: "Look for ELSE in the Validation group" });
   expect(other.getAttribute("href")).toBe("/?company=ELSE");
   expect(rows()).toHaveLength(4);
@@ -343,7 +343,9 @@ test("while another group loads, the old listing says nothing about its Companie
 test("flagged calls that arrive before their group’s list do not stand beside the old one", async () => {
   await open();
   let answered = false;
-  stubApi((_, query) => {
+  stubApi((path, query) => {
+    // What the old page still asks for is no list of calls.
+    if (path !== "/signals/calls") return problem(404, "nothing here");
     if (query.get("quarters") === "newest") return new Promise(() => {});
     answered = true;
     return listing({
@@ -402,6 +404,14 @@ test("a row says how many more new signals the call has", async () => {
     "Milestone delay, new in this call and 2 more new signals Flagged. In time, 8 h left",
     "Milestone delay, new in this call and 1 more new signal In time, deadline passed",
     "Milestone delay, already known Not known whether in time",
+  ]);
+});
+
+test("a row says that its reading is outdated", async () => {
+  const record = { ...readBefore.record, standing: "other_instructions" as const };
+  await open("/", { calls: [{ ...quiet, record }] });
+  expect(rows().map((row) => cells(row)[3])).toEqual([
+    "No warning in this call Outdated reading. In time, deadline passed",
   ]);
 });
 
@@ -532,6 +542,22 @@ test("the newest flagged calls of any quarter stand under the headline and open 
   expect(within(strip).getAllByRole("link")[1]?.getAttribute("aria-current")).toBeNull();
   fireEvent.click(within(strip).getAllByRole("link")[1] as HTMLElement);
   expect(link("Quiet Orbit").getAttribute("aria-current")).toBeNull();
+});
+
+test("an older flagged call says what its next quarter scored, a newest one nothing", async () => {
+  const older = { ...flagged, ticker: "OLD", next_score: 0, next_flagged: false };
+  const twice = { ...flagged, ticker: "TWO", next_score: 3, next_flagged: true };
+  stubApi((path, query) =>
+    path === "/signals/calls"
+      ? listing({ quarters: query.get("quarters") as Quarters, calls: [flagged, older, twice] })
+      : problem(404, "nothing here"),
+  );
+  render(<App />);
+  const strip = await screen.findByRole("region", { name: "Newest flagged calls" });
+  const items = within(strip).getAllByRole("listitem");
+  expect(items.map((item) => item.textContent?.match(/Next quarter: \d(, flagged)?/)?.[0])).toEqual(
+    [undefined, "Next quarter: 0", "Next quarter: 3, flagged"],
+  );
 });
 
 test("more than five flagged calls are five and a way to all of them, whatever is filtered", async () => {

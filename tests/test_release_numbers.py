@@ -9,9 +9,11 @@ from pydantic import ValidationError
 
 from earnings_signals.release_numbers import (
     EpsBasis,
+    NotCompared,
     OutlookState,
     eps_basis,
     next_quarter_change,
+    next_quarter_not_compared,
     outlook_state,
     release_eps,
     release_numbers,
@@ -201,6 +203,29 @@ def test_the_next_quarters_midpoint_is_compared_with_the_reported_quarter(low, h
 )
 def test_a_missing_side_leaves_the_change_not_known(reading):
     assert next_quarter_change(reading) is None
+    assert next_quarter_not_compared(reading) is None
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "change"),
+    [
+        ("60000000", "60000000", -40),
+        ("59000000", "60999998", None),
+        ("130000000", "150000000", 40),
+        ("140000001", "140000001", None),
+    ],
+)
+def test_an_outlook_more_than_40_percent_away_is_not_compared(low, high, change):
+    reading = next_quarter(low, high)
+
+    numbers = release_numbers(reading, Guidance.NONE, None)
+
+    reason = NotCompared.SCOPE_CHANGED if change is None else None
+    assert next_quarter_not_compared(reading) is reason
+    assert numbers.next_quarter_not_compared is reason
+    assert numbers.next_quarter_change == (None if change is None else pytest.approx(change))
+    # The figures themselves are still there.
+    assert (numbers.next_quarter, numbers.revenue) == (reading.next_quarter, reading.revenue)
 
 
 @pytest.mark.parametrize(
@@ -269,6 +294,7 @@ def test_the_view_holds_the_figures_and_what_follows_from_them():
     assert numbers.next_quarter_change == pytest.approx(-5)
     assert numbers.eps_basis is EpsBasis.GAAP
     assert (numbers.revenue, numbers.eps_gaap) == (reading.revenue, reading.eps_gaap)
+    assert numbers.gives_outlook
 
 
 def test_the_view_without_a_release_reading_holds_nothing_made_up():
