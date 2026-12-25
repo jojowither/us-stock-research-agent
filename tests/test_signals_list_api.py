@@ -16,12 +16,13 @@ from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_reading import (
     Amount,
     Outlook,
+    Range,
     ReleaseReading,
     RevenueAmount,
     RevenueRange,
 )
 from earnings_signals.signals import VALIDATED_MODEL, CallReading, Guidance, SignalKind
-from stock_agent.db import Company
+from stock_agent.db import Company, DailyPrice, save_share_prices
 
 DELAY, TONE = SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE
 
@@ -272,7 +273,12 @@ def quarter_before(earnings_database, announcement, release_reading):
     """Store the release of 2027Q2, or of another quarter, and its reading: the next quarter's
     revenue is expected at 80 to 100."""
 
-    def run(quarter: str = "2027Q2", coming: str = "2027Q3", text: str = "Made up.") -> None:
+    def run(
+        quarter: str = "2027Q2",
+        coming: str = "2027Q3",
+        text: str = "Made up.",
+        eps: Range | None = None,
+    ) -> None:
         accession = f"0000000001-26-{quarter}"
         update = {
             "fiscal_quarter": quarter,
@@ -283,6 +289,7 @@ def quarter_before(earnings_database, announcement, release_reading):
         outlook = Outlook(
             period=coming,
             revenue=RevenueRange(low=Decimal(80), high=Decimal(100), quote="Made up before."),
+            eps_gaap=eps,
         )
         read = {
             "fiscal_quarter": quarter,
@@ -325,6 +332,32 @@ def test_what_came_stands_against_the_outlook_of_the_quarter_before(
             ],
             "not_compared": None,
         }
+
+
+@pytest.mark.parametrize(
+    ("shares", "why"), [(1, None), (10, "share_split"), (None, "split_not_checked")]
+)
+def test_eps_is_compared_only_when_the_stored_prices_show_no_split_between(
+    stored_call, quarter_before, release_reading, shares, why
+):
+    quarter_before(eps=Range(low=Decimal("5.00"), high=Decimal("5.20"), quote="Made up."))
+    now = {
+        "revenue": RevenueAmount(value=Decimal(99), quote="Made up."),
+        "eps_gaap": Amount(value=Decimal("0.53"), quote="Made up."),
+    }
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, release_reading.model_copy(update=now))
+        if shares is not None:
+            # From the day of the release before to that of 17 November, with a split between.
+            days = [date(2026, 8, 18), date(2026, 10, 1), date(2026, 10, 2), date(2026, 11, 17)]
+            closes = [Decimal(100 * shares)] * 2 + [Decimal(100)] * 2
+            prices = [DailyPrice(d, c, Decimal(100)) for d, c in zip(days, closes, strict=True)]
+            save_share_prices(conn, 1, prices)
+
+    for call in both():
+        revenue, eps = call["outlook_result"]["figures"]
+        assert (revenue["against"], revenue["not_compared"]) == ("within", None)
+        assert (eps["against"], eps["not_compared"]) == ("below" if why is None else None, why)
 
 
 def test_with_a_quarter_missing_between_nothing_is_compared(stored_call, quarter_before):

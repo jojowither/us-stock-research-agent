@@ -88,12 +88,7 @@ export function LeadStory(props: LeadStoryProps) {
           <div>
             <h2>The published numbers</h2>
             <Numbers
-              announcedAt={call.announced_at}
-              group={call.group}
-              published={call.published}
-              release={call.release}
-              quarter={call.fiscal_quarter}
-              outlookResult={call.outlook_result}
+              call={call}
               isCallRead={call.state === "read"}
               positionUsd={positionUsd}
               previousScore={call.previous_score}

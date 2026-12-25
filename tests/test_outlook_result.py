@@ -75,8 +75,11 @@ def test_an_outlook_whose_scope_cannot_be_checked_is_not_compared():
 
 
 def expecting_eps(low: str, high: str, basis: str = "eps_gaap") -> ReleaseReading:
+    """With the revenue outlook of `expecting`, by which the scope is checked."""
     eps = Range(low=Decimal(low), high=Decimal(high), quote=BEFORE)
-    return expecting(next_quarter=Outlook.model_validate({"period": "2027Q3", basis: eps}))
+    revenue = RevenueRange(low=Decimal(95), high=Decimal(105), quote=BEFORE)
+    outlook = {"period": "2027Q3", "revenue": revenue, basis: eps}
+    return expecting(next_quarter=Outlook.model_validate(outlook))
 
 
 def reporting(revenue: str | None = "100", **changes: object) -> ReleaseReading:
@@ -88,12 +91,14 @@ def eps(value: str) -> Amount:
     return Amount(value=Decimal(value), quote=SINCE)
 
 
-def of(before: ReleaseReading | None, now: ReleaseReading | None) -> OutlookResult:
-    return outlook_result("2027Q3", before, now, before_is_stored=True)
+def of(
+    before: ReleaseReading | None, now: ReleaseReading | None, was_split: bool | None = False
+) -> OutlookResult:
+    return outlook_result("2027Q3", before, now, before_is_stored=True, was_split=was_split)
 
 
-def only(result: OutlookResult) -> FigureResult:
-    [figure] = result.figures
+def only(result: OutlookResult, name: str = "revenue") -> FigureResult:
+    [figure] = [each for each in result.figures if each.figure == name]
     assert result.not_compared is None
     return figure
 
@@ -138,7 +143,9 @@ def test_revenue_is_set_against_the_range_and_its_midpoint(reported, against, pe
 )
 @pytest.mark.parametrize("basis", ["eps_gaap", "eps_non_gaap"])
 def test_eps_is_set_against_its_range_in_dollars(basis, low, high, reported, against, dollars):
-    figure = only(of(expecting_eps(low, high, basis), reporting(None, **{basis: eps(reported)})))
+    figure = only(
+        of(expecting_eps(low, high, basis), reporting(None, **{basis: eps(reported)})), basis
+    )
 
     assert figure.figure == basis
     assert figure.against is against
@@ -151,12 +158,46 @@ def test_eps_is_set_against_its_range_in_dollars(basis, low, high, reported, aga
 )
 def test_eps_is_never_compared_with_the_other_basis(expected, other):
     figure = only(
-        of(expecting_eps("0.40", "0.50", expected), reporting("100", **{other: eps("0.45")}))
+        of(expecting_eps("0.40", "0.50", expected), reporting("100", **{other: eps("0.45")})),
+        expected,
     )
 
     assert figure.figure == expected
     assert (figure.reported, figure.against, figure.usd_from_midpoint) == (None, None, None)
     assert figure.not_compared is NoResult.NOT_IN_RELEASE
+
+
+@pytest.mark.parametrize("refused", [[], [FigureName.NEXT_QUARTER_REVENUE]])
+def test_eps_is_not_compared_without_a_revenue_outlook_to_check_the_scope_by(refused):
+    outlook = Outlook(
+        period="2027Q3", eps_gaap=Range(low=Decimal("0.4"), high=Decimal("0.5"), quote=BEFORE)
+    )
+    before = expecting(next_quarter=outlook, refused=refused)
+
+    figure = only(of(before, reporting("100", eps_gaap=eps("0.45"))), "eps_gaap")
+
+    assert (figure.against, figure.usd_from_midpoint) == (None, None)
+    assert figure.not_compared is NoResult.SCOPE_NOT_CHECKED
+    assert (figure.reported, figure.expected) == (Decimal("0.45"), outlook.eps_gaap)
+
+
+@pytest.mark.parametrize(
+    ("was_split", "why"),
+    [(True, NoResult.SHARE_SPLIT), (None, NoResult.SPLIT_NOT_CHECKED)],
+)
+@pytest.mark.parametrize("basis", ["eps_gaap", "eps_non_gaap"])
+def test_eps_is_not_compared_across_a_split_and_revenue_still_is(basis, was_split, why):
+    before = expecting_eps("5.00", "5.20", basis)
+
+    result = of(before, reporting("106", **{basis: eps("0.53")}), was_split)
+
+    figure = only(result, basis)
+    assert (figure.against, figure.usd_from_midpoint) == (None, None)
+    assert figure.not_compared is why
+    assert figure.reported == Decimal("0.53")
+    assert figure.expected is not None
+    revenue = only(result)
+    assert (revenue.against, revenue.not_compared) == (ResultAgainst.ABOVE, None)
 
 
 def test_every_figure_of_the_outlook_is_compared():
@@ -243,7 +284,9 @@ def test_a_release_not_read_yet_leaves_the_outlook_to_be_seen():
     ],
 )
 def test_without_an_outlook_for_the_quarter_the_reason_is_given(before, is_stored, why):
-    result = outlook_result("2027Q3", before, reporting(), before_is_stored=is_stored)
+    result = outlook_result(
+        "2027Q3", before, reporting(), before_is_stored=is_stored, was_split=False
+    )
 
     assert (result.quarter_before, result.figures) == ("2027Q2", [])
     assert result.not_compared is why
@@ -277,7 +320,7 @@ def test_a_first_quarter_follows_the_fourth_of_the_year_before():
     )
     now = release("2027Q1", revenue=RevenueAmount(value=Decimal(94), quote=SINCE))
 
-    result = outlook_result("2027Q1", before, now, before_is_stored=True)
+    result = outlook_result("2027Q1", before, now, before_is_stored=True, was_split=False)
 
     assert result.quarter_before == "2026Q4"
     assert only(result).against is ResultAgainst.BELOW

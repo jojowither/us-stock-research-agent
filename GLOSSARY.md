@@ -113,7 +113,7 @@ The first outlook a Company gives for a period, which has no earlier one to be c
 _Avoid_: No outlook, initial guidance, forecast
 
 **Outlook Result**:
-What a Company reported for a Fiscal Quarter against the outlook it gave one quarter before: above, within or below its range, each figure on its own basis. It comes from two Release Readings, is for the reader, and never enters the Caution Score or the baseline.
+What a Company reported for a Fiscal Quarter against the outlook it gave one quarter before: above, within or below its range, each figure on its own basis, and EPS only when the shares were not split in between. It comes from two Release Readings, is for the reader, and never enters the Caution Score or the baseline.
 _Avoid_: Beat, miss, surprise (those are against analysts' estimates)
 
 **Caution Score**:

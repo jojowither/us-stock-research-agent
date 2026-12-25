@@ -3,7 +3,7 @@ Read from Postgres, without calling a model."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import psycopg
 from pydantic import BaseModel, Field
@@ -15,7 +15,13 @@ from earnings_signals.call_state import (
     transcript_requests,
     unread_state,
 )
-from earnings_signals.calls import Announcement, FiscalQuarter, next_quarter, previous_quarter
+from earnings_signals.calls import (
+    Announcement,
+    FiscalQuarter,
+    eastern_date,
+    next_quarter,
+    previous_quarter,
+)
 from earnings_signals.groups import Group, group_of, industry_of
 from earnings_signals.outlook_result import OutlookResult, outlook_result
 from earnings_signals.published import PublishedNumbers, published_numbers
@@ -27,7 +33,9 @@ from earnings_signals.readings import (
 )
 from earnings_signals.release_numbers import ReleaseNumbers, release_numbers
 from earnings_signals.release_reading import ReleaseReading, current_reading
+from earnings_signals.share_split import was_split
 from earnings_signals.signals import CallReading, CallSignal, Guidance, caution_score, is_flagged
+from stock_agent.db import DailyPrice
 from stock_agent.facts import Ticker
 
 IN_TIME = (
@@ -272,6 +280,8 @@ class StoredCompany:
     # Oldest first.
     announcements: list[Announcement]
     release_readings: dict[store.CallKey, ChosenReading[ReleaseReading]]
+    # Oldest first, from before the first announcement on.
+    prices: list[DailyPrice]
 
     def announcement(self, quarter: FiscalQuarter) -> Announcement | None:
         return next((a for a in self.announcements if a.fiscal_quarter == quarter), None)
@@ -294,7 +304,8 @@ class StoredCompany:
     def outlook_result(self, quarter: FiscalQuarter) -> OutlookResult | None:
         """What came against the outlook of the quarter before; None when `quarter` is not
         announced."""
-        if self.announcement(quarter) is None:
+        announced = self.announcement(quarter)
+        if announced is None:
             return None
         before = previous_quarter(quarter)
         announced_before = self.announcement(before)
@@ -305,6 +316,13 @@ class StoredCompany:
             # A quarter dated by its 10-Q or 10-K is stored with an empty release.
             before_is_stored=announced_before is not None
             and bool(announced_before.release_text.strip()),
+            was_split=None
+            if announced_before is None
+            else was_split(
+                self.prices,
+                eastern_date(announced_before.announced_at),
+                eastern_date(announced.announced_at),
+            ),
         )
 
     def _release_reading(self, quarter: FiscalQuarter) -> ReleaseReading | None:
@@ -319,8 +337,14 @@ class StoredCompany:
 
 
 def stored_company(conn: psycopg.Connection, ticker: Ticker) -> StoredCompany:
+    announcements = find_announcements(conn, ticker)
+    first = min((eastern_date(a.announced_at) for a in announcements), default=None)
     return StoredCompany(
-        ticker, find_announcements(conn, ticker), chosen_release_readings(conn, [ticker])
+        ticker,
+        announcements,
+        chosen_release_readings(conn, [ticker]),
+        # A few days more, for a first announcement on a day without trading.
+        [] if first is None else store.daily_prices(conn, ticker, first - timedelta(days=7)),
     )
 
 
