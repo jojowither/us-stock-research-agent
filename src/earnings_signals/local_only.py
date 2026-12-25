@@ -51,7 +51,8 @@ def _check(request: Request) -> None:
     if media_type != "application/json":
         raise HTTPException(415, "send this as application/json")
     length = request.headers.get("content-length", "")
-    if not length.isascii() or not length.isdigit():
+    # A body sent in chunks is read to its end, whatever length is named beside it.
+    if "transfer-encoding" in request.headers or not length.isascii() or not length.isdigit():
         raise HTTPException(411, "send the length of the body")
     if int(length) > MAX_BODY_BYTES:
         raise HTTPException(413, f"the body is longer than {MAX_BODY_BYTES:,} bytes")

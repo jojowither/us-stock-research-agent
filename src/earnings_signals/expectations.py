@@ -2,36 +2,22 @@
 which of the entries counts. Entries are only ever added."""
 
 import unicodedata
-from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from typing import Annotated
 
-import psycopg
-from psycopg.rows import dict_row
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
-from earnings_signals import store
 from earnings_signals.calls import (
     EASTERN,
     Announcement,
     EpsResult,
     FiscalQuarter,
-    eastern_date,
     previous_quarter,
 )
-from earnings_signals.coming_calls import DAYS_AHEAD
-from earnings_signals.estimates import estimate_next
-from earnings_signals.groups import Group, group_of
-from earnings_signals.listed_calls import ListedCall, find_readings, listed_calls
-from earnings_signals.published import stored_eps_results
-from earnings_signals.readings import find_announcements
 from earnings_signals.returns import MARKET_CLOSE
-from earnings_signals.trading_cost import POSITION_USD
-from stock_agent import db
 from stock_agent.facts import Ticker
-from stock_agent.passing import Failure
 
 # The table has the same limit.
 MAX_NOTE_LENGTH = 500
@@ -116,30 +102,6 @@ class JudgedExpectation(WrittenExpectation):
     )
 
 
-class ExpectedCall(BaseModel):
-    """One call that something was expected of."""
-
-    ticker: Ticker
-    name: str
-    group: Group
-    fiscal_quarter: FiscalQuarter
-    entries: list[JudgedExpectation] = Field(description="Every entry, the last written first.")
-    call: ListedCall | None = Field(
-        description="What came: the call with its release and the share's reaction. Null until "
-        "its announcement is stored, which is often days after the event."
-    )
-
-
-class ExpectationLog(BaseModel):
-    calls: list[ExpectedCall] = Field(
-        description="Those not announced yet first, then the newest announcement first."
-    )
-
-
-class NotComing(Exception):
-    """Nothing can be written down for this call; the message says why."""
-
-
 def judge(
     entries: Sequence[WrittenExpectation],
     announcement: Announcement | None,
@@ -175,132 +137,9 @@ def _out_by(announcement: Announcement | None, result: EpsResult | None) -> date
     return min(moments, default=None)
 
 
-def add_expectation(conn: psycopg.Connection, new: NewExpectation, now: datetime) -> ExpectedCall:
-    """Add an entry for a call on the preparation page. Raises NotComing, Failure and
-    psycopg.Error."""
-    ticker, quarter = new.ticker, new.fiscal_quarter
-    if not _has_table(conn):
-        raise Failure("the log has no table yet; run `uv run signals-update`, which makes it")
-    company = db.find_company(conn, ticker)
-    if group_of(ticker) is None or company is None:
-        raise NotComing(f"{ticker} is not a Company of either group")
-    announcements = find_announcements(conn, ticker)
-    if any(a.fiscal_quarter == quarter for a in announcements):
-        raise NotComing(f"{ticker} has announced {quarter} already, so nothing was written down")
-    estimate = estimate_next(announcements)
-    if (
-        estimate is None
-        or estimate.fiscal_quarter != quarter
-        or not estimate.is_within(DAYS_AHEAD, eastern_date(now))
-    ):
-        raise NotComing(
-            f"{ticker} {quarter} is not among the coming calls, so nothing was written down"
-        )
-    save_expectation(conn, company.cik, new, now)
-    [expected] = [
-        call for call in find_expectations(conn, [ticker]).calls if call.fiscal_quarter == quarter
-    ]
-    return expected
-
-
-def save_expectation(
-    conn: psycopg.Connection, cik: int, new: NewExpectation, written_at: datetime
-) -> None:
-    with conn.transaction():
-        conn.execute(
-            """
-            INSERT INTO earnings.expectations
-                (cik, fiscal_quarter, results, next_outlook, confidence, note, written_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                cik,
-                new.fiscal_quarter,
-                new.results,
-                new.next_outlook,
-                new.confidence,
-                new.note,
-                written_at,
-            ),
-        )
-
-
-def find_expectations(conn: psycopg.Connection, tickers: list[str] | None = None) -> ExpectationLog:
-    """Every entry, of `tickers` or of all Companies, beside what came. Raises Failure and
-    psycopg.Error."""
-    written = _entries(conn, tickers)
-    came = _announced_calls(conn, set(written))
-    calls = []
-    for ticker in {ticker for ticker, _ in written}:
-        # A Company taken out of the groups since: its calls are shown nowhere.
-        if (group := group_of(ticker)) is None:
-            continue
-        company = db.find_company(conn, ticker)
-        announcements = {a.fiscal_quarter: a for a in find_announcements(conn, ticker)}
-        results = stored_eps_results(conn, ticker)
-        for quarter, entries in ((q, e) for (t, q), e in written.items() if t == ticker):
-            announcement = announcements.get(quarter)
-            result = _result_of(quarter, announcements, results)
-            calls.append(
-                ExpectedCall(
-                    ticker=ticker,
-                    name=ticker if company is None else company.name,
-                    group=group,
-                    fiscal_quarter=quarter,
-                    entries=judge(entries, announcement, result),
-                    call=came.get((ticker, quarter)),
-                )
-            )
-    return ExpectationLog(calls=sorted(calls, key=_rank))
-
-
-def _rank(expected: ExpectedCall) -> tuple[bool, float, str]:
-    announced_at = None if expected.call is None else expected.call.announced_at
-    moment = expected.entries[0].written_at if announced_at is None else announced_at
-    return expected.call is not None, -moment.timestamp(), expected.ticker
-
-
-def _entries(
-    conn: psycopg.Connection, tickers: list[str] | None
-) -> dict[store.CallKey, list[WrittenExpectation]]:
-    if not _has_table(conn):
-        return {}
-    with conn.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute(
-            """
-            SELECT c.ticker, e.fiscal_quarter, e.results, e.next_outlook, e.confidence, e.note,
-                   e.written_at
-            FROM earnings.expectations e JOIN companies c USING (cik)
-            WHERE %(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s)
-            ORDER BY e.id
-            """,
-            {"tickers": tickers},
-        ).fetchall()
-    found: defaultdict[store.CallKey, list[WrittenExpectation]] = defaultdict(list)
-    for row in rows:
-        found[row["ticker"], row["fiscal_quarter"]].append(WrittenExpectation.model_validate(row))
-    return found
-
-
-def _announced_calls(
-    conn: psycopg.Connection, keys: set[store.CallKey]
-) -> dict[store.CallKey, ListedCall]:
-    tickers = sorted({ticker for ticker, _ in keys if group_of(ticker) is not None})
-    found = find_readings(conn, tickers)
-    rows = [
-        row
-        for row in found.rows
-        if (row.ticker, row.fiscal_quarter) in keys and row.announced_at is not None
-    ]
-    return {
-        (call.ticker, call.fiscal_quarter): call
-        for call in listed_calls(conn, found, rows, POSITION_USD)
-    }
-
-
-def _result_of(
+def result_of(
     quarter: FiscalQuarter,
-    announcements: dict[FiscalQuarter, Announcement],
+    announcements: Mapping[FiscalQuarter, Announcement],
     results: Sequence[EpsResult],
 ) -> EpsResult | None:
     """What the source gives for the quarter. Found by the end of its period: before the
@@ -314,9 +153,3 @@ def _result_of(
         return None
     near = [r for r in results if abs(r.period_end - period_end) <= SAME_PERIOD]
     return min(near, key=lambda r: abs(r.period_end - period_end), default=None)
-
-
-def _has_table(conn: psycopg.Connection) -> bool:
-    """False in a database whose schema the next Ingestion has yet to bring up to date."""
-    row = conn.execute("SELECT to_regclass('earnings.expectations') IS NOT NULL").fetchone()
-    return row == (True,)

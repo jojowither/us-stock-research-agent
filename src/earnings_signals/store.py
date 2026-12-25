@@ -21,6 +21,7 @@ from earnings_signals.calls import (
     Transcript,
     Turn,
 )
+from earnings_signals.expectations import NewExpectation, WrittenExpectation
 from earnings_signals.hand_check import HandCheck, LockedAnswers
 from earnings_signals.reading_log import LoggedReading
 from earnings_signals.release_reading import ReleaseReading
@@ -456,6 +457,56 @@ def release_failures(
         (model, instructions_hash),
     ).fetchall()
     return {(cik, quarter, accession): tries for cik, quarter, accession, tries in rows}
+
+
+def save_expectation(
+    conn: psycopg.Connection, cik: int, new: NewExpectation, written_at: datetime
+) -> None:
+    """Add an entry to the log, beside any made before. Raises Failure without its table."""
+    if not _exists(conn, "earnings.expectations"):
+        raise Failure("the log has no table yet; run `uv run signals-update`, which makes it")
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.expectations
+                (cik, fiscal_quarter, results, next_outlook, confidence, note, written_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                cik,
+                new.fiscal_quarter,
+                new.results,
+                new.next_outlook,
+                new.confidence,
+                new.note,
+                written_at,
+            ),
+        )
+
+
+def find_expectations(
+    conn: psycopg.Connection, tickers: list[str] | None = None
+) -> dict[CallKey, list[WrittenExpectation]]:
+    """Every entry of `tickers` or of all Companies, by ticker and Fiscal Quarter, in the order
+    they were stored. `expectations.judge` says which counts."""
+    if not _exists(conn, "earnings.expectations"):
+        return {}
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT c.ticker, e.fiscal_quarter, e.results, e.next_outlook, e.confidence, e.note,
+                   e.written_at
+            FROM earnings.expectations e JOIN companies c USING (cik)
+            WHERE %(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s)
+            ORDER BY e.id
+            """,
+            {"tickers": tickers},
+        ).fetchall()
+    found: dict[CallKey, list[WrittenExpectation]] = {}
+    for row in rows:
+        entry = WrittenExpectation.model_validate(row)
+        found.setdefault((row["ticker"], row["fiscal_quarter"]), []).append(entry)
+    return found
 
 
 def _exists(conn: psycopg.Connection, table: str) -> bool:
