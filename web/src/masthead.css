@@ -1,0 +1,23 @@
+.masthead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 40px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-block: 20px;
+}
+
+.masthead-name {
+  font: 700 34px / 1 var(--display);
+}
+
+.masthead time {
+  font-size: var(--small);
+  color: var(--quiet);
+}
+
+.masthead nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}

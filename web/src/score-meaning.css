@@ -1,0 +1,43 @@
+.score-meaning {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px 56px;
+  padding-block: 40px 48px;
+  background: var(--last-ground);
+  color: var(--last-text);
+  font-size: 18px;
+}
+
+.score-meaning h2 {
+  flex: 1 1 260px;
+  font-size: 40px;
+}
+
+.score-meaning > div {
+  flex: 2 1 420px;
+  min-width: 0;
+}
+
+.score-meaning dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 16px 24px;
+  margin: 0 0 20px;
+}
+
+.score-meaning dl > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  border-top: 1px solid currentColor;
+  padding-top: 8px;
+}
+
+.score-meaning dt {
+  font-size: var(--small);
+}
+
+.score-meaning dd {
+  margin: 0;
+  font: 500 40px / 1.1 var(--display);
+}
