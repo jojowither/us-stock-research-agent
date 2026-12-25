@@ -491,44 +491,148 @@ def test_a_backup_removes_those_no_longer_kept_and_nothing_else(filled, folder, 
     assert f"Removed the old backup {old[12]}" in captured.out
 
 
-def test_after_a_loss_the_fuller_old_backups_are_kept_on_every_run(filled, folder, capsys):
-    assert run(now=NOW - timedelta(days=60)) == 0
-    [full] = names(folder)
-    # Of the same month and just as old, but with nothing this database lacks.
-    [poor] = place(folder, NOW - timedelta(days=61))
-    recent = place(folder, *(NOW - timedelta(days=n) for n in range(1, 15)))
-    # Makes the full one a candidate for removal: the newest of its month is another.
-    [newest_in_month] = place(folder, NOW - timedelta(days=58))
-    with psycopg.connect(filled) as conn:
+def held(name: str) -> str:
+    return name.removesuffix(".tar") + ".keep.tar"
+
+
+def every_day(days: int, start: int = 1) -> None:
+    for n in range(start, start + days):
+        assert run(now=NOW + timedelta(days=n)) == 0
+
+
+def delete_readings(database: str) -> None:
+    with psycopg.connect(database) as conn:
         conn.execute("DELETE FROM earnings.readings")
-        conn.execute("DROP TABLE earnings.eps_results")
+
+
+def test_the_last_backup_before_a_loss_is_held_for_good(filled, reading, folder, restored, capsys):
+    assert run() == 0
+    before = contents(filled)
+    delete_readings(filled)
     capsys.readouterr()
 
-    for later in range(3):
-        assert run(now=NOW + timedelta(days=later)) == 0
+    every_day(1)
 
-        assert one_error(capsys) == (
-            "stock-backup: old backups were kept because they hold more rows than this one: "
-            "earnings.eps_results 0 rather than 1, earnings.readings 0 rather than 1. Once the "
-            f"loss is known to be right, delete them by hand: {full}"
-        )
-        assert full in names(folder)
-        assert newest_in_month in names(folder)
-    assert poor not in names(folder)
-    assert recent[0] in names(folder)
-
-
-def test_fewer_rows_than_the_day_before_are_told(filled, folder, capsys):
-    assert run(now=NOW - timedelta(days=1)) == 0
+    assert one_error(capsys) == (
+        f"stock-backup: less than before, so {held(NAME)} is held: "
+        "earnings.readings 0 rather than 1"
+    )
+    every_day(18, start=2)
+    # More rows than the held backup has.
     with psycopg.connect(filled) as conn:
-        conn.execute("DELETE FROM earnings.readings")
+        store.save_reading(conn, 1, reading, NOW)
+        again = reading.model_copy(update={"fiscal_quarter": "2027Q2"})
+        store.save_reading(conn, 1, again, NOW)
     capsys.readouterr()
+    every_day(1, start=20)
+
+    assert one_error(capsys) == (
+        f"stock-backup: held since a loss, delete by hand if it was right: {held(NAME)}"
+    )
+    # Beside the 14 days, and December's newest, which is not among them.
+    assert len(names(folder)) == 1 + 14 + 1
+    assert run("list") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.endswith("  held")] == [
+        next(line for line in lines if line.startswith(held(NAME)))
+    ]
+    assert run("restore", held(NAME)) == 0
+    assert contents(restored) == before
+
+
+def test_each_step_of_a_gradual_loss_holds_the_backup_before_it(filled, folder, capsys):
+    assert run() == 0
+    delete_readings(filled)
+    every_day(1)
+    with psycopg.connect(filled) as conn:
+        # Empty or not: a table that is gone is a loss.
+        conn.execute("DROP TABLE share_prices")
+    capsys.readouterr()
+
+    every_day(1, start=2)
+
+    second = f"{OWN}-20261226T031500Z.tar"
+    assert capsys.readouterr().err.splitlines() == [
+        f"stock-backup: held since a loss, delete by hand if it was right: {held(NAME)}",
+        f"stock-backup: less than before, so {held(second)} is held: share_prices is missing",
+    ]
+    assert names(folder) == sorted([held(NAME), held(second), f"{OWN}-20261227T031500Z.tar"])
+
+
+def test_a_held_backup_takes_no_place_among_the_days(filled, folder, capsys):
+    [full] = place(folder, NOW - timedelta(days=1), rows={"companies": 5})
+    (folder / full).rename(folder / held(full))
+    old = place(folder, *(NOW - timedelta(days=n) for n in range(2, 17)))
 
     assert run() == 0
 
-    assert one_error(capsys) == (
-        "stock-backup: fewer rows than in the backup before: earnings.readings 0 rather than 1"
+    # Today and 13 others, though yesterday's is held.
+    assert names(folder) == sorted([NAME, held(full), *old[:13]])
+    assert "held since a loss" in one_error(capsys)
+
+
+def test_lost_label_files_hold_the_backup_though_finder_adds_one(filled, folder, capsys):
+    Path("local/deep").mkdir(parents=True)
+    for name in ("labels.yaml", "key.yaml", "deep/notes.txt"):
+        Path("local", name).write_text(SHEET)
+    assert run() == 0
+    Path("local/labels.yaml").write_text("made")
+    Path("local/key.yaml").unlink()
+    Path("local/deep/notes.txt").unlink()
+    Path("local/.DS_Store").write_bytes(bytes(1000))
+    capsys.readouterr()
+
+    every_day(1)
+
+    line = one_error(capsys)
+    assert f"{held(NAME)} is held: " in line
+    assert sorted(line.split("held: ")[1].split(", ")) == [
+        "local/deep/notes.txt is missing",
+        "local/key.yaml is missing",
+        f"local/labels.yaml 4 rather than {len(SHEET)}",
+    ]
+    with tarfile.open(folder / f"{OWN}-20261226T031500Z.tar") as tar:
+        assert "local/.DS_Store" not in tar.getnames()
+
+
+@pytest.mark.parametrize("counted", [False, True], ids=["rows-alone", "labels-counted"])
+def test_a_backup_of_an_earlier_version_is_compared_by_what_it_holds(
+    filled, folder, capsys, counted
+):
+    rows = {"companies": 1}
+    recorded = {"rows": rows, "labels": 2} if counted else rows
+    tar_file(
+        folder / YESTERDAY,
+        {
+            "stock.dump": b"",
+            "local/labels.yaml": b"made up",
+            "local/.DS_Store": b"finder",
+            "rows.json": json.dumps(recorded).encode(),
+        },
     )
+
+    assert run() == 0
+
+    assert one_error(capsys).endswith(f"{held(YESTERDAY)} is held: local/labels.yaml is missing")
+
+
+def test_when_a_backup_cannot_be_held_nothing_is_removed(filled, folder, capsys):
+    assert run() == 0
+    old = place(folder, *(NOW - timedelta(days=n) for n in range(1, 40)))
+    delete_readings(filled)
+    # In the way of the new name.
+    (folder / held(NAME) / "x").mkdir(parents=True)
+    capsys.readouterr()
+
+    assert run(now=NOW + timedelta(days=1)) == 1
+
+    assert f"{NAME} holds more (earnings.readings 0 rather than 1)" in one_error(capsys)
+    # Without a new one either, so that the next run notices the same loss.
+    assert names(folder) == sorted([NAME, held(NAME), *old])
+    (folder / held(NAME) / "x").rmdir()
+    (folder / held(NAME)).rmdir()
+    every_day(1, start=2)
+    assert f"{held(NAME)} is held" in one_error(capsys)
 
 
 def test_an_old_backup_that_cannot_be_read_is_kept(filled, folder, capsys):
@@ -540,20 +644,6 @@ def test_an_old_backup_that_cannot_be_read_is_kept(filled, folder, capsys):
     assert one_error(capsys).endswith(f"old backups that cannot be read were kept: {old[20]}")
     assert old[20] in names(folder)
     assert old[19] not in names(folder)
-
-
-def test_when_the_labels_are_gone_no_old_backup_is_removed(filled, folder, capsys):
-    Path("local").mkdir()
-    Path("local/labels.yaml").write_text(SHEET)
-    assert run(now=NOW - timedelta(days=1)) == 0
-    old = place(folder, *(NOW - timedelta(days=n) for n in range(2, 40)))
-    Path("local/labels.yaml").unlink()
-    capsys.readouterr()
-
-    assert run() == 0
-
-    assert f"local/ holds no files, but did in {YESTERDAY}; no old backup" in one_error(capsys)
-    assert names(folder) == sorted([NAME, YESTERDAY, *old])
 
 
 def test_a_database_without_tables_is_not_backed_up(empty_database, folder, capsys):
@@ -670,7 +760,7 @@ def test_a_backup_cut_before_its_labels_is_not_complete(filled, folder, restored
 
     tar_file(path, {"stock.dump": b"", "rows.json": recorded})
     assert run("restore", NAME) == 1
-    assert "it holds 0 of 1 files of local/" in one_error(capsys)
+    assert "it does not hold the files of local/ it names" in one_error(capsys)
     assert run("list") == 0
     assert "rows unknown" in capsys.readouterr().out
     assert databases(filled) == set()

@@ -9,7 +9,7 @@ import sys
 import tarfile
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from os import fsync
 from pathlib import Path
@@ -37,8 +37,9 @@ LABELS = Path("local")
 LABELS_RESTORED = Path("local-restored")
 
 # A backup is a tar file, not compressed again: the dump already is. Its contents come last, so
-# that a file cut short anywhere has none.
-FILE_NAME = re.compile(r"(?P<database>.+)-(?P<made_at>\d{8}T\d{6}Z)\.tar")
+# that a file cut short anywhere has none. Held for good, it is renamed to end in HELD.
+FILE_NAME = re.compile(r"(?P<database>.+)-(?P<made_at>\d{8}T\d{6}Z)(?P<held>\.keep)?\.tar")
+HELD = ".keep.tar"
 MADE_AT = "%Y%m%dT%H%M%SZ"
 DUMP = "stock.dump"
 CONTENTS = "rows.json"
@@ -46,15 +47,25 @@ CONTENTS = "rows.json"
 type Rows = dict[str, int]
 
 
-class Contents(BaseModel):
-    """What a backup says it holds: the rows of each table, and how many files of local/."""
+@dataclass(frozen=True)
+class Contents:
+    """The rows of each table, and the size of each file of local/."""
 
     rows: Rows
-    labels: int
+    labels: dict[str, int]
+
+
+class Recorded(BaseModel):
+    """What a backup says it holds; an earlier version counted the files of local/."""
+
+    rows: Rows
+    labels: dict[str, int] | int
 
 
 # The first backups hold the rows alone.
-_CONTENTS: TypeAdapter[Contents | Rows] = TypeAdapter(Contents | Rows)
+_RECORDED: TypeAdapter[Recorded | Rows] = TypeAdapter(Recorded | Rows)
+# Finder writes it, and its loss is none.
+IGNORED = ".DS_Store"
 
 
 @dataclass(frozen=True)
@@ -62,6 +73,7 @@ class Backup:
     path: Path
     database: str
     made_at: datetime
+    held: bool
 
 
 def main(
@@ -71,7 +83,7 @@ def main(
         prog=COMMAND,
         description="Back up the database and local/ into BACKUP_DIR, after a trial restore. "
         f"Keeps the newest backup of each of the last {DAYS_KEPT} days and {MONTHS_KEPT} months "
-        "that have one.",
+        "that have one, and the last one before any loss.",
     )
     commands = parser.add_subparsers(dest="action", metavar="{list,restore}")
     commands.add_parser("list", help="show the backups with date, size and rows of each table")
@@ -167,12 +179,15 @@ def _reported(command: str, step: Callable[[], None]) -> int:
 def _earlier(
     conn: psycopg.Connection, settings: BackupSettings, now: datetime, command: str
 ) -> list[Backup]:
-    """This database's backups until now, the newest first. One dated later, by a wrong clock,
-    would stand in the way of new ones for as long: it is reported and left alone."""
+    """This database's backups until now, the newest first; names those held. One dated later,
+    by a wrong clock, would stand in the way of new ones for as long: it is reported and left
+    alone."""
     stored = [b for b in _stored(settings.backup_dir) if b.database == conn.info.dbname]
     future = [backup.path.name for backup in stored if backup.made_at > now]
     if future:
         _complain(command, f"ignored, because dated in the future: {', '.join(future)}")
+    if held := [backup.path.name for backup in stored if backup.held]:
+        _complain(command, f"held since a loss, delete by hand if it was right: {', '.join(held)}")
     return [backup for backup in stored if backup.made_at <= now]
 
 
@@ -204,69 +219,69 @@ def _back_up(
             )
         with tarfile.open(partial, "a", dereference=True) as tar:
             if LABELS.is_dir():
-                tar.add(LABELS, arcname=LABELS.name)
-            contents = Contents(rows=rows, labels=_label_files(tar))
-            _add(tar, CONTENTS, contents.model_dump_json().encode(), now)
+                tar.add(LABELS, arcname=LABELS.name, filter=_without_ignored)
+            new = Contents(rows, _label_files(tar))
+            recorded = Recorded(rows=new.rows, labels=new.labels)
+            _add(tar, CONTENTS, recorded.model_dump_json().encode(), now)
         with partial.open("rb+") as file:
             fsync(file.fileno())
+        # Before the new file counts: a later run compares with that one, and would never
+        # notice the loss if this one stopped, or could not hold the backup, in between.
+        earlier = _hold_after_a_loss(earlier, new, command)
         partial.replace(path)
     finally:
         partial.unlink(missing_ok=True)
     print(f"Backed up {len(rows)} tables, {sum(rows.values()):,} rows, to {path}")
-    _remove_old(earlier, now, contents, command)
+    _remove_old(earlier, now, command)
 
 
-def _remove_old(earlier: list[Backup], now: datetime, new: Contents, command: str) -> None:
-    """Remove what need not be kept, but nothing that holds more than the new backup: after a
-    loss, that may be the only copy, however many poor backups were made since."""
-    known = {backup: _contents_of(backup) for backup in earlier}
-    before = next((contents for contents in known.values() if contents), None)
-    if before and (lost := _more_rows([before], new)):
-        _complain(command, f"fewer rows than in the backup before: {lost}")
-    labelled = [b.path.name for b, contents in known.items() if contents and contents.labels]
-    if labelled and not new.labels:
-        _complain(
-            command,
-            f"{LABELS}/ holds no files, but did in {labelled[0]}; no old backup was removed. "
-            "If that is right, delete by hand those that hold it",
-        )
-        return
+def _hold_after_a_loss(earlier: list[Backup], new: Contents, command: str) -> list[Backup]:
+    """Hold the last readable backup for good when the new one lacks something it has. Returns
+    `earlier` as it is then."""
+    for index, backup in enumerate(earlier):
+        if (before := _contents_of(backup)) is None:
+            continue
+        lost = _losses(before, new)
+        if not lost or backup.held:
+            break
+        path = backup.path.with_name(backup.path.name.removesuffix(".tar") + HELD)
+        try:
+            backup.path.replace(path)
+        except OSError as error:
+            raise Failure(
+                f"{backup.path.name} holds more ({', '.join(lost)}) but could not be renamed "
+                f"to be held ({first_line(error)}), so no new backup was kept and none removed"
+            ) from error
+        _complain(command, f"less than before, so {path.name} is held: {', '.join(lost)}")
+        return [*earlier[:index], replace(backup, path=path, held=True), *earlier[index + 1 :]]
+    return earlier
 
-    kept = to_keep([now, *(backup.made_at for backup in earlier)])
-    unreadable: list[str] = []
-    held: dict[str, Contents] = {}
-    for backup, contents in known.items():
+
+def _losses(before: Contents, new: Contents) -> list[str]:
+    """What the new backup lacks, or has less of."""
+    old = before.rows | {f"{LABELS}/{file}": size for file, size in before.labels.items()}
+    now = new.rows | {f"{LABELS}/{file}": size for file, size in new.labels.items()}
+    return [
+        f"{name} is missing" if name not in now else f"{name} {now[name]:,} rather than {size:,}"
+        for name, size in old.items()
+        if now.get(name, -1) < size
+    ]
+
+
+def _remove_old(earlier: list[Backup], now: datetime, command: str) -> None:
+    candidates = [backup for backup in earlier if not backup.held]
+    kept = to_keep([now, *(backup.made_at for backup in candidates)])
+    unreadable = []
+    for backup in candidates:
         if backup.made_at in kept:
             continue
-        if contents is None:
+        if _contents_of(backup) is None:
             unreadable.append(backup.path.name)
-        elif _more_rows([contents], new):
-            held[backup.path.name] = contents
         else:
             backup.path.unlink()
             print(f"Removed the old backup {backup.path.name}")
     if unreadable:
         _complain(command, f"old backups that cannot be read were kept: {', '.join(unreadable)}")
-    if held:
-        _complain(
-            command,
-            "old backups were kept because they hold more rows than this one: "
-            f"{_more_rows(held.values(), new)}. Once the loss is known to be right, delete them "
-            f"by hand: {', '.join(held)}",
-        )
-
-
-def _more_rows(olds: Iterable[Contents], new: Contents) -> str:
-    """The tables of which an old backup holds more rows, with the most any of them holds."""
-    most: Rows = {}
-    for old in olds:
-        for table, count in old.rows.items():
-            most[table] = max(count, most.get(table, 0))
-    return ", ".join(
-        f"{table} {new.rows.get(table, 0):,} rather than {count:,}"
-        for table, count in most.items()
-        if count > new.rows.get(table, 0)
-    )
 
 
 def _list(settings: BackupSettings) -> None:
@@ -275,7 +290,8 @@ def _list(settings: BackupSettings) -> None:
         print(f"No backups in {settings.backup_dir}")
     for backup in backups:
         size = backup.path.stat().st_size / 1_000_000
-        print(f"{backup.path.name}  {backup.made_at:%Y-%m-%d %H:%M} UTC  {size:.1f} MB")
+        held = "  held" if backup.held else ""
+        print(f"{backup.path.name}  {backup.made_at:%Y-%m-%d %H:%M} UTC  {size:.1f} MB{held}")
         contents = _contents_of(backup)
         if contents is None:
             print("  rows unknown: the file is damaged or incomplete")
@@ -328,11 +344,13 @@ def _stored(folder: Path) -> list[Backup]:
     backups = []
     for path in folder.iterdir():
         if match := FILE_NAME.fullmatch(path.name):
+            if not path.is_file():
+                continue
             try:
                 made_at = datetime.strptime(match["made_at"], MADE_AT).replace(tzinfo=UTC)
             except ValueError:
                 continue
-            backups.append(Backup(path, match["database"], made_at))
+            backups.append(Backup(path, match["database"], made_at, held=bool(match["held"])))
     return sorted(backups, key=lambda backup: backup.made_at, reverse=True)
 
 
@@ -349,16 +367,20 @@ def _contents(tar: tarfile.TarFile) -> Contents:
     """Raises Failure when the file is not complete."""
     found = _label_files(tar)
     try:
-        contents = _CONTENTS.validate_json(_content(tar, CONTENTS))
+        recorded = _RECORDED.validate_json(_content(tar, CONTENTS))
     except ValidationError as error:
         raise Failure(f"the file is damaged: its {CONTENTS} cannot be read") from error
-    if not isinstance(contents, Contents):
-        return Contents(rows=contents, labels=found)
-    if contents.labels != found:
-        raise Failure(
-            f"the file is damaged: it holds {found} of {contents.labels} files of {LABELS}/"
-        )
-    return contents
+    if isinstance(recorded, Recorded):
+        same = recorded.labels == (found if isinstance(recorded.labels, dict) else len(found))
+        if not same:
+            raise Failure(f"the file is damaged: it does not hold the files of {LABELS}/ it names")
+        recorded = recorded.rows
+    labels = {file: size for file, size in found.items() if Path(file).name != IGNORED}
+    return Contents(recorded, labels)
+
+
+def _without_ignored(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    return None if Path(member.name).name == IGNORED else member
 
 
 def _label_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
@@ -367,8 +389,12 @@ def _label_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
     return [m for m, parts in paths if parts[:1] == (LABELS.name,) and len(parts) > 1]
 
 
-def _label_files(tar: tarfile.TarFile) -> int:
-    return sum(not member.isdir() for member in _label_members(tar))
+def _label_files(tar: tarfile.TarFile) -> dict[str, int]:
+    return {
+        str(Path(member.name).relative_to(LABELS.name)): member.size
+        for member in _label_members(tar)
+        if not member.isdir()
+    }
 
 
 def _content(tar: tarfile.TarFile, name: str) -> bytes:
