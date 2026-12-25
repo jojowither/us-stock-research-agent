@@ -127,6 +127,8 @@ services:
       # As for Airflow above: GOOGLE_API_KEY from .env, or a service account.
       STOCK_AGENT_MODEL: ${STOCK_AGENT_MODEL:-google:gemini-3.8-flash}
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-key
+      # The page in the image, whatever WEB_DIR in .env says for a run outside it.
+      WEB_DIR: /app/web
     secrets:
       - gcp-key
     # No login, and every question spends model quota: this machine only.
