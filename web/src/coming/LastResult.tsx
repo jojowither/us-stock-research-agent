@@ -5,12 +5,12 @@ import "./last-result.css";
 
 /** How the last quarter came in against the outlook before it, to stand under the outlook for the
  * coming quarter in the same list of terms. */
-export function LastResult({ call: { fiscal_quarter, outlook_result } }: { call: ListedCall }) {
+export function LastResult({ call }: { call: ListedCall }) {
   return (
     <>
-      <dt className="last-result">{fiscal_quarter} against its outlook</dt>
+      <dt className="last-result">{call.fiscal_quarter} against its outlook</dt>
       <dd>
-        <Lines lines={resultLines(fiscal_quarter, outlook_result)} />
+        <Lines lines={resultLines(call)} />
       </dd>
     </>
   );

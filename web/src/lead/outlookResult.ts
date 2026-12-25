@@ -1,7 +1,7 @@
 /** What came against the outlook given one quarter before, as lines for the reader. */
 
 import { epsRange, usd, usdRange } from "../amounts";
-import type { FigureResult, OutlookResult } from "../api/api";
+import type { FigureResult, ListedCall, OutlookResult } from "../api/api";
 import { change } from "../words";
 import { type Line, NOT_KNOWN } from "./releaseWords";
 
@@ -16,25 +16,45 @@ const NAMES: Record<FigureResult["figure"], string> = {
 };
 const upperFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** The first line is the answer. `quarter` is the one that was reported. */
-export function resultLines(quarter: string, result: OutlookResult | null): Line[] {
-  if (result === null) return [NOT_KNOWN, "The announcement of this quarter is not stored."];
+/** "Revenue above, GAAP EPS within", or that nothing was compared. */
+export function resultAnswer(result: OutlookResult | null): string {
+  if (result === null) return NOT_KNOWN;
+  const answers = result.figures.flatMap((figure) => answer(figure) ?? []);
+  return answers.length > 0 ? upperFirst(answers.join(", ")) : "Not compared";
+}
+
+/** The first line is the answer, the others are both sides or the reason. */
+export function resultLines({
+  fiscal_quarter,
+  outlook_result: result,
+}: Pick<ListedCall, "fiscal_quarter" | "outlook_result">): Line[] {
+  const first = resultAnswer(result);
+  if (result === null) return [first, "The announcement of this quarter is not stored."];
   const { figures, quarter_before: before, not_compared } = result;
-  if (not_compared) return ["Not compared", withoutOutlook(not_compared, quarter, before)];
-  const answers = figures.flatMap((figure) => answer(figure) ?? []);
+  if (not_compared) return [first, withoutOutlook(not_compared, fiscal_quarter, before)];
+  const isLeftOut = (why: FigureResult["not_compared"]) =>
+    figures.some((figure) => figure.not_compared === why);
   return [
-    answers.length > 0 ? upperFirst(answers.join(", ")) : "Not compared",
-    ...(figures.some((figure) => figure.not_compared === "scope_changed")
+    first,
+    ...(isLeftOut("scope_changed")
       ? [
           {
             stressed: `The outlook differed by more than 40% from the revenue of ${before}, so the scope has probably changed, for example by a merger`,
           },
         ]
       : []),
-    ...(figures.some((figure) => figure.not_compared === "scope_not_checked")
+    ...(isLeftOut("scope_not_checked")
       ? [
-          `No revenue above zero is known for ${before}, so nobody can tell whether the outlook had the same scope`,
+          `The release of ${before} lacks a known revenue or revenue outlook, so nobody can tell whether the outlook had the same scope`,
         ]
+      : []),
+    ...(isLeftOut("share_split")
+      ? [
+          `The shares were split after the release of ${before}, so the two EPS figures are not for the same share`,
+        ]
+      : []),
+    ...(isLeftOut("split_not_checked")
+      ? ["EPS is not compared: the stored prices do not show whether the shares were split"]
       : []),
     ...figures.map(bothSides),
     `Outlook from the release of ${before}`,

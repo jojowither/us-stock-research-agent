@@ -1,8 +1,8 @@
 import { usd } from "../amounts";
 import type { ExpectedCall, ListedCall } from "../api/api";
 import { daysInWords } from "../coming/ComingDetails";
-import { resultLines } from "../lead/outlookResult";
-import { epsLines, expected, NOT_KNOWN, outlookSaid } from "../lead/releaseWords";
+import { resultAnswer } from "../lead/outlookResult";
+import { epsLines, expected, outlookSaid } from "../lead/releaseWords";
 import { change } from "../words";
 import { Entries, Note } from "./Entries";
 import { CONFIDENCE, NEXT_OUTLOOK, RESULTS } from "./words";
@@ -70,15 +70,14 @@ function Row({ name, expected, came }: { name: string; expected: string; came?: 
   );
 }
 
-function inWords({ release, published, state, group, fiscal_quarter, outlook_result }: ListedCall) {
+function inWords({ release, published, state, group, outlook_result }: ListedCall) {
   const { revenue, next_quarter, refused } = release;
   const { reaction, reaction_vs_peers, reaction_days, reported_earlier } = published;
   const eps = published.eps ? epsLines(published.eps, release).slice(0, 2) : null;
-  // The answer alone: the call's own page gives both sides.
-  const [answer = NOT_KNOWN] = resultLines(fiscal_quarter, outlook_result);
   return {
     results: [
-      `Against its own outlook: ${typeof answer === "string" ? answer : answer.stressed}`,
+      // The answer alone: the call's own page gives both sides.
+      `Against its own outlook: ${resultAnswer(outlook_result)}`,
       revenue ? `Revenue ${usd(revenue.value)}` : "Revenue not known",
       eps ? `EPS ${eps.join(", ")}` : "EPS against the estimate not known",
     ],

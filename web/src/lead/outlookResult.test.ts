@@ -24,7 +24,8 @@ const result = (...figures: FigureResult[]): OutlookResult => ({
   figures,
   not_compared: null,
 });
-const lines = (...figures: FigureResult[]) => resultLines("2026Q3", result(...figures));
+const lines = (...figures: FigureResult[]) =>
+  resultLines({ fiscal_quarter: "2026Q3", outlook_result: result(...figures) });
 
 test("the first line says how each figure came in, and the others give both sides", () => {
   const nonGaap: FigureResult = {
@@ -112,10 +113,24 @@ test("another scope is said once for all figures, and stressed", () => {
 test("an outlook whose scope cannot be checked shows both sides and the reason", () => {
   expect(lines(uncompared(revenueAbove, "scope_not_checked"))).toEqual([
     "Not compared",
-    "No revenue above zero is known for 2026Q2, so nobody can tell whether the outlook had the same scope",
+    "The release of 2026Q2 lacks a known revenue or revenue outlook, so nobody can tell whether the outlook had the same scope",
     "Revenue USD 43 million, expected USD 38 to 42 million",
     "Outlook from the release of 2026Q2",
   ]);
+});
+
+test.each<[FigureResult["not_compared"], string]>([
+  [
+    "share_split",
+    "The shares were split after the release of 2026Q2, so the two EPS figures are not for the same share",
+  ],
+  [
+    "split_not_checked",
+    "EPS is not compared: the stored prices do not show whether the shares were split",
+  ],
+])("EPS left out for %s is explained beside the revenue that was compared", (why, words) => {
+  const [first, reason] = lines(revenueAbove, uncompared(eps, why));
+  expect([first, reason]).toEqual(["Revenue above", words]);
 });
 
 test.each<[OutlookResult["not_compared"], string]>([
@@ -123,10 +138,12 @@ test.each<[OutlookResult["not_compared"], string]>([
   ["before_not_read", "The release of 2026Q2 has not been read, so its outlook is not known."],
   ["no_outlook", "No revenue or EPS outlook for 2026Q3 was found in the release of 2026Q2."],
 ])("without an outlook, %s, the reason is given", (not_compared, words) => {
-  expect(resultLines("2026Q3", { quarter_before: "2026Q2", figures: [], not_compared })).toEqual([
-    "Not compared",
-    words,
-  ]);
+  expect(
+    resultLines({
+      fiscal_quarter: "2026Q3",
+      outlook_result: { quarter_before: "2026Q2", figures: [], not_compared },
+    }),
+  ).toEqual(["Not compared", words]);
 });
 
 test("the words of the outlook are quoted once, with what they give", () => {

@@ -95,16 +95,7 @@ function Quarter({
       <ReadingNotes call={call} />
       {call.signals.length === 0 && <p>No warning was found in this call.</p>}
       <Signals signals={heaviestFirst(call.signals, weights)} details={details} heading="h4" />
-      <Numbers
-        announcedAt={call.announced_at}
-        group={call.group}
-        published={call.published}
-        release={call.release}
-        quarter={call.fiscal_quarter}
-        outlookResult={call.outlook_result}
-        isCallRead={true}
-        positionUsd={positionUsd}
-      />
+      <Numbers call={call} isCallRead={true} positionUsd={positionUsd} />
     </details>
   );
 }
