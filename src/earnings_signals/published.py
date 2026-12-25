@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from earnings_signals import store, trading_calendar
 from earnings_signals.calls import (
@@ -34,6 +34,7 @@ from earnings_signals.returns import (
 )
 from earnings_signals.trading_cost import TradingCost, cost_of
 from stock_agent.db import DailyPrice
+from stock_agent.passing import Failure
 
 # Long enough before an announcement to hold the 21 closes its Trading Cost needs, the last of
 # which its reaction starts from.
@@ -102,13 +103,23 @@ def published_numbers(
         # Once for all of its Companies: each is measured against all the others.
         prices = _industry_prices(conn, industry, announced)
         eps_results = {
-            ticker: store.find_eps_results(conn, ticker) for ticker in {a.ticker for a in announced}
+            ticker: _eps_results(conn, ticker) for ticker in {a.ticker for a in announced}
         }
         for a in announced:
             numbers[a.ticker, a.fiscal_quarter] = _numbers(
                 a, eps_results[a.ticker], prices, position_usd
             )
     return numbers
+
+
+def _eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
+    try:
+        return store.find_eps_results(conn, ticker)
+    except ValidationError:
+        raise Failure(
+            f"an EPS result of {ticker} is stored in an older format; delete the Company's rows "
+            f"in earnings.eps_results, then run `uv run signals-ingest-calls {ticker}`"
+        ) from None
 
 
 def _industry_prices(

@@ -198,3 +198,43 @@ def test_the_csv_can_be_downloaded(api):
     api.serve("/signals/calls/NVDA", [call()])
 
     assert len(open_page(SIGNALS).get("download_button")) == 1
+
+
+def test_empty_numbers_are_explained_by_their_usual_reasons(api):
+    ahead = published(reaction=None, reaction_vs_peers=None, reaction_from=None)
+    api.serve("/signals/calls", listing(unread(published=ahead)))
+    api.serve("/signals/calls/AMD", [])
+
+    shown = words(open_page(SIGNALS))
+
+    assert "the entry day is not over" in shown
+    assert "fewer than 5 peers with prices" in shown
+    assert "**Share's reaction:** not known until the entry day's close is stored" in shown
+
+
+@pytest.mark.parametrize(
+    ("deadline", "passed"),
+    [("2026-11-18T16:00:00-05:00", True), ("2100-01-04T16:00:00-05:00", False)],
+)
+def test_a_deadline_that_has_passed_is_marked(api, deadline, passed):
+    api.serve("/signals/calls", listing(unread(published=published(deadline=deadline))))
+    api.serve("/signals/calls/AMD", [])
+
+    assert ("Taiwan (passed)" in words(open_page(SIGNALS))) == passed
+
+
+def test_a_filter_without_results_keeps_the_chosen_company(api):
+    api.serve("/signals/calls", listing(unread(), call()))
+    api.serve("/signals/calls/AMD", [])
+    api.serve("/signals/calls/NVDA", [call()])
+
+    page = open_page(SIGNALS)
+    page.selectbox[1].set_value("NVDA").run()
+    page.date_input[0].set_value(date(2026, 12, 1)).run()
+    # Another run without the list, since Streamlit forgets the choice after one.
+    page.toggle[0].set_value(True).run()
+    assert not page.dataframe
+    page.toggle[0].set_value(False).run()
+    page.date_input[0].set_value(None).run()
+
+    assert page.selectbox[1].value == "NVDA"

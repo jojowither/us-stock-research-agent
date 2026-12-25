@@ -307,6 +307,18 @@ def test_an_announcement_in_an_older_format_is_a_503_naming_the_command(earnings
     assert "signals-ingest-announcements NVDA" in response.json()["detail"]
 
 
+@pytest.mark.parametrize("path", ["/signals/calls?group=validation", "/signals/calls/NVDA"])
+def test_an_eps_result_of_an_unexpected_form_is_a_503_naming_the_command(announced_call, path):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("UPDATE earnings.eps_results SET report_time = 'at noon'")
+
+    response = get(path)
+
+    assert response.status_code == 503
+    assert "signals-ingest-calls NVDA" in response.json()["detail"]
+    assert "\n" not in response.json()["detail"]
+
+
 def store_traded_days(ticker: str, cik: int, last: date) -> None:
     """The 21 weekdays up to `last`: USD 100 million a day, the close up and down 1% in turn."""
     days = [last - timedelta(days=n) for n in range(40) if (last - timedelta(days=n)).weekday() < 5]

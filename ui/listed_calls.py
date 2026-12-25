@@ -204,7 +204,8 @@ def table_row(call: ListedCall) -> dict[str, object]:
 def show_list(calls: list[ListedCall], group: str, position_usd: int) -> None:
     st.caption(
         "Score “None”: the call has no reading to show yet, which does not mean that it is without "
-        "warnings. “None” in another column of numbers: a price or volume is missing. "
+        "warnings. “None” in another column of numbers: the entry day is not over, the "
+        "industry has fewer than 5 peers with prices, or a price or volume is not stored. "
         "A reading is in time until the close of the entry day. The reaction and the trading "
         f"cost are in percent, the cost for buying and later selling USD {position_usd:,}. It is "
         "an estimate from the share's volatility and volume, and means little when the position "

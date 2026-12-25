@@ -2,6 +2,7 @@
 
 import textwrap
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -213,7 +214,10 @@ def eps_in_words(eps: tuple[Decimal, Decimal] | None) -> str:
 
 def reaction_in_words(numbers: Published) -> str:
     if numbers.reaction is None:
-        return "not known"
+        # Without an entry day there is no close to wait for.
+        return (
+            "not known until the entry day's close is stored" if numbers.entry_day else "not known"
+        )
     peers = (
         "not known against its peers, fewer than 5 peers with prices"
         if numbers.against_peers is None
@@ -235,7 +239,8 @@ def deadline_in_words(numbers: Published) -> str:
     if numbers.deadline is None:
         return "not known"
     taiwan = numbers.deadline.astimezone(TAIWAN)
-    return f"{numbers.deadline:%F %H:%M} US Eastern, {taiwan:%F %H:%M} Taiwan"
+    passed = " (passed)" if numbers.deadline <= datetime.now(UTC) else ""
+    return f"{numbers.deadline:%F %H:%M} US Eastern, {taiwan:%F %H:%M} Taiwan{passed}"
 
 
 def cost_in_words(numbers: Published, position_usd: int) -> str:
@@ -399,6 +404,9 @@ def show_page() -> None:
         )
     if calls:
         show_company(choose_company(calls), position_usd)
+    elif "company" in st.session_state:
+        # Set again, or Streamlit forgets the choice while its list is not shown.
+        st.session_state["company"] = st.session_state["company"]
 
 
 st.title("Earnings signals")
