@@ -255,7 +255,7 @@ def _plan(
     awaited: set[tuple[str, FiscalQuarter]] = set()
     planned = False
     everyone = [ticker for group in Group for ticker in companies(group)]
-    for position, ticker in enumerate(wanted or everyone):
+    for ticker in wanted or everyone:
         group = group_of(ticker)
         if group is None:
             result.failures.append(Failure(f"{ticker}: not in the Validation or Watch Group"))
@@ -264,7 +264,7 @@ def _plan(
         try:
             announcements = store.find_announcements(conn, ticker)
             due, unstored = (
-                _missing_from(conn, company, position, group, announcements, now)
+                _missing_from(conn, company, everyone.index(ticker), group, announcements, now)
                 if company
                 else ([], set())
             )
@@ -300,6 +300,7 @@ def _plan(
         raise Failure(
             "no announcements are stored yet; run `uv run signals-ingest-announcements` first"
         )
+    # Stable, so a Company's newest call stays before the one it is read against.
     ranked.sort(key=lambda entry: entry[0])
     return _Work([item for _, item in ranked], awaited) if planned else None
 
@@ -307,13 +308,17 @@ def _plan(
 _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
-class _Part(IntEnum):
-    """An item's place among those that one call needs."""
+class _Block(IntEnum):
+    """The order of work, for New Calls and for the rest. A call can be read with its previous one
+    and without EPS results."""
 
-    CALL = auto()
-    # The call is read only once this one was asked for, so both should come in the same run.
-    PREVIOUS_CALL = auto()
+    NEWEST_CALLS = auto()
     EPS_RESULTS = auto()
+    OLDER_CALLS = auto()
+
+
+# A Company's newest call and the one it is read against.
+_NEWEST = 2
 
 
 @dataclass(frozen=True, order=True)
@@ -324,14 +329,12 @@ class _Place:
     older: bool
     # When it was last asked for if it failed before; _NEVER, which comes first, if not.
     failed_at: datetime
-    # New Calls' EPS results wait for all their transcripts, since a reading does not need them.
-    after_transcripts: bool
-    # Of the call it is needed for: the newest announcement first. Zero for New Calls, which keep
-    # the groups' order.
+    block: _Block
+    # Of the announcement it goes by, so the newest comes first. Zero for New Calls, which keep the
+    # groups' order.
     age: timedelta
     # The Company's position in the groups' order.
     company: int
-    part: _Part
 
 
 def _missing_from(
@@ -355,41 +358,46 @@ def _missing_from(
     ]
     new_quarters = {call.fiscal_quarter for call in new}
     stored = {quarter for quarter, (found, _) in checks.items() if found}
-    # The calls that cannot be read before their previous one was asked for, by that one's quarter.
-    waiting = {
-        previous: call
-        for call in newest_first
-        if (previous := previous_quarter(call.fiscal_quarter)) not in checks
-        and not is_given_up(call, checks.get(call.fiscal_quarter), history.get(call.fiscal_quarter))
+    # A New Call is read only once its previous call was asked for.
+    needed = new_quarters | {
+        previous
+        for quarter in new_quarters
+        if (previous := previous_quarter(quarter)) not in checks
     }
     due: list[tuple[_Place, _Item]] = []
 
-    def add(quarter: FiscalQuarter | None, part: _Part, needed_for: datetime, *, is_new: bool):
-        item = _Item(company, quarter, for_new_call=is_new)
-        if _back_off_is_over(history.get(item.name), now, is_new):
-            due.append((_place(history, item, part, now - needed_for, position), item))
+    def add(item: _Item, block: _Block, announced_at: datetime) -> None:
+        if not _back_off_is_over(history.get(item.name), now, item.for_new_call):
+            return
+        place = _Place(
+            older=not item.for_new_call,
+            failed_at=_failed_at(history, item),
+            block=block,
+            age=timedelta() if item.for_new_call else now - announced_at,
+            company=position,
+        )
+        due.append((place, item))
 
-    for call in newest_first:
+    for index, call in enumerate(newest_first):
         quarter = call.fiscal_quarter
-        is_new = quarter in new_quarters
         if not _transcript_is_due(
-            call, checks.get(quarter), history.get(quarter), now, is_new=is_new
+            call, checks.get(quarter), history.get(quarter), now, is_new=quarter in new_quarters
         ):
             continue
-        next_call = waiting.get(quarter)
-        if next_call is None:
-            add(quarter, _Part.CALL, call.announced_at, is_new=is_new)
+        item = _Item(company, quarter, for_new_call=quarter in needed)
+        if index < _NEWEST:
+            # The previous call goes by the newest one's date, to come right behind it.
+            add(item, _Block.NEWEST_CALLS, newest_first[0].announced_at)
         else:
-            for_new = is_new or next_call.fiscal_quarter in new_quarters
-            add(quarter, _Part.PREVIOUS_CALL, next_call.announced_at, is_new=for_new)
+            add(item, _Block.OLDER_CALLS, call.announced_at)
     if group is Group.VALIDATION:
         results = store.find_eps_results(conn, company.ticker)
         asked = history.get(store.EPS_ITEM)
         answered = asked.last_answered if asked else None
         lacking = _without_eps(results, announcements)
         if _eps_is_due(lacking, answered, now):
-            for_new = _eps_is_due(_without_eps(results, new), answered, now)
-            add(None, _Part.EPS_RESULTS, max(lacking), is_new=for_new)
+            for_new_call = _eps_is_due(_without_eps(results, new), answered, now)
+            add(_Item(company, None, for_new_call), _Block.EPS_RESULTS, max(lacking))
     due_quarters = {item.quarter for _, item in due}
     awaited = set()
     for call in new:
@@ -411,29 +419,17 @@ def _next_midnight(now: datetime) -> datetime:
     return datetime.combine(eastern_date(now) + timedelta(days=1), datetime.min.time(), EASTERN)
 
 
-def _place(
-    history: dict[str, store.RequestHistory],
-    item: _Item,
-    part: _Part,
-    age: timedelta,
-    position: int,
-) -> _Place:
-    """New Calls' items go first. In each part, items that failed before go after every other, so
-    they cannot use up each day, and the one asked for longest ago goes first, so that none of them
-    stops every run before the rest."""
+def _failed_at(history: dict[str, store.RequestHistory], item: _Item) -> datetime:
+    """When the item was last asked for if it failed before, else _NEVER. Items that failed go
+    after every other, so they cannot use up each day, and the one asked for longest ago goes first,
+    so that none of them stops every run before the rest."""
     asked, unreached = history.get(item.name), history.get(item.name + UNREACHED)
     failed = (asked is not None and asked.failures_since > 0) or (
         unreached is not None and unreached.failures_since >= UNREACHED_SUSPECT
     )
-    requests = [past.last_asked for past in (asked, unreached) if past is not None]
-    return _Place(
-        older=not item.for_new_call,
-        failed_at=max(requests) if failed else _NEVER,
-        after_transcripts=item.for_new_call and part is _Part.EPS_RESULTS,
-        age=timedelta() if item.for_new_call else age,
-        company=position,
-        part=part,
-    )
+    if not failed:
+        return _NEVER
+    return max(past.last_asked for past in (asked, unreached) if past is not None)
 
 
 def _back_off_is_over(
@@ -447,16 +443,11 @@ def _back_off_is_over(
     return _days_since(asked.last_asked, now) >= wait
 
 
-def is_given_up(
-    call: Announcement,
-    check: tuple[bool, datetime] | None,
-    asked: store.RequestHistory | None,
-) -> bool:
-    """Whether Ingestion no longer asks for the call's transcript, as the source has none. `check`
-    is what `store.transcript_checks` finds for its quarter, `asked` what `store.request_history`
-    does: its answers were all empty while no transcript is stored, and a failure is not one."""
-    found = check is not None and check[0]
-    if found or asked is None or asked.last_answered is None:
+def is_given_up(call: Announcement, asked: store.RequestHistory | None) -> bool:
+    """Whether Ingestion no longer asks for the transcript of a call that has none stored, as the
+    source has none. `asked` is what `store.request_history` finds for its quarter: without a
+    stored transcript its answers were all empty, and a failure is not one."""
+    if asked is None or asked.last_answered is None:
         return False
     return (
         asked.answers >= EMPTY_ANSWERS_TO_GIVE_UP
@@ -475,7 +466,7 @@ def _transcript_is_due(
     if check is None:
         return True
     found, asked_at = check
-    if found or is_given_up(call, check, asked):
+    if found or is_given_up(call, asked):
         return False
     if is_new:
         return now - asked_at >= NEW_CALL_RECHECK

@@ -79,7 +79,7 @@ def unread_state(
         return CallState.WAITS_FOR_TRANSCRIPT if requests.failed else CallState.NOT_ASKED
     found, _ = asked
     if not found:
-        over = is_given_up(call, asked, history.get(call.fiscal_quarter))
+        over = is_given_up(call, history.get(call.fiscal_quarter))
         return CallState.NO_TRANSCRIPT_EXPECTED if over else CallState.WAITS_FOR_TRANSCRIPT
     if eastern_date(call.announced_at) < VALIDATED_FROM:
         return CallState.LEFT_OUT

@@ -144,9 +144,10 @@ def test_the_most_useful_work_comes_first(nvidia, run, source, capsys):
     assert run() == 0
 
     assert source.asked == [
-        *["NVDA 2027Q3", "NVDA 2027Q2", "NVDA EPS"],
-        *["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS"],
+        *["NVDA 2027Q3", "NVDA 2027Q2"],
+        *["MSFT 2027Q3", "MSFT 2027Q2"],
         *["OKLO 2027Q3", "OKLO 2027Q2"],
+        *["NVDA EPS", "MSFT EPS"],
         "NVDA 2027Q1",
         "MSFT 2027Q1",
         "NVDA 2026Q4",
@@ -394,9 +395,9 @@ def test_older_calls_are_asked_for_by_announcement_not_by_company(earnings_datab
     assert source.asked == [
         # 20, 40 and 80 days ago, each with the call it is read against.
         *["OKLO 2027Q3", "OKLO 2027Q2"],
-        *["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS"],
-        *["NVDA 2027Q3", "NVDA 2027Q2", "NVDA EPS"],
-        # Previous calls of the second newest ones, and then of the third.
+        *["MSFT 2027Q3", "MSFT 2027Q2"],
+        *["NVDA 2027Q3", "NVDA 2027Q2"],
+        *["MSFT EPS", "NVDA EPS"],
         *["MSFT 2027Q1", "NVDA 2027Q1", "MSFT 2026Q4", "NVDA 2026Q4"],
     ]
 
@@ -412,37 +413,7 @@ def test_a_previous_call_left_over_from_yesterday_comes_first(earnings_database,
     assert source.asked == ["OKLO 2027Q2", "NVDA 2027Q3"]
 
 
-def test_a_previous_call_nothing_waits_for_takes_the_place_of_its_own_date(
-    earnings_database, run, source
-):
-    now = NOW + timedelta(days=60)
-    announce(earnings_database, "OKLO", 3, newest=now - timedelta(days=50), count=2)
-    announce(earnings_database, "SMR", 4, newest=now - timedelta(days=60), count=2)
-    announce(earnings_database, "LEU", 5, newest=now - timedelta(days=70), count=1)
-    # OKLO's newest call was given up on. SMR's can be read, as its previous one was asked for.
-    late = (now - timedelta(days=15), now - timedelta(days=12))
-    store_no_transcript(earnings_database, 3, "2027Q3", *late)
-    store_no_transcript(earnings_database, 4, "2027Q2", late[0])
-
-    assert run(now=now) == 0
-
-    assert source.asked == ["SMR 2027Q3", "LEU 2027Q3", "OKLO 2027Q2", "SMR 2027Q2"]
-
-
-def test_a_transcript_found_late_still_brings_its_previous_call(earnings_database, run, source):
-    announce(earnings_database, "OKLO", 3, newest=NOW - timedelta(days=50), count=2)
-    announce(earnings_database, "SMR", 4, newest=NOW - timedelta(days=60), count=1)
-    store_no_transcript(earnings_database, 3, "2027Q3", NOW - timedelta(days=4))
-    with psycopg.connect(earnings_database) as conn:
-        store.save_transcript(conn, 3, call("2027Q3", "Hello."), NOW - timedelta(days=1))
-        store.log_request(conn, 3, "2027Q3", NOW - timedelta(days=1), answered=True)
-
-    assert run() == 0
-
-    assert source.asked == ["OKLO 2027Q2", "SMR 2027Q3"]
-
-
-def test_eps_results_come_with_the_newest_call_that_lacks_one(nvidia, run, source):
+def test_eps_results_go_by_the_newest_call_that_lacks_one(nvidia, run, source):
     announce(nvidia, "MSFT", 2, newest=NEWEST - timedelta(days=10))
     result = {"ticker": "NVDA", "report_time": None, "reported_eps": 1, "estimated_eps": 1}
     with psycopg.connect(nvidia) as conn:
@@ -452,11 +423,7 @@ def test_eps_results_come_with_the_newest_call_that_lacks_one(nvidia, run, sourc
     assert run("--limit", "7") == 0
 
     # NVDA lacks the result of its second newest call, announced before MSFT's newest.
-    assert source.asked[:5] == [
-        *["NVDA 2027Q3", "NVDA 2027Q2"],
-        *["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS"],
-    ]
-    assert source.asked[5:] == ["NVDA 2027Q1", "NVDA EPS"]
+    assert source.asked[4:] == ["MSFT EPS", "NVDA EPS", "NVDA 2027Q1"]
 
 
 def test_calls_without_a_transcript_do_not_stop_the_older_ones(nvidia, run, source):
@@ -981,11 +948,12 @@ def test_each_new_call_brings_its_previous_call(nvidia, run, source):
     assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2", "MSFT 2027Q3"]
 
 
-def test_new_calls_keep_the_groups_order(earnings_database, run, source):
+@pytest.mark.parametrize("named", [(), ("OKLO", "MSFT")])
+def test_new_calls_keep_the_groups_order(earnings_database, run, source, named):
     announce(earnings_database, "MSFT", 2, newest=JUST_ANNOUNCED - timedelta(minutes=30), count=1)
     announce(earnings_database, "OKLO", 3, newest=JUST_ANNOUNCED, count=1)
 
-    assert run(now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
+    assert run(*named, now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
 
     assert source.asked == ["MSFT 2027Q3", "OKLO 2027Q3", "MSFT EPS"]
 
@@ -1085,7 +1053,7 @@ def test_a_quarter_without_a_release_is_no_new_call(nvidia, run, source, capsys)
     assert run("--limit", "4", now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
 
     # The order of older work, with nothing kept back.
-    assert source.asked == ["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS", "NVDA 2027Q3"]
+    assert source.asked == ["MSFT 2027Q3", "MSFT 2027Q2", "NVDA 2027Q3", "NVDA 2027Q2"]
     assert "kept" not in capsys.readouterr().out
 
     assert run(now=JUST_ANNOUNCED + timedelta(hours=5)) == 0
