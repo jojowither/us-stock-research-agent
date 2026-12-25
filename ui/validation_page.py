@@ -6,12 +6,37 @@ from typing import Any
 
 import streamlit as st
 from api_client import ApiFailed, NothingYet, fetch, plain, sentence
-from measured_calls import RULES, MeasuredCall, number, parse_measured_call, show_measured_calls
+from measured_calls import (
+    BETA_ADJUSTED,
+    RULES,
+    WITHOUT_ANNOUNCING,
+    MeasuredCall,
+    number,
+    parse_measured_call,
+    show_measured_calls,
+)
 
 WEEKS = {
     "all": "All weeks",
     "macro": "Fed or inflation weeks",
     "quiet": "Quiet weeks",
+}
+# Each check as the report names it: its title and what it changes.
+CHECKS = {
+    "reaction_only": (
+        "Reaction-only baseline",
+        "The published numbers warn whenever the share did worse than its peers right after the "
+        "announcement, whatever the earnings and the outlook say",
+    ),
+    "without_announcing_peers": (
+        WITHOUT_ANNOUNCING,
+        "Peers that announced their own results in the same days are left out of the comparison",
+    ),
+    "beta_adjusted": (
+        BETA_ADJUSTED,
+        "The peers' mean is multiplied by beta, how much the share usually moves when its peers "
+        "move by 1%",
+    ),
 }
 
 
@@ -63,6 +88,16 @@ class Improvement:
 
 
 @dataclass(frozen=True)
+class Check:
+    """The main question asked again with one thing changed."""
+
+    title: str
+    changes: str
+    calls: int
+    improvement: Improvement
+
+
+@dataclass(frozen=True)
 class Report:
     computed: str
     announced_from: str
@@ -75,6 +110,7 @@ class Report:
     improvements: list[Improvement]
     in_time_results: list[Result]
     in_time_improvement: Improvement
+    checks: list[Check]
     measured: list[MeasuredCall]
     notes: list[str]
 
@@ -132,6 +168,11 @@ def parse_improvement(body: dict[str, Any]) -> Improvement:
     )
 
 
+def parse_check(body: dict[str, Any]) -> Check:
+    title, changes = CHECKS[body["check"]]
+    return Check(title, changes, int(body["calls"]), parse_improvement(body["improvement"]))
+
+
 def parse_report(body: dict[str, Any]) -> Report:
     announced_to = body["announced_to"]
     return Report(
@@ -146,6 +187,7 @@ def parse_report(body: dict[str, Any]) -> Report:
         improvements=[parse_improvement(improvement) for improvement in body["improvements"]],
         in_time_results=[parse_result(result) for result in body["in_time_results"]],
         in_time_improvement=parse_improvement(body["in_time_improvement"]),
+        checks=[parse_check(check) for check in body["checks"]],
         measured=[parse_measured_call(call) for call in body["measured"]],
         notes=[str(note) for note in body["notes"]],
     )
@@ -305,6 +347,82 @@ def show_reservations(report: Report) -> None:
         st.markdown(" ".join(lines))
 
 
+def change_cells(improvement: Improvement) -> dict[str, str]:
+    """The change and its interval, for a table; no change without an interval."""
+    if improvement.nothing_new:
+        return {"Change in spread": NOTHING_NEW, "95% interval": "–"}
+    return {
+        "Change in spread": points(improvement.change if improvement.enough_calls else None),
+        "95% interval": interval(improvement.low, improvement.high),
+    }
+
+
+def direction(improvement: Improvement | None) -> int | None:
+    """The side of zero the change is on, or None without an interval to go with it."""
+    if improvement is None or improvement.change is None or not improvement.enough_calls:
+        return None
+    return (improvement.change > 0) - (improvement.change < 0)
+
+
+def compare_checks(main: Improvement | None, checks: list[Check]) -> list[str]:
+    """Whether the checks point the same way as the main result, and what that means."""
+    main_direction = direction(main)
+    if main_direction is None:
+        if main is not None and main.nothing_new:
+            return [
+                "The signals changed nothing in the main result, so there is nothing to compare "
+                "the checks with."
+            ]
+        return ["The main result has too few calls, so the checks cannot be compared with it yet."]
+    directions = [d for check in checks if (d := direction(check.improvement)) is not None]
+    if not directions:
+        return [
+            "None of the checks can be compared with the main result yet: each has too few "
+            "calls, or no call that only the signals avoided."
+        ]
+    missing = len(checks) - len(directions)
+    return [
+        f"Checks that point the same way as the main result: {directions.count(main_direction)} "
+        f"of the {len(directions)} that can be compared"
+        + (f"; {missing} cannot yet." if missing else "."),
+        "The same way means that the change in spread is on the same side of zero. An interval "
+        "that includes zero still shows no difference.",
+    ]
+
+
+def show_checks(report: Report) -> None:
+    if not report.checks:
+        return
+    st.markdown("**The same question, checked more strictly**")
+    comparison, *meaning = compare_checks(
+        report.improvement("all", report.main_days), report.checks
+    )
+    st.markdown(comparison)
+    st.table(
+        [
+            {
+                "Check": check.title,
+                "What changes": check.changes,
+                "Calls": check.calls,
+                "Avoided only by the signals": check.improvement.newly_avoided,
+                **change_cells(check.improvement),
+            }
+            for check in report.checks
+        ],
+        hide_index=True,
+    )
+    st.caption(
+        " ".join(
+            [
+                *meaning,
+                "Each check changes one thing about the main question. The checks were added on "
+                "2026-12-25, after a first result had been seen, and do not replace the main "
+                "result.",
+            ]
+        )
+    )
+
+
 def show_in_time(report: Report) -> None:
     """The result of the calls somebody could have acted on, when it differs from the main one."""
     if len({call.in_time for call in report.measured}) == 2:
@@ -326,6 +444,7 @@ def show_main(report: Report) -> None:
         "Spread: the average return of the kept calls minus that of the avoided calls, each "
         "relative to its peers. Above zero, the rule avoided the weaker shares."
     )
+    show_checks(report)
 
     st.markdown("**Each rule on its own**")
     results = [
@@ -409,16 +528,7 @@ def show_more(report: Report) -> None:
             [
                 {
                     "Calls": title,
-                    "Change in spread": (
-                        NOTHING_NEW
-                        if improvement.nothing_new
-                        else points(improvement.change if improvement.enough_calls else None)
-                    ),
-                    "95% interval": (
-                        "–"
-                        if improvement.nothing_new
-                        else interval(improvement.low, improvement.high)
-                    ),
+                    **change_cells(improvement),
                     "Newly avoided": improvement.newly_avoided,
                 }
                 for title, improvement in others
@@ -458,14 +568,24 @@ def show_definitions(report: Report) -> None:
   industry over the same trading days.{main}
 - **Fed or inflation weeks:** calls with a Fed decision or a consumer price report between
   the announcement and the end of the main measure. The others are quiet.
-- **Published numbers** (the baseline): earnings per share against the estimate, the outlook in
-  the earnings release, and the share's reaction around the announcement. That
-  reaction is never counted as a result.
-- **Numbers + signals:** the same, with the caution score from the call added.
+- **Published numbers** (the baseline): avoids a call when at least two of these three warn:
+  earnings per share below the estimate, an outlook lowered in the earnings release, and a share
+  that did worse than its peers from the last close before the announcement to the entry. A
+  missing estimate is no warning. That reaction is never counted as a result.
+- **Signals only:** avoids a call with a score of 2 or more. The score adds up the signals that
+  are new in the call: guidance cut 3, customer delay 2, milestone delay 2, funding pressure 2,
+  cautious tone 1.
+- **Numbers + signals:** avoids a call that either of the two avoids.
+- **Checks:** the reaction-only baseline avoids a call when the share did worse than its peers
+  from the last close before the announcement to the entry. Without announcing peers leaves out
+  those that announced from the announcement to the exit day. Beta is measured on daily returns
+  over the 120 trading days before the announcement. A call that a check cannot measure is left
+  out of that check only.
 - **Trading cost** of buying and selling one share position: 0.05% plus twice the daily
   volatility times the square root of the position divided by the daily dollar volume, both from
   the 20 trading days before the announcement.
 - **Fixed in advance:** the score's weights and threshold were set before any result was seen.
+  The checks were not: they came after a first result.
 """
         )
 
