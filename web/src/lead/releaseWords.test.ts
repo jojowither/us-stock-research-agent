@@ -63,7 +63,7 @@ test.each(["raised", "maintained", "lowered"] as const)("an outlook that is %s",
 test.each(["new_period", "raised"] as const)("an outlook without a figure, %s", (outlook) => {
   // For margins, or in words only.
   expect(words(outlookLines(read({ outlook }))).slice(1)).toEqual([
-    "It gives no revenue or EPS figure for the next quarter or the year.",
+    "No revenue or EPS figure was found for the next quarter or the year.",
   ]);
 });
 
@@ -79,7 +79,7 @@ test("from a reported revenue of zero there is no percentage, which is not unkno
 test("no outlook at all and one that is not known are different answers", () => {
   expect(words(outlookLines(read({ outlook: "none" })))).toEqual([
     "none",
-    "The release gives no outlook.",
+    "No outlook was found in the release.",
   ]);
   expect(words(outlookLines(nothingReleased))).toEqual([
     "not known",
@@ -127,7 +127,7 @@ test.each([
   expect(words(epsLines(eps, release))).toEqual([
     "-0.12",
     "below the estimate of -0.10, both from Alpha Vantage",
-    "The company’s own: GAAP -0.15, non-GAAP -0.12",
+    "The company’s own, as a model read them: GAAP -0.15, non-GAAP -0.12",
     basis,
   ]);
 });
@@ -140,12 +140,12 @@ test("without a reported figure and its estimate the page does not say why", () 
   ]);
 });
 
-test("a refused EPS is not known, and another one is not in the release", () => {
+test("a refused EPS is not known, and another one is none found in the release", () => {
   const own = (release: ReleaseNumbers) => words(epsLines(null, release)).at(-1);
   expect(own(read({ eps_gaap: gaap, refused: ["eps_non_gaap"] }))).toBe(
-    "The company’s own: GAAP -0.15, non-GAAP not known",
+    "The company’s own, as a model read them: GAAP -0.15, non-GAAP not known",
   );
   expect(own(read({ eps_gaap: gaap }))).toBe(
-    "The company’s own: GAAP -0.15, non-GAAP not in the release",
+    "The company’s own, as a model read them: GAAP -0.15, non-GAAP none found in the release",
   );
 });

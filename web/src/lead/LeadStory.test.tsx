@@ -407,7 +407,7 @@ test("the earlier fiscal quarters are closed at first and hold everything about 
   expect(within(one).getByRole("link").getAttribute("href")).toBe("/?company=KAT&quarter=2026Q3");
   expect(one.textContent).toContain("Read without the previous call,");
   expect(within(one).getByText("Lowered: cash flow")).toBeTruthy();
-  expect(number("Outlook in the release", one)).toBe("noneThe release gives no outlook.");
+  expect(number("Outlook in the release", one)).toBe("noneNo outlook was found in the release.");
   expect(
     within(one)
       .getAllByRole("heading", { level: 4 })

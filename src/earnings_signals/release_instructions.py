@@ -10,8 +10,8 @@ from importlib.resources import files
 from pydantic import BaseModel, Field
 
 # Raise it with every change of `release_quotes`, `release_text` or `release_reader` that keeps or
-# refuses other figures than before: the releases are then read again, as after a change of the
-# instructions.
+# refuses other figures than before, or that fixes an error a release failed with: the releases,
+# those given up included, are then read again, as after a change of the instructions.
 CHECKS_VERSION = 2
 
 

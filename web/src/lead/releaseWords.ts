@@ -71,7 +71,7 @@ const COMPARED: Partial<Record<ReleaseNumbers["outlook"], string>> = {
 /** The first line is the state; `none` and `not known` are different answers. */
 export function outlookLines(release: ReleaseNumbers): Line[] {
   const { outlook, next_quarter, year, refused, read_at } = release;
-  if (outlook === "none") return ["none", "The release gives no outlook."];
+  if (outlook === "none") return ["none", "No outlook was found in the release."];
   const figures = [
     ...expected(next_quarter, "next_quarter", refused),
     // Beside the quarter it follows from.
@@ -83,7 +83,7 @@ export function outlookLines(release: ReleaseNumbers): Line[] {
     if (read_at == null) return [compared, "Its figures have not been read."];
     if (figures.length > 0) return [compared, ...figures];
     // It is about margins, or in words only.
-    return [compared, "It gives no revenue or EPS figure for the next quarter or the year."];
+    return [compared, "No revenue or EPS figure was found for the next quarter or the year."];
   }
   if (next_quarter || year) {
     return ["given", "Whether it was raised or lowered is not known.", ...figures];
@@ -118,10 +118,10 @@ export function epsLines(
     return [...lines, "The company’s own figures: not known, without a reading of its release"];
   }
   const own = (figure: typeof eps_gaap, name: Refused) =>
-    figure?.value ?? (refused.includes(name) ? NOT_KNOWN : "not in the release");
+    figure?.value ?? (refused.includes(name) ? NOT_KNOWN : "none found in the release");
   return [
     ...lines,
-    `The company’s own: GAAP ${own(eps_gaap, "eps_gaap")}, non-GAAP ${own(eps_non_gaap, "eps_non_gaap")}`,
+    `The company’s own, as a model read them: GAAP ${own(eps_gaap, "eps_gaap")}, non-GAAP ${own(eps_non_gaap, "eps_non_gaap")}`,
     ...(eps ? [BASIS[eps_basis]] : []),
   ];
 }
