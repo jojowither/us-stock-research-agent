@@ -4,7 +4,7 @@ the score says how far the readings can be trusted (ADR 0008)."""
 import argparse
 import random
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,16 +21,14 @@ from earnings_signals.readings import (
     chosen_call_readings,
     find_release,
     find_transcript,
-    require_tables,
+    from_database,
     stored_calls,
     valid_quarter,
 )
 from earnings_signals.signals import CallReading, CallSignal, Evidence, OutlookItem, SignalKind
-from stock_agent import db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
 from stock_agent.passing import Failure
-from stock_agent.settings import DatabaseSettings, explain
 
 # Relative to the working directory, as for stock-judge-calibrate: run from a checkout's root,
 # where git ignores local/ (the sheet quotes transcripts).
@@ -161,7 +159,7 @@ def _export(labels: Path, count: int, quarter: FiscalQuarter | None, force: bool
         raise Failure("--count must be at least 1", setup=True)
     if labels.exists() and not force:
         _refuse_to_lose_labels(labels)
-    chosen = _from_database(lambda conn: _sample(conn, count, quarter))
+    chosen = from_database(lambda conn: _sample(conn, count, quarter), "list the readings")
     try:
         (labels.parent / CALLS_FOLDER).mkdir(parents=True, exist_ok=True)
         for reading, text in chosen:
@@ -217,23 +215,6 @@ def _sample(
             "`uv run signals-read`"
         )
     return [(reading, _call_texts(conn, reading)) for reading in choose(readings, count)]
-
-
-def _from_database[T](query: Callable[[psycopg.Connection], T]) -> T:
-    """What `query` reads; raises Failure when it cannot."""
-    try:
-        settings = DatabaseSettings()
-    except ValidationError as error:
-        problems = "; ".join(explain(problem) for problem in error.errors())
-        raise Failure(problems, setup=True) from None
-    try:
-        with db.connect(settings.database_url) as conn:
-            require_tables(conn)
-            return query(conn)
-    except db.DatabaseUnreachable as error:
-        raise Failure(str(error), setup=True) from error
-    except psycopg.Error as error:
-        raise Failure(f"the database could not list the readings ({first_line(error)})") from error
 
 
 def _texts_path(labels: Path, reading: CallReading) -> Path:
@@ -355,7 +336,7 @@ def _score(labels: Path) -> None:
         calls = load_sheet(labels)
     except ValueError as error:
         raise Failure(str(error), setup=True) from error
-    _from_database(lambda conn: _print_and_keep(conn, calls))
+    from_database(lambda conn: _print_and_keep(conn, calls), "list the readings")
 
 
 def _print_and_keep(conn: psycopg.Connection, calls: Sequence[LabelledCall]) -> None:

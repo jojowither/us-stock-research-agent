@@ -3,6 +3,7 @@ what they were made with. Loads neither the model nor tracing, unlike `reading`.
 
 import hashlib
 import json
+from collections.abc import Callable
 from importlib.resources import files
 from typing import Any, Self
 
@@ -38,7 +39,10 @@ from earnings_signals.signals import (
     Guidance,
     OutlookItem,
 )
+from stock_agent import db
+from stock_agent.error_text import first_line
 from stock_agent.passing import Failure
+from stock_agent.settings import DatabaseSettings, explain
 
 QUARTER = TypeAdapter(FiscalQuarter)
 # The fields of a Call Signal that only help a reader check it.
@@ -123,6 +127,27 @@ def require_tables(conn: psycopg.Connection) -> None:
             "the earnings tables do not exist yet; run `uv run signals-ingest-announcements` first",
             setup=True,
         )
+
+
+def from_database[T](
+    query: Callable[[psycopg.Connection], T], doing: str, *, read_only: bool = False
+) -> T:
+    """What `query` gives, committed. Raises Failure when it cannot; `doing` says what failed, as
+    in "the database could not list the readings"."""
+    try:
+        settings = DatabaseSettings()
+    except ValidationError as error:
+        problems = "; ".join(explain(problem) for problem in error.errors())
+        raise Failure(problems, setup=True) from None
+    try:
+        with db.connect(settings.database_url) as conn:
+            conn.read_only = read_only
+            require_tables(conn)
+            return query(conn)
+    except db.DatabaseUnreachable as error:
+        raise Failure(str(error), setup=True) from error
+    except psycopg.Error as error:
+        raise Failure(f"the database could not {doing} ({first_line(error)})") from error
 
 
 def stored_calls(conn: psycopg.Connection, quarter: FiscalQuarter | None) -> list[StoredCall]:

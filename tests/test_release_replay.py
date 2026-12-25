@@ -207,7 +207,7 @@ def test_the_database_is_only_read(database, path, monkeypatch):
     save(database, **FOUND)
     may_write = []
     monkeypatch.setattr(
-        "earnings_signals.release_replay.require_tables",
+        "earnings_signals.readings.require_tables",
         lambda conn: may_write.append(not conn.read_only),
     )
 
@@ -259,6 +259,20 @@ def test_an_unreachable_database_is_one_line(path, monkeypatch, capsys):
     assert main(["export"], path=path) == 2
     err = capsys.readouterr().err
     assert err.startswith("signals-replay-releases: ")
+    assert err.count("\n") == 1
+
+
+@pytest.mark.parametrize("arguments", [["export"], []])
+def test_a_database_that_cannot_be_read_is_one_line(database, path, capsys, arguments):
+    save(database, revenue=FOUND["revenue"])
+    main(["export"], path=path)
+    with psycopg.connect(database) as conn:
+        conn.execute("ALTER TABLE earnings.release_reading_log DROP COLUMN reading")
+    capsys.readouterr()
+
+    assert main(arguments, path=path) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("signals-replay-releases: the database could not list the readings (")
     assert err.count("\n") == 1
 
 
