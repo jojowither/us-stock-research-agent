@@ -9,6 +9,7 @@ import { findLead } from "./lead/leadCall";
 import { NoStory } from "./lead/NoStory";
 import { AllCalls } from "./list/AllCalls";
 import { Controls } from "./list/Controls";
+import { NO_FILTER } from "./list/shown";
 import { useListings } from "./listings";
 import { Masthead } from "./Masthead";
 import { ScoreMeaning } from "./ScoreMeaning";
@@ -21,12 +22,13 @@ export function App() {
   const named = group === choices.group ? choices : { company: null, quarter: null };
   const lead = listings && findLead(named, listings);
 
-  const chosenHere = useRef(false);
-  // After each render, since the story of the chosen call is only there then.
+  const goAfter = useRef<"lead-title" | "list-title" | null>(null);
+  // After each render, since what was chosen is only there then.
   useEffect(() => {
-    if (!chosenHere.current || !lead || lead.state === "looking") return;
-    chosenHere.current = false;
-    goTo("lead-title");
+    const heading = goAfter.current;
+    if (heading === null || !lead || (heading === "lead-title" && lead.state === "looking")) return;
+    goAfter.current = null;
+    goTo(heading);
   });
   // While another group is on its way, a call chosen from the old lists goes back to its group.
   const of = (company: string, quarter: string) => ({
@@ -37,7 +39,7 @@ export function App() {
   const links: StoryLinks = {
     address: (ticker, quarter) => addressOf({ ...choices, ...of(ticker, quarter) }),
     open: (ticker, quarter) => {
-      chosenHere.current = true;
+      goAfter.current = "lead-title";
       choose(of(ticker, quarter));
     },
   };
@@ -57,8 +59,8 @@ export function App() {
                 leading={lead.state === "call" ? lead.call : null}
                 links={links}
                 showAll={() => {
-                  choose({ quarters: "flagged" });
-                  goTo("list-title");
+                  goAfter.current = "list-title";
+                  choose({ ...NO_FILTER, quarters: "flagged" });
                 }}
               />
             );

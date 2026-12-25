@@ -74,13 +74,18 @@ export function Filters({ listing, choices, choose, shown }: FiltersProps) {
             }
           >
             {industry === null ? "All" : readable(industry)}{" "}
-            <span className="read-count" aria-hidden="true">
-              {companies - unread}/{companies}
-              {industry === null && " read"}
-            </span>
-            <span className="unseen">
-              {companies - unread} of {companies} read
-            </span>
+            {/* They count newest calls, also in an answer that lists others. */}
+            {listing.quarters === "newest" && (
+              <>
+                <span className="read-count" aria-hidden="true">
+                  {companies - unread}/{companies}
+                  {industry === null && " read"}
+                </span>
+                <span className="unseen">
+                  {companies - unread} of {companies} read
+                </span>
+              </>
+            )}
           </button>
         ))}
       </fieldset>

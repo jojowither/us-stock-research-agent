@@ -1,6 +1,8 @@
-/** Whether a reading was In Time. The API decides it; the page only says how late a backtest was. */
+/** Whether a reading was In Time. The API decides it; the page only says how late a backtest was,
+ * and whether there is still time to act on a reading that was not. */
 
 import type { PublishedNumbers } from "./api/api";
+import { timeLeft } from "./time";
 
 export interface ReadAt {
   read_at: string | null;
@@ -22,16 +24,19 @@ function late({ read_at, published: { deadline } }: ReadAt): string | null {
 }
 
 /** "Backtest: read 6 days after the deadline"; null for a call that is not read. */
-export function timeliness(call: ReadAt): string | null {
+export function timeliness(call: ReadAt, now: Date): string | null {
   if (call.read_at === null) return null;
   if (call.in_time === null) return "Not known whether in time";
-  if (call.in_time) return "In time";
+  if (call.in_time) {
+    const { deadline } = call.published;
+    return deadline ? `In time, ${timeLeft(deadline, now) ?? "deadline passed"}` : "In time";
+  }
   const time = late(call);
   return time ? `Backtest: read ${time} after the deadline` : "Backtest";
 }
 
 /** The same for a row of a list: "Backtest, 6 days late". */
-export function timelinessInShort(call: ReadAt): string | null {
+export function timelinessInShort(call: ReadAt, now: Date): string | null {
   const time = call.in_time === false ? late(call) : null;
-  return time ? `Backtest, ${time} late` : timeliness(call);
+  return time ? `Backtest, ${time} late` : timeliness(call, now);
 }

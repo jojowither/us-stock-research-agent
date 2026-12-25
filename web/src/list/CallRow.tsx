@@ -29,6 +29,8 @@ export function CallRow({ call, weights, leads, links, now, showCost }: CallRowP
       <th scope="row">
         <CallLink ticker={call.ticker} quarter={call.fiscal_quarter} links={links} leads={leads}>
           {call.name}
+          {/* A Company can have several rows. */}
+          <span className="unseen">, {call.fiscal_quarter}</span>
         </CallLink>{" "}
         <small>
           {call.ticker}, {readable(call.industry)}
@@ -45,7 +47,7 @@ export function CallRow({ call, weights, leads, links, now, showCost }: CallRowP
             and {more} more new {more === 1 ? "signal" : "signals"}{" "}
           </span>
         )}
-        <small>{stateBeside(call)}</small>
+        <small>{stateBeside(call, now)}</small>
         {call.previous_flagged && (
           <>
             {" "}
@@ -62,10 +64,10 @@ export function CallRow({ call, weights, leads, links, now, showCost }: CallRowP
 }
 
 /** The state next to the headline, which already says what an unread call waits for. */
-function stateBeside(call: ListedCall): string {
+function stateBeside(call: ListedCall, now: Date): string {
   switch (call.state) {
     case "read":
-      return `${call.flagged ? "Flagged. " : ""}${timelinessInShort(call) ?? "Read"}`;
+      return `${call.flagged ? "Flagged. " : ""}${timelinessInShort(call, now) ?? "Read"}`;
     case "older_format":
       return "To be read again";
     case "waiting_for_transcript":

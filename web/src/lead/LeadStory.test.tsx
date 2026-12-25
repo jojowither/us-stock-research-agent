@@ -67,7 +67,7 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
 }
 
 const SOURCE = "Alpha Vantage";
-const OWN_UNREAD = "The company’s own figures: not known, its release has not been read for them.";
+const OWN_UNREAD = "The company’s own figures: not known, without a reading of its release";
 
 const slice = { height: 0.5, long_speech: false, new_warning: false };
 const shapeWith = (...marked: number[]) => ({
@@ -228,7 +228,7 @@ test("an unread call says what it waits for, has no score and keeps its numbers"
     `-0.12below the estimate of -0.10, both from ${SOURCE}${OWN_UNREAD}`,
   );
   expect(number("Outlook in the release")).toBe(
-    "not knownThe release has not been read for its outlook.",
+    "not knownThere is no reading of a release for this call.",
   );
   expect(document.querySelector(".timely")).toBeNull();
   expect(await screen.findByText("Nothing is marked, because the call is not read.")).toBeTruthy();
@@ -246,7 +246,7 @@ test("the published numbers are in words", async () => {
   expect(number("Entry day")).toBe("Wed 27 Jan 2027at the close");
   expect(number("Previous score")).toBe("not known");
   expect(number("Share’s reaction")).toBe(
-    "-6.25%+1.50% against its peersOpening gap: not knownFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027",
+    "-6.25%+1.50% against its peersOpening gap: none known for this releaseFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027",
   );
   expect(number("Trading cost")).toBe(
     "0.82%for USD 250,000, which is 3.3% of the median daily volume",
@@ -266,7 +266,7 @@ test("what is not known is said in words", () => {
     expect([label, number(label)]).toEqual([label, "not known"]);
   }
   expect(number("Earnings per share")).toBe(
-    `not known${SOURCE} has no figure stored.${OWN_UNREAD}`,
+    `not knownNo reported figure with an estimate is known for this announcement.${OWN_UNREAD}`,
   );
   expect(document.querySelector(".numbers")?.textContent).not.toMatch(/(^|\D)0(\D|$)/);
 });
@@ -294,7 +294,7 @@ test.each<[string, Partial<PublishedNumbers>, string, string]>([
     "too few peers and reported earlier",
     { reaction: 2, reaction_vs_peers: null, reported_earlier: true },
     "Share’s reaction",
-    "+2.00%not known against its peers, fewer than 5 peers with pricesOpening gap: not knownFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027The results were reported on an earlier day than the SEC accepted the release, so this may miss the first move.",
+    "+2.00%not known against its peers, fewer than 5 peers with pricesOpening gap: none known for this releaseFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027The results were reported on an earlier day than the SEC accepted the release, so this may miss the first move.",
   ],
 ])("a number: %s", (_, changes, label, words) => {
   show(listedCall({ published: { ...published, ...changes } }));
@@ -520,9 +520,10 @@ test.each([
   expect(getComputedStyle(screen.getByText("4")).color).toBe(colour);
 });
 
-test("the score says whether its reading was in time", () => {
-  show(listedCall());
-  expect(document.querySelector(".lead-score")?.textContent).toContain("In time");
+test("the score says whether its reading was in time, and whether time is left", () => {
+  vi.useFakeTimers({ now: new Date("2027-01-27T13:00:00Z"), toFake: ["Date"] });
+  show(listedCall({ published }));
+  expect(document.querySelector(".lead-score")?.textContent).toContain("In time, 8 h left");
   expect(document.querySelector(".in-time")).not.toBeNull();
 });
 

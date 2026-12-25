@@ -54,7 +54,26 @@ test.each(["raised", "maintained", "lowered"] as const)("an outlook that is %s",
     "2027: revenue USD 180 million",
   ]);
   // The Call Reading knows this without a Release Reading.
-  expect(words(outlookLines({ ...nothingReleased, outlook }))).toEqual([outlook]);
+  expect(words(outlookLines({ ...nothingReleased, outlook }))).toEqual([
+    outlook,
+    "Its figures have not been read.",
+  ]);
+});
+
+test.each(["new_period", "raised"] as const)("an outlook without a figure, %s", (outlook) => {
+  // For margins, or in words only.
+  expect(words(outlookLines(read({ outlook }))).slice(1)).toEqual([
+    "It gives no revenue or EPS figure for the next quarter or the year.",
+  ]);
+});
+
+test("from a reported revenue of zero there is no percentage, which is not unknown", () => {
+  const zero = { value: "0", quote };
+  const lines = words(outlookLines(read({ outlook: "new_period", next_quarter, revenue: zero })));
+  expect(lines).toContain(
+    "The revenue just reported is zero, so the difference has no percentage.",
+  );
+  expect(lines.join()).not.toContain("not known");
 });
 
 test("no outlook at all and one that is not known are different answers", () => {
@@ -64,7 +83,7 @@ test("no outlook at all and one that is not known are different answers", () => 
   ]);
   expect(words(outlookLines(nothingReleased))).toEqual([
     "not known",
-    "The release has not been read for its outlook.",
+    "There is no reading of a release for this call.",
   ]);
   expect(words(outlookLines(read()))).toEqual([
     "not known",
@@ -110,6 +129,14 @@ test.each([
     "below the estimate of -0.10, both from Alpha Vantage",
     "The company’s own: GAAP -0.15, non-GAAP -0.12",
     basis,
+  ]);
+});
+
+test("without a reported figure and its estimate the page does not say why", () => {
+  expect(words(epsLines(null, nothingReleased))).toEqual([
+    "not known",
+    "No reported figure with an estimate is known for this announcement.",
+    "The company’s own figures: not known, without a reading of its release",
   ]);
 });
 

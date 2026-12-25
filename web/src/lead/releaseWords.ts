@@ -46,7 +46,11 @@ function expected(
 
 function difference({ next_quarter_change, next_quarter, revenue }: ReleaseNumbers): Line[] {
   if (next_quarter_change == null) {
-    return next_quarter?.revenue ? ["Difference to the revenue just reported: not known"] : [];
+    if (!next_quarter?.revenue) return [];
+    if (revenue && Number(revenue.value) === 0) {
+      return ["The revenue just reported is zero, so the difference has no percentage."];
+    }
+    return ["Difference to the revenue just reported: not known"];
   }
   const reported = revenue
     ? `the ${usd(revenue.value)} just reported`
@@ -75,14 +79,19 @@ export function outlookLines(release: ReleaseNumbers): Line[] {
     ...expected(year, "year", refused),
   ];
   const compared = COMPARED[outlook];
-  if (compared) return [compared, ...figures];
+  if (compared) {
+    if (read_at == null) return [compared, "Its figures have not been read."];
+    if (figures.length > 0) return [compared, ...figures];
+    // It is about margins, or in words only.
+    return [compared, "It gives no revenue or EPS figure for the next quarter or the year."];
+  }
   if (next_quarter || year) {
     return ["given", "Whether it was raised or lowered is not known.", ...figures];
   }
   return [
     NOT_KNOWN,
     read_at == null
-      ? "The release has not been read for its outlook."
+      ? "There is no reading of a release for this call."
       : "The reading of the release does not settle it.",
     ...figures,
   ];
@@ -102,12 +111,11 @@ export function epsLines(
   release: ReleaseNumbers,
 ): Line[] {
   const { eps_gaap, eps_non_gaap, eps_basis, refused, read_at } = release;
-  const lines: Line[] = eps ? againstEstimate(eps) : [NOT_KNOWN, `${SOURCE} has no figure stored.`];
+  const lines: Line[] = eps
+    ? againstEstimate(eps)
+    : [NOT_KNOWN, "No reported figure with an estimate is known for this announcement."];
   if (read_at == null) {
-    return [
-      ...lines,
-      "The company’s own figures: not known, its release has not been read for them.",
-    ];
+    return [...lines, "The company’s own figures: not known, without a reading of its release"];
   }
   const own = (figure: typeof eps_gaap, name: Refused) =>
     figure?.value ?? (refused.includes(name) ? NOT_KNOWN : "not in the release");

@@ -16,17 +16,19 @@ export const industryIn = ({ industries }: LatestCalls, { industry }: Choices) =
 /** One in an older format was read, so reading new calls would not help it. */
 const isUnread = ({ state }: ListedCall) => state !== "read" && state !== "older_format";
 
-/** The reaction against the Peers, or against the Watch Group where there are too few. */
-export const comparison = ({ published }: ListedCall) =>
-  published.reaction_vs_peers ?? published.reaction_vs_watch_group ?? null;
-
 const VALUES: Record<Sort, (call: ListedCall) => number | null> = {
   announced: (call) => (call.announced_at === null ? null : Date.parse(call.announced_at)),
   score: (call) => call.caution_score,
   reaction: (call) => call.published.reaction ?? null,
-  comparison,
+  // Against the Peers, or against the Watch Group where there are too few of them.
+  comparison: ({ published }) =>
+    published.reaction_vs_peers ?? published.reaction_vs_watch_group ?? null,
   cost: (call) => call.published.trading_cost?.percent ?? null,
 };
+
+/** The two comparisons do not mean the same, so they are never ranked against each other. */
+const isLesser = ({ published }: ListedCall, sort: Sort) =>
+  sort === "comparison" && published.reaction_vs_peers == null;
 
 /** Calls without a value come last in both directions; equal ones keep the API's order. */
 export function sorted(calls: ListedCall[], { sort, rising }: Pick<Choices, "sort" | "rising">) {
@@ -35,7 +37,11 @@ export function sorted(calls: ListedCall[], { sort, rising }: Pick<Choices, "sor
     (one): one is { call: ListedCall; value: number } => one.value !== null,
   );
   return [
-    ...known.toSorted((a, b) => (rising ? a.value - b.value : b.value - a.value)),
+    ...known.toSorted(
+      (a, b) =>
+        Number(isLesser(a.call, sort)) - Number(isLesser(b.call, sort)) ||
+        (rising ? a.value - b.value : b.value - a.value),
+    ),
     ...valued.filter(({ value }) => value === null),
   ].map(({ call }) => call);
 }

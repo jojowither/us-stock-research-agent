@@ -66,11 +66,18 @@ const older = listedCall({
 
 const list = () => screen.getByRole("region", { name: "All calls" });
 const rows = () => within(list()).queryAllByRole("row").slice(1);
-const companies = () => rows().map((row) => within(row).getByRole("link").textContent);
+const companies = () =>
+  rows().map((row) =>
+    within(row)
+      .getByRole("link")
+      .textContent?.replace(/, \d{4}Q\d$/, ""),
+  );
 const cells = (row: HTMLElement | undefined) =>
   [...(row?.children ?? [])].map((cell) => cell.textContent);
 const button = (name: string | RegExp) => within(list()).getByRole("button", { name });
-const link = (name: string) => within(list()).getByRole("link", { name });
+/** The CSV, or the row of a Company by its name and quarter. */
+const link = (name: string, quarter = "2026Q4") =>
+  within(list()).getByRole("link", { name: name.includes("CSV") ? name : `${name}, ${quarter}` });
 
 async function open(address = "/", changes: Partial<LatestCalls> = {}) {
   window.history.replaceState(null, "", address);
@@ -113,15 +120,15 @@ test("each Company has a row, in the order of the API", async () => {
   expect(rows().map(cells)).toEqual([
     [
       "2",
-      "Flagged Flyer FLAG, eVTOL",
+      "Flagged Flyer, 2026Q4 FLAG, eVTOL",
       "Tue 26 Jan 2027 2026Q4",
-      "Milestone delay, new in this call Flagged. In time",
+      "Milestone delay, new in this call Flagged. In time, 8 h left",
       "8 h left",
       "-6.50% -4.26% vs peers Over 2 days ",
     ],
     [
       "–No score yet",
-      "Waiting Wing WAIT, eVTOL",
+      "Waiting Wing, 2026Q4 WAIT, eVTOL",
       "Tue 26 Jan 2027 2026Q4",
       "Waits for its transcript Asked once, on 27 January 2027; the source had none.",
       "–Not known",
@@ -129,15 +136,15 @@ test("each Company has a row, in the order of the API", async () => {
     ],
     [
       "0",
-      "Quiet Orbit QUIET, Space",
+      "Quiet Orbit, 2026Q4 QUIET, Space",
       "Mon 25 Jan 2027 2026Q4",
-      "No warning in this call In time",
+      "No warning in this call In time, deadline passed",
       "Passed",
       "–Not known ",
     ],
     [
       "–No score yet",
-      "Old Rocket OLD, Space",
+      "Old Rocket, 2026Q4 OLD, Space",
       "Unknown 2026Q4",
       "Older format To be read again",
       "–Not known",
@@ -392,8 +399,8 @@ test("a row says how many more new signals the call has", async () => {
     ],
   });
   expect(rows().map((row) => cells(row)[3])).toEqual([
-    "Milestone delay, new in this call and 2 more new signals Flagged. In time",
-    "Milestone delay, new in this call and 1 more new signal In time",
+    "Milestone delay, new in this call and 2 more new signals Flagged. In time, 8 h left",
+    "Milestone delay, new in this call and 1 more new signal In time, deadline passed",
     "Milestone delay, already known Not known whether in time",
   ]);
 });
@@ -429,6 +436,14 @@ test("the list can hold every read quarter or the flagged ones, and says so in t
   expect(window.location.search).toBe("?quarters=read");
   expect(companies()).toEqual(["Flagged Flyer", "Quiet Orbit", "Quiet Orbit", "Quiet Orbit"]);
   expect(quartersShown()).toEqual(["2026Q4", "2026Q4", "2026Q3", "2026Q2"]);
+  // Three rows of one Company, told apart by their links alone.
+  expect(link("Quiet Orbit", "2026Q3").getAttribute("href")).toContain("quarter=2026Q3");
+  // The counts are about the newest calls, so they would not fit this list.
+  const industries = within(list()).getByRole("group", { name: "Industry" });
+  const names = within(industries)
+    .getAllByRole("button")
+    .map((one) => one.textContent?.trim());
+  expect(names).toEqual(["All", "eVTOL", "Space"]);
   expect(cells(rows()[2])[3]).toBe(
     "Milestone delay, new in this call Flagged. Backtest, 84 days late",
   );
@@ -499,7 +514,7 @@ test("the newest flagged calls of any quarter stand under the headline and open 
   const strip = await screen.findByRole("region", { name: "Newest flagged calls" });
   const items = within(strip).getAllByRole("listitem");
   expect(items.map((item) => item.textContent)).toEqual([
-    "Caution score 2Flagged Flyer, 2026Q4FLAG 2026Q4, announced Tue 26 Jan 2027Milestone delayIn time",
+    "Caution score 2Flagged Flyer, 2026Q4FLAG 2026Q4, announced Tue 26 Jan 2027Milestone delayIn time, 8 h left",
     "Caution score 3Quiet Orbit, 2026Q3QUIET 2026Q3, announced Tue 27 Oct 2026Milestone delayBacktest, 84 days late",
   ]);
   expect(within(strip).queryByRole("button")).toBeNull();
@@ -519,7 +534,12 @@ test("the newest flagged calls of any quarter stand under the headline and open 
   expect(link("Quiet Orbit").getAttribute("aria-current")).toBeNull();
 });
 
-test("more than five flagged calls are five and a way to the rest", async () => {
+test("more than five flagged calls are five and a way to all of them, whatever is filtered", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "/?industry=evtol&since=2028-01-01&unread=1&search=x&sort=cost",
+  );
   const many = Array.from({ length: 7 }, (_, i) => ({ ...flagged, ticker: `F${i}` }));
   stubApi((path, query) =>
     path === "/signals/calls"
@@ -529,8 +549,14 @@ test("more than five flagged calls are five and a way to the rest", async () => 
   render(<App />);
   const strip = await screen.findByRole("region", { name: "Newest flagged calls" });
   await vi.waitFor(() => expect(within(strip).getAllByRole("listitem")).toHaveLength(5));
+  // The page moves once the new list is there, or it could end at the wrong place.
+  let rowsThen = 0;
+  scrolled.mockImplementation(() => {
+    rowsThen = rows().length;
+  });
   fireEvent.click(within(strip).getByRole("button", { name: "All 7 flagged calls" }));
-  expect(window.location.search).toBe("?quarters=flagged");
+  expect(rowsThen).toBe(7);
+  expect(window.location.search).toBe("?quarters=flagged&sort=cost");
   expect(rows()).toHaveLength(7);
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "All calls" }));
 });
@@ -614,8 +640,6 @@ test.each([
   ["announced", ["HIGH", "MID", "LOW"]],
   ["score", ["HIGH", "MID", "LOW"]],
   ["reaction", ["HIGH", "MID", "LOW"]],
-  // Against peers, or against the Watch Group where there are too few.
-  ["comparison", ["LOW", "MID", "HIGH"]],
   ["cost", ["HIGH", "MID", "LOW"]],
 ])("sorted by %s, a call without a value comes last in both directions", async (sort, falling) => {
   await open("/", { calls: SORTED });
@@ -628,6 +652,15 @@ test.each([
   expect(window.location.search).toBe(
     sort === "announced" ? "?order=rising" : `?sort=${sort}&order=rising`,
   );
+});
+
+test("comparisons with peers come first, then those with the Watch Group, both ways", async () => {
+  const calls = [...SORTED, valued("LOWER", { published: reaction(1, null, -9) })];
+  await open("/?group=watch&sort=comparison", { calls });
+  expect(companies()).toEqual(["MID", "HIGH", "LOW", "LOWER", "NONE"]);
+  fireEvent.click(button(/^Order: /));
+  expect(companies()).toEqual(["HIGH", "MID", "LOWER", "LOW", "NONE"]);
+  expect(list().textContent).toContain("those against peers come first");
 });
 
 test("sorted by cost each row says its cost, and a missing one is not 0", async () => {

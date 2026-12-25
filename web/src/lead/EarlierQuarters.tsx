@@ -1,7 +1,7 @@
 import type { Answer, CompanyCall, LatestCalls } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
 import { Sentence } from "../Sentence";
-import { day, newYorkDate } from "../time";
+import { day, newYorkDate, useNow } from "../time";
 import { timeliness } from "../timeliness";
 import { heaviestFirst } from "./headline";
 import { Numbers } from "./Numbers";
@@ -72,6 +72,7 @@ function Quarter({
   weights: LatestCalls["weights"];
   positionUsd: number;
 }) {
+  const now = useNow();
   const details = { state: "ready", call } as const;
   const announced = call.announced_at ? day(newYorkDate(call.announced_at)) : "not known";
   return (
@@ -83,7 +84,7 @@ function Quarter({
           Caution score {call.caution_score}
           {call.flagged && ", flagged"}
         </span>
-        <span>{timeliness(call)}</span>
+        <span>{timeliness(call, now)}</span>
       </summary>
       <p>
         <CallLink ticker={call.ticker} quarter={call.fiscal_quarter} links={links}>

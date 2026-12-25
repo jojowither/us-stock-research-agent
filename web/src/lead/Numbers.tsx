@@ -137,7 +137,7 @@ function compared(published: PublishedNumbers, group: Group): string {
 
 const openingGap = ({ opening_gap }: PublishedNumbers) =>
   opening_gap == null
-    ? "Opening gap: not known"
+    ? "Opening gap: none known for this release"
     : `Opening gap ${change(opening_gap)}, over before anyone could trade on the news`;
 
 function cost({ trading_cost }: PublishedNumbers, positionUsd: number): string[] {
