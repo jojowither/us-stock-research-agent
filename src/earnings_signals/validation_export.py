@@ -120,6 +120,10 @@ What the hashes prove, and what they do not
 hash of reading_log.csv is the one hash of the content of both reading logs, since that file has a
 hash of each row in them.
 
+The arithmetic does not catch every change. Somebody who changes a value and renews the file's hash
+can pass it with an altered eps_reported, reaction_vs_peers_percent, entry_day or exit_day, as long
+as the call stays avoided or kept. Only an earlier copy of {HASHES} or of the export proves these.
+
 They prove nothing about the time before the export, and nothing if this directory is all you
 have. Whoever holds the database can rewrite rows and hashes together, remove the trigger that
 refuses changes, or insert a reading with an earlier time, and then export again. Only
@@ -293,10 +297,19 @@ def _call_rows(
             "SELECT cik, fiscal_quarter, announced_at, accession_number FROM earnings.announcements"
         )
     }
+
+    def cik_of(ticker: str) -> int:
+        if ticker not in ciks:
+            raise Failure(
+                f"no Company is stored as {ticker} any more, but the newest Validation Report "
+                "names it; run `uv run signals-validate` first"
+            )
+        return ciks[ticker]
+
     calls: list[Row] = []
     peers: list[Row] = []
     for call in sorted(measured, key=lambda call: (call.announced_at, call.ticker)):
-        cik = ciks[call.ticker]
+        cik = cik_of(call.ticker)
         announced_at, accession = announcements.get((cik, call.fiscal_quarter), (None, None))
         # The report does not name the release, and a replaced one has another number.
         if announced_at != call.announced_at:
@@ -335,7 +348,7 @@ def _call_rows(
                 "ticker": call.ticker,
                 "fiscal_quarter": call.fiscal_quarter,
                 "peer_ticker": peer.ticker,
-                "peer_cik": ciks[peer.ticker],
+                "peer_cik": cik_of(peer.ticker),
                 "percent": peer.percent,
             }
             for peer in call.peers

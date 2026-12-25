@@ -236,6 +236,7 @@ def test_every_column_is_described_and_the_limits_of_the_hashes_are_said(validat
     words = " ".join(described.split())
     assert "can rewrite rows and hashes together" in words
     assert "an earlier export kept elsewhere" in words
+    assert "Only an earlier copy of SHA256SUMS or of the export proves these." in words
 
 
 def test_no_word_of_a_call_and_no_price_is_in_the_export(validated, tmp_path):
@@ -546,6 +547,20 @@ def test_an_announcement_replaced_since_the_report_is_not_given_another_number(
     assert error_line(capsys) == (
         f"signals-export: the announcement of {CHIPS[9]} 2026Q2 changed after the newest "
         "Validation Report; run `uv run signals-validate` first"
+    )
+
+
+# The first has a measured call; the second is only a Peer.
+@pytest.mark.parametrize("ticker", [CHIPS[9], CHIPS[24]])
+def test_a_company_renamed_since_the_report_names_the_command_to_run(
+    validated, tmp_path, capsys, ticker
+):
+    validated.execute("UPDATE companies SET ticker = 'RENAMED' WHERE ticker = %s", (ticker,))
+
+    assert validation_export.main([str(tmp_path)]) == 1
+    assert error_line(capsys) == (
+        f"signals-export: no Company is stored as {ticker} any more, but the newest Validation "
+        "Report names it; run `uv run signals-validate` first"
     )
 
 
