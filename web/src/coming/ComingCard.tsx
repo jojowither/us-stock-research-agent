@@ -8,6 +8,7 @@ import { day } from "../time";
 import { askedInWords, change, readable, STATES } from "../words";
 import { ComingDetails, daysInWords, EarlierNote } from "./ComingDetails";
 import { guided } from "./guided";
+import { LastResult } from "./LastResult";
 import { Lines } from "./Lines";
 import { NO_RELEASE } from "./shown";
 
@@ -51,7 +52,11 @@ export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingC
             <Lines lines={["Not known", "The quarter before is not announced either."]} />
           )}
         </Part>
-        <Part name="guided" label={`Guided for ${fiscal_quarter}`}>
+        <Part
+          name="guided"
+          label={`Guided for ${fiscal_quarter}`}
+          below={last_call && <LastResult call={last_call} />}
+        >
           <Lines lines={guided(call).lines} />
         </Part>
         {/* The details have the same ones in a table, with more of each. */}
@@ -76,11 +81,20 @@ export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingC
   );
 }
 
-function Part({ name, label, children }: { name: string; label: string; children: ReactNode }) {
+interface PartProps {
+  name: string;
+  label: string;
+  children: ReactNode;
+  /** More terms of the same part. */
+  below?: ReactNode;
+}
+
+function Part({ name, label, children, below }: PartProps) {
   return (
     <div className={`coming-${name}`}>
       <dt>{label}</dt>
       <dd>{children}</dd>
+      {below}
     </div>
   );
 }

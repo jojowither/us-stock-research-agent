@@ -266,6 +266,100 @@ def test_a_call_reading_of_a_release_replaced_since_says_nothing_about_the_new_o
     assert [call["release"]["outlook"] for call in both()] == ["none"] * 2
 
 
+@pytest.fixture
+def quarter_before(earnings_database, announcement, release_reading):
+    """Store the release of 2027Q2, or of another quarter, and its reading: the next quarter's
+    revenue is expected at 80 to 100."""
+
+    def run(quarter: str = "2027Q2", coming: str = "2027Q3", text: str = "Made up.") -> None:
+        accession = f"0000000001-26-{quarter}"
+        update = {
+            "fiscal_quarter": quarter,
+            "announced_at": announcement.announced_at - timedelta(weeks=13),
+            "accession_number": accession,
+            "release_text": text,
+        }
+        outlook = Outlook(
+            period=coming,
+            revenue=RevenueRange(low=Decimal(80), high=Decimal(100), quote="Made up before."),
+        )
+        read = {
+            "fiscal_quarter": quarter,
+            "release_accession": accession,
+            "gives_outlook": True,
+            "next_quarter": outlook,
+        }
+        with psycopg.connect(earnings_database) as conn:
+            store.save_announcement(conn, 1, announcement.model_copy(update=update))
+            if text.strip():
+                store.save_release_reading(conn, 1, release_reading.model_copy(update=read))
+
+    return run
+
+
+def test_what_came_stands_against_the_outlook_of_the_quarter_before(
+    stored_call, quarter_before, release_reading
+):
+    quarter_before()
+    now = release_reading.model_copy(
+        update={"revenue": RevenueAmount(value=Decimal(99), quote="Made up.")}
+    )
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, now)
+
+    for call in both():
+        assert call["outlook_result"] == {
+            "quarter_before": "2027Q2",
+            "figures": [
+                {
+                    "figure": "revenue",
+                    "expected": {"low": "80", "high": "100", "quote": "Made up before."},
+                    "reported": "99",
+                    "against": "within",
+                    "percent_from_midpoint": pytest.approx(10),
+                    "usd_from_midpoint": None,
+                    "not_compared": None,
+                }
+            ],
+            "not_compared": None,
+        }
+
+
+def test_with_a_quarter_missing_between_nothing_is_compared(stored_call, quarter_before):
+    quarter_before("2027Q1", "2027Q2")
+
+    nothing = {
+        "quarter_before": "2027Q2",
+        "figures": [],
+        "not_compared": "no_release_before",
+    }
+    assert [call["outlook_result"] for call in both()] == [nothing] * 2
+
+    # Dated by its 10-Q: announced, but without a release.
+    quarter_before(text=" \n")
+    assert [call["outlook_result"] for call in both()] == [nothing] * 2
+
+
+def test_an_outlook_of_a_release_replaced_since_is_not_compared(
+    stored_call, quarter_before, announcement
+):
+    quarter_before()
+    assert [call["outlook_result"]["not_compared"] for call in both()] == [None] * 2
+
+    update = {"fiscal_quarter": "2027Q2", "accession_number": "0000000001-26-000009"}
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_announcement(conn, 1, announcement.model_copy(update=update))
+
+    assert [call["outlook_result"]["not_compared"] for call in both()] == ["before_not_read"] * 2
+
+
+def test_a_read_call_without_an_announcement_has_no_outlook_result(earnings_database, reading):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_reading(conn, 1, reading, READ_AT)
+
+    assert [call["outlook_result"] for call in both()] == [None] * 2
+
+
 def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_database):
     body = listed("newest")
     assert body["looked_for"] == [

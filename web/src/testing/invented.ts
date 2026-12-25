@@ -4,8 +4,10 @@ import type {
   CallSignal,
   ComingCall,
   ComingCalls,
+  FigureResult,
   LatestCalls,
   ListedCall,
+  OutlookResult,
   PublishedNumbers,
   ReleaseNumbers,
 } from "../api/api";
@@ -24,6 +26,24 @@ export const nothingReleased: ReleaseNumbers = {
   outlook: "not_known",
   eps_basis: "not_known",
   refused: [],
+};
+
+/** A quarter whose release came without the one before it stored. */
+export const nothingBefore: OutlookResult = {
+  quarter_before: "2026Q3",
+  figures: [],
+  not_compared: "no_release_before",
+};
+
+/** Revenue of 43 million, for which 38 to 42 million were expected. */
+export const revenueAbove: FigureResult = {
+  figure: "revenue",
+  expected: { low: "38000000", high: "42000000", quote: "We expected $38 to $42 million." },
+  reported: "43000000",
+  against: "above",
+  percent_from_midpoint: 7.5,
+  usd_from_midpoint: null,
+  not_compared: null,
 };
 
 /** The only reading of its call, which counts. */
@@ -78,6 +98,7 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     },
     published: nothingPublished,
     release: nothingReleased,
+    outlook_result: nothingBefore,
     ...changes,
   };
 }

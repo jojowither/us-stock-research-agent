@@ -91,6 +91,8 @@ export function LeadStory(props: LeadStoryProps) {
               group={call.group}
               published={call.published}
               release={call.release}
+              quarter={call.fiscal_quarter}
+              outlookResult={call.outlook_result}
               isCallRead={call.state === "read"}
               positionUsd={positionUsd}
               previousScore={call.previous_score}

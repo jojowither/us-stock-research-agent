@@ -9,6 +9,7 @@ import {
   milestoneDelay,
   nothingReleased,
   readBefore,
+  revenueAbove,
   unread,
 } from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
@@ -154,6 +155,33 @@ test("a row says what the last call warned of, in management's words", async () 
   expect(last).toContain("“We now expect the first flight in the fourth quarter.”");
   expect(last).toContain("Also cautious tone, already known");
   expect(card("Kestrel Air Taxi").querySelector(".flagged")?.textContent).toBe("3");
+});
+
+test("the last quarter's result stands under the outlook for the coming one, read or not", async () => {
+  const outlook_result = {
+    quarter_before: "2026Q2",
+    figures: [revenueAbove],
+    not_compared: null,
+  };
+  await open([
+    comingCall({ last_call: lastCall({ release: outlook, outlook_result }) }),
+    comingCall({ ...waiting, last_call: lastCall({ ...unread("not_asked_yet"), outlook_result }) }),
+  ]);
+  for (const name of ["Kestrel Air Taxi", "Orbital Freight"]) {
+    expect(part(name, /^2026Q3 against its outlook$/)).toBe(
+      "Revenue aboveRevenue USD 43 million, expected USD 38 to 42 million: +7.50% from the middleOutlook from the release of 2026Q2",
+    );
+  }
+  const guided = card("Kestrel Air Taxi").querySelector(".coming-guided");
+  expect([...(guided?.querySelectorAll("dt") ?? [])].map((dt) => dt.textContent)).toEqual([
+    "Guided for 2026Q4",
+    "2026Q3 against its outlook",
+  ]);
+});
+
+test("a last quarter that is not announced has no result", async () => {
+  await open([comingCall({ last_call: null })]);
+  expect(card("Kestrel Air Taxi").textContent).not.toContain("against its outlook");
 });
 
 test("a read call without a warning says so, and shows its 0", async () => {

@@ -169,6 +169,11 @@
         "eps_basis": "gaap",
         "refused": [],
         "read_at": "2027-02-03T10:05:00Z"
+      },
+      "outlook_result": {
+        "quarter_before": "2026Q3",
+        "figures": [],
+        "not_compared": "no_release_before"
       }
     },
     {
@@ -229,6 +234,11 @@
         "eps_basis": "neither",
         "refused": [],
         "read_at": "2026-07-29T19:59:59Z"
+      },
+      "outlook_result": {
+        "quarter_before": "2026Q3",
+        "figures": [],
+        "not_compared": "no_release_before"
       }
     },
     {
@@ -279,6 +289,11 @@
         "eps_basis": "not_known",
         "refused": [],
         "read_at": "2026-07-29T19:59:59Z"
+      },
+      "outlook_result": {
+        "quarter_before": "2026Q3",
+        "figures": [],
+        "not_compared": "no_release_before"
       }
     },
     {
@@ -327,6 +342,11 @@
         "next_quarter_change": null,
         "eps_basis": "not_known",
         "refused": []
+      },
+      "outlook_result": {
+        "quarter_before": "2026Q3",
+        "figures": [],
+        "not_compared": "no_release_before"
       }
     },
     {
@@ -375,6 +395,11 @@
         "next_quarter_change": null,
         "eps_basis": "not_known",
         "refused": []
+      },
+      "outlook_result": {
+        "quarter_before": "2026Q3",
+        "figures": [],
+        "not_compared": "no_release_before"
       }
     },
     {
@@ -423,6 +448,11 @@
         "next_quarter_change": null,
         "eps_basis": "not_known",
         "refused": []
+      },
+      "outlook_result": {
+        "quarter_before": "2026Q3",
+        "figures": [],
+        "not_compared": "no_release_before"
       }
     },
     {
@@ -490,7 +520,8 @@
         "next_quarter_change": null,
         "eps_basis": "not_known",
         "refused": []
-      }
+      },
+      "outlook_result": null
     }
   ]
 }

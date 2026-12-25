@@ -1,6 +1,7 @@
-import type { Group, PublishedNumbers, ReleaseNumbers } from "../api/api";
+import type { Group, OutlookResult, PublishedNumbers, ReleaseNumbers } from "../api/api";
 import { day, isoDateIn, newYorkDate, timeLeft, useNow } from "../time";
 import { change } from "../words";
+import { resultLines, resultQuotes } from "./outlookResult";
 import { epsLines, type Line, NOT_KNOWN, outlookLines, releaseQuotes } from "./releaseWords";
 import { shorten } from "./Signals";
 
@@ -9,6 +10,8 @@ export interface NumbersProps {
   group: Group;
   published: PublishedNumbers;
   release: ReleaseNumbers;
+  quarter: string;
+  outlookResult: OutlookResult | null;
   isCallRead: boolean;
   /** The position the trading cost is for. */
   positionUsd: number;
@@ -19,12 +22,17 @@ export interface NumbersProps {
 /** The numbers around a call: first what the market and the Company said, then the frame. */
 export function Numbers(props: NumbersProps) {
   const { announcedAt, group, published, release, isCallRead, positionUsd, previousScore } = props;
+  const { quarter, outlookResult } = props;
   const now = useNow();
-  const quotes = releaseQuotes(release);
+  const quotes = [...releaseQuotes(release), ...resultQuotes(outlookResult)];
   return (
     <>
       <dl className="numbers">
         <Entry label="Outlook in the release" lines={outlookLines(release, { isCallRead })} />
+        <Entry
+          label="Result against the last outlook"
+          lines={resultLines(quarter, outlookResult)}
+        />
         <Entry label="Earnings per share" lines={epsLines(published.eps, release)} />
         <Entry label="Share’s reaction" lines={reaction(published, group)} />
         <Entry label="Deadline to be read in time" lines={deadline(published, now)} />
@@ -46,7 +54,7 @@ export function Numbers(props: NumbersProps) {
           <summary>The release’s own words for these figures</summary>
           <dl>
             {quotes.map(({ name, quote }) => (
-              <div key={quote}>
+              <div key={`${name} ${quote}`}>
                 <dt>{name}</dt>
                 <dd>“{shorten(quote)}”</dd>
               </div>

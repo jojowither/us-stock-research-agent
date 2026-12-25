@@ -456,7 +456,11 @@ export interface components {
             in_time: boolean | null;
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
+            /** @description What the Company reported against the outlook it gave one quarter before, for the reader only. Null when the call's announcement is not stored. */
+            outlook_result: components["schemas"]["OutlookResult"] | null;
         };
+        /** @enum {string} */
+        ComparedFigure: "revenue" | "eps_gaap" | "eps_non_gaap";
         /**
          * Coverage
          * @description How many of the calls announced in one week by one industry were read. Which transcripts are
@@ -532,6 +536,34 @@ export interface components {
          * @enum {string}
          */
         FigureName: "revenue" | "eps_gaap" | "eps_non_gaap" | "next_quarter_revenue" | "next_quarter_eps_gaap" | "next_quarter_eps_non_gaap" | "year_revenue" | "year_eps_gaap" | "year_eps_non_gaap";
+        /**
+         * FigureResult
+         * @description One figure of the outlook, and what came.
+         */
+        FigureResult: {
+            figure: components["schemas"]["ComparedFigure"];
+            /** @description From the release one quarter before; null when it was refused. */
+            expected: components["schemas"]["Range"] | null;
+            /**
+             * Reported
+             * @description From the quarter's own release, in US dollars.
+             */
+            reported: string | null;
+            /** @description Where the reported figure lies; exactly on an end of the range is `within`. A smaller loss than expected is `above`. Null for the reason in `not_compared`. */
+            against: components["schemas"]["ResultAgainst"] | null;
+            /**
+             * Percent From Midpoint
+             * @description For revenue: from the middle of the outlook to the reported figure. Null also when that middle is zero.
+             */
+            percent_from_midpoint: number | null;
+            /**
+             * Usd From Midpoint
+             * @description The same for EPS, in US dollars.
+             */
+            usd_from_midpoint: string | null;
+            /** @description `outlook_refused` and `result_refused`: the figure did not match its quote. `scope_changed`: the outlook was more than 40% above or below the quarter it was given in. `result_not_read`: there is no reading of the quarter's own release. `not_in_release`: none was found there; EPS on the other basis does not count. */
+            not_compared: components["schemas"]["NoResult"] | null;
+        };
         /**
          * Group
          * @enum {string}
@@ -809,7 +841,21 @@ export interface components {
             transcript_requests: components["schemas"]["TranscriptRequests"];
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
+            /** @description What the Company reported against the outlook it gave one quarter before, for the reader only. Null when the call's announcement is not stored. */
+            outlook_result: components["schemas"]["OutlookResult"] | null;
         };
+        /**
+         * NoResult
+         * @description Why one figure is not compared.
+         * @enum {string}
+         */
+        NoResult: "outlook_refused" | "scope_changed" | "result_not_read" | "result_refused" | "not_in_release";
+        /**
+         * NoResults
+         * @description Why there is no outlook to compare anything with.
+         * @enum {string}
+         */
+        NoResults: "no_release_before" | "before_not_read" | "no_outlook";
         /**
          * NotCompared
          * @description Why an outlook with known figures is not compared with the quarter just reported.
@@ -837,6 +883,25 @@ export interface components {
          * @enum {string}
          */
         OutlookItem: "revenue" | "margin" | "earnings" | "cash_flow" | "other";
+        /**
+         * OutlookResult
+         * @description What the Company reported against the outlook it gave one quarter before. It enters neither
+         *     the Caution Score nor the baseline.
+         */
+        OutlookResult: {
+            /**
+             * Quarter Before
+             * @description The quarter whose release gave the outlook.
+             */
+            quarter_before: string;
+            /**
+             * Figures
+             * @description Revenue, GAAP EPS and non-GAAP EPS, each only when that outlook gave it. Empty for the reason in `not_compared`.
+             */
+            figures: components["schemas"]["FigureResult"][];
+            /** @description `no_release_before`: no Earnings Release is stored for the quarter before. `before_not_read`: there is no reading of it. `no_outlook`: no revenue or EPS outlook for this quarter was found in it. */
+            not_compared: components["schemas"]["NoResults"] | null;
+        };
         /**
          * OutlookState
          * @description What the Earnings Release does about the Company's own outlook.
@@ -1033,6 +1098,12 @@ export interface components {
              */
             gives_outlook?: boolean | null;
         };
+        /**
+         * ResultAgainst
+         * @description Where a reported figure lies; a figure exactly on an end of the range is within it.
+         * @enum {string}
+         */
+        ResultAgainst: "above" | "within" | "below";
         /**
          * RevenueAmount
          * @description Whole US dollars, whatever unit the release uses.

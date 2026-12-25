@@ -15,7 +15,7 @@ from earnings_signals.estimates import estimate_next
 from earnings_signals.groups import Group, companies
 from earnings_signals.readings import instructions_hash
 from earnings_signals.release_instructions import release_instructions_hash
-from earnings_signals.release_reading import Outlook, RevenueRange
+from earnings_signals.release_reading import Outlook, RevenueAmount, RevenueRange
 from earnings_signals.signals import VALIDATED_MODEL, SignalKind
 from stock_agent.db import Company, DailyPrice, save_share_prices
 
@@ -341,6 +341,42 @@ def test_the_outlook_is_given_for_an_unread_call_too(
     assert last.release.next_quarter is not None
     assert last.release.next_quarter.revenue is not None
     assert last.release.next_quarter.revenue.quote == "Made up."
+
+
+def test_an_unread_last_call_is_set_against_the_outlook_before_it(
+    company, coming, earnings_database, release_reading
+):
+    company("INTC", 2, date(2026, 1, 29))
+    expected = RevenueRange(low=Decimal(95), high=Decimal(105), quote="Made up.")
+    counting = {
+        "ticker": "INTC",
+        "model": VALIDATED_MODEL,
+        "instructions_hash": release_instructions_hash(),
+    }
+    before = {
+        "fiscal_quarter": "2026Q2",
+        "gives_outlook": True,
+        "next_quarter": Outlook(period="2026Q3", revenue=expected),
+        "release_accession": "2-2026Q2",
+    }
+    last = {
+        "fiscal_quarter": "2026Q3",
+        "revenue": RevenueAmount(value=Decimal(90), quote="Made up."),
+        "release_accession": "2-2026Q3",
+    }
+    with psycopg.connect(earnings_database) as conn:
+        for update in (before, last):
+            store.save_release_reading(
+                conn, 2, release_reading.model_copy(update=counting | update)
+            )
+
+    call = only(coming()).last_call
+
+    assert call is not None and call.caution_score is None
+    assert call.outlook_result is not None
+    assert call.outlook_result.quarter_before == "2026Q2"
+    [revenue] = call.outlook_result.figures
+    assert (revenue.against, revenue.percent_from_midpoint) == ("below", pytest.approx(-10))
 
 
 # Past reactions
