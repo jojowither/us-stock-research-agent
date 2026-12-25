@@ -1,0 +1,46 @@
+/** The API's names in words, the same everywhere on the page. */
+
+import type { CallState, Group, ListedCall } from "./api/api";
+
+export const GROUPS: Record<Group, string> = {
+  validation: "Validation group",
+  watch: "Watch group",
+};
+
+export const STATES: Record<CallState, string> = {
+  read: "Read",
+  ready_to_read: "Ready to read",
+  waiting_for_previous_transcript: "Waits for the previous transcript",
+  waiting_for_transcript: "Waits for its transcript",
+  no_transcript_expected: "No transcript expected",
+  left_out: "Left out",
+  older_format: "Older format",
+};
+
+/** "guidance_cut" as "Guidance cut", for signals, industries and whatever else has a name. */
+export function readable(name: string): string {
+  if (name === "evtol") return "eVTOL";
+  const words = name.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** What a call without a readable reading waits for and what to run, for `Sentence`; null for
+ * a read one. */
+export function nextStep(call: ListedCall): string | null {
+  switch (call.state) {
+    case "read":
+      return null;
+    case "ready_to_read":
+      return "Its transcript is stored. `uv run signals-update` reads it.";
+    case "waiting_for_previous_transcript":
+      return "It waits for the transcript or the announcement of the previous fiscal quarter, which shows what is new in this one. `uv run signals-update` looks for it.";
+    case "waiting_for_transcript":
+      return "It waits for its transcript. `uv run signals-update` asks for it and reads the call once it is there.";
+    case "no_transcript_expected":
+      return "No transcript is expected any more: the source had none in the month after the announcement.";
+    case "left_out":
+      return `It is left out of the usual reading, because it is too old for the validation or its previous call is no longer fetched. \`uv run signals-read ${call.ticker} --quarter ${call.fiscal_quarter}\` reads it.`;
+    case "older_format":
+      return "It was read, but the reading is stored in an older format. `uv run signals-read --redo` reads it again.";
+  }
+}
