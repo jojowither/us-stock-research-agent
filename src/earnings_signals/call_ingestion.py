@@ -464,9 +464,9 @@ def _back_off_is_over(
 
 
 def is_given_up(call: Announcement, asked: store.RequestHistory | None) -> bool:
-    """Whether Ingestion no longer asks for the transcript of a call that has none stored, as the
-    source has none. `asked` is what `store.request_history` finds for its quarter: without a
-    stored transcript its answers were all empty, and a failure is not one."""
+    """Whether Ingestion no longer asks for the transcript of a call that has none stored, or a
+    held one, as the source has no other. `asked` is what `store.request_history` finds for its
+    quarter: its answers were all empty or of another call, and a failure is not one."""
     if asked is None or asked.last_answered is None:
         return False
     return (
@@ -555,6 +555,7 @@ def _kept(left: int, work: _Work) -> str:
 class _Outcome(Enum):
     TRANSCRIPT = auto()
     NO_TRANSCRIPT = auto()
+    HELD = auto()
     EPS_RESULTS = auto()
     NO_EPS_RESULTS = auto()
 
@@ -574,6 +575,7 @@ def _work_through(
     done: Counter[_Outcome] = Counter()
     stopped = "" if allowance else "today's requests are already made; "
     without_eps: list[str] = []
+    held: list[str] = []
     unreached = 0
     for made, item in enumerate(work.items[:allowance]):
         if _is_kept(item, allowance - made, work):
@@ -600,16 +602,19 @@ def _work_through(
             work.awaited.discard((item.company.ticker, item.quarter))
         if outcome is _Outcome.NO_EPS_RESULTS:
             without_eps.append(item.company.ticker)
+        if outcome is _Outcome.HELD:
+            held.append(f"{item.company.ticker} {item.quarter}")
     remaining = len(work.items) - done.total()
     days = math.ceil(remaining / DAILY_REQUESTS)
     absent_eps = (
         f"; Alpha Vantage has no EPS results for {', '.join(without_eps)}" if without_eps else ""
     )
+    wrong_calls = f"; held as the transcript of another call: {', '.join(held)}" if held else ""
     return (
         f"{stopped}stored {done[_Outcome.TRANSCRIPT]} transcripts and the EPS results of "
         f"{done[_Outcome.EPS_RESULTS]} Companies; {done[_Outcome.NO_TRANSCRIPT]} transcripts "
         f"were not available; {remaining} requests remain, about {days} days at "
-        f"{DAILY_REQUESTS} a day{absent_eps}"
+        f"{DAILY_REQUESTS} a day{absent_eps}{wrong_calls}"
     )
 
 
@@ -621,8 +626,10 @@ def _fetch(conn: psycopg.Connection, source: _AlphaVantage, item: _Item, now: da
         if item.quarter is not None:
             transcript = source.transcript(ticker, item.quarter)
             with _storing(), conn.transaction():
-                store.save_transcript(conn, cik, transcript, now)
+                held = store.save_transcript(conn, cik, transcript, now)
                 store.log_request(conn, cik, item.name, now, answered=True)
+            if held is not None:
+                return _Outcome.HELD
             return _Outcome.TRANSCRIPT if transcript.turns else _Outcome.NO_TRANSCRIPT
         results = source.eps_results(ticker)
         with _storing(), conn.transaction():

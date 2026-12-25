@@ -281,7 +281,7 @@ export interface components {
          * CallState
          * @enum {string}
          */
-        CallState: "read" | "older_format" | "ready_to_read" | "waiting_for_previous_transcript" | "not_asked_yet" | "waiting_for_transcript" | "no_transcript_expected" | "left_out";
+        CallState: "read" | "older_format" | "ready_to_read" | "waiting_for_previous_transcript" | "not_asked_yet" | "waiting_for_transcript" | "no_transcript_expected" | "wrong_transcript" | "source_has_wrong_call" | "left_out";
         /**
          * Check
          * @description One thing changed about the main question, at the main horizon and in all weeks. Added
@@ -737,7 +737,7 @@ export interface components {
              * @description When the Earnings Release was public; null when none is stored, which only a read call can lack.
              */
             announced_at: string | null;
-            /** @description Whether the call is read, and otherwise what it waits for. `older_format`: its reading must be made again. `left_out`: it is read only when its quarter is named. */
+            /** @description Whether the call is read, and otherwise what it waits for. `older_format`: its reading must be made again. `left_out`: it is read only when its quarter is named. `wrong_transcript`: the source sent another call's transcript, which is held, and is asked again. `source_has_wrong_call`: it kept sending one and is not asked again. */
             state: components["schemas"]["CallState"];
             /**
              * Caution Score
@@ -974,7 +974,7 @@ export interface components {
          *     validated model, under the current instructions and with the texts stored now, counts.
          */
         ReadingRecord: {
-            /** @description `counts`, or why no reading of the call does; the one shown is then outdated and shown only until the call is read again. `missed_a_text`: it was made without the previous call or the release, which is stored by now. */
+            /** @description `counts`, or why no reading of the call does; the one shown is then outdated and shown only until the call is read again. `missed_a_text`: it was made without the previous call or the release, which is stored by now. `wrong_previous_call`: the transcript it took for the previous call is of another call. `wrong_call`, for a reading made from another call's transcript, is never shown. */
             standing: components["schemas"]["Standing"];
             /**
              * Readings Made
@@ -1218,7 +1218,7 @@ export interface components {
          * Standing
          * @enum {string}
          */
-        Standing: "counts" | "older_format" | "other_model" | "other_instructions" | "release_replaced" | "missed_a_text";
+        Standing: "counts" | "older_format" | "other_model" | "other_instructions" | "release_replaced" | "missed_a_text" | "wrong_call" | "wrong_previous_call";
         /**
          * StoredEps
          * @description The outside source's figures for one quarter.
@@ -1249,7 +1249,7 @@ export interface components {
         TranscriptRequests: {
             /**
              * Answered
-             * @description How often the source answered. While the call has no transcript, each of them was "it has none".
+             * @description How often the source answered. While the call has no transcript, each of them was "it has none" or another call's transcript.
              */
             answered: number;
             /** Last Answered At */

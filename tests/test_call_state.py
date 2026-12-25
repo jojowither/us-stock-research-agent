@@ -1,14 +1,16 @@
 """What the API says an unread call waits for."""
 
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import psycopg
 import pytest
 from signals_api_fixtures import READ_AT, ask_for, get
+from signals_fixtures import call
 
 from earnings_signals import store
 from earnings_signals.call_ingestion import UNREACHED
+from earnings_signals.signals import SignalKind
 
 
 def state_of(ticker: str) -> str:
@@ -160,3 +162,33 @@ def test_requests_are_counted_with_the_last_answer_and_a_failure_after_it(announ
     assert (asked["answered"], asked["failed"]) == (2, 2)
     assert datetime.fromisoformat(asked["last_answered_at"]) == second
     assert datetime.fromisoformat(asked["last_failed_at"]) == third
+
+
+def test_a_held_transcript_is_said_to_be_of_another_call_until_the_source_is_given_up_on(announce):
+    announced_at = READ_AT - timedelta(days=60)
+    announce("AMD", 2, {"2026Q3": announced_at})
+    other = call("2026Q3", "Welcome to the post-earnings call.", ticker="AMD")
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_transcript(conn, 2, other, READ_AT)
+
+    log("2026Q3", (READ_AT, True))
+    assert state_of("AMD") == "wrong_transcript"
+    log("2026Q3", (READ_AT + timedelta(days=3), True))
+    assert state_of("AMD") == "source_has_wrong_call"
+
+
+def test_a_call_read_from_a_held_transcript_shows_no_score_and_is_none_for_its_neighbours(save):
+    save("AMD", 2, "2026Q2", date(2026, 8, 4), SignalKind.CUSTOMER_DELAY)
+    save("AMD", 2, "2026Q3", date(2026, 11, 4))
+    save("AMD", 2, "2026Q1", None)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        for quarter in ("2026Q1", "2026Q2"):
+            other = call(quarter, "Welcome to the post-earnings call.", ticker="AMD")
+            store.save_transcript(conn, 2, other, READ_AT - timedelta(days=9))
+
+    [newest] = get("/signals/calls?group=validation").json()["calls"]
+    assert (newest["state"], newest["previous_score"]) == ("read", None)
+    read = get("/signals/calls?group=validation&quarters=read").json()["calls"]
+    assert [each["fiscal_quarter"] for each in read] == ["2026Q3"]
+    assert [each["fiscal_quarter"] for each in get("/signals/calls/AMD").json()] == ["2026Q3"]
+    assert get("/signals/calls/AMD/2026Q2/shape").status_code == 404

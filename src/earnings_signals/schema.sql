@@ -109,14 +109,103 @@ CREATE TABLE IF NOT EXISTS earnings.release_reading_log (
     PRIMARY KEY (cik, fiscal_quarter, read_at)
 );
 
--- The logs prove when a signal existed, so the database itself refuses to change them, whoever
--- asks. This stops a mistake, not an owner who drops the trigger first.
+-- Every value a source ever gave for a transcript, an announcement or an EPS result: one that
+-- changed adds a row, the same one again adds nothing. Filled by triggers, so that nothing that
+-- writes to the three tables can forget it.
+CREATE TABLE IF NOT EXISTS earnings.source_history (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source text NOT NULL,
+    cik bigint NOT NULL REFERENCES companies (cik),
+    -- The fiscal quarter, or the period end of an EPS result.
+    item text NOT NULL,
+    -- Null when the row was removed.
+    value jsonb,
+    value_md5 text GENERATED ALWAYS AS (md5(value::text)) STORED,
+    -- When the source gave it; null when that was not kept.
+    fetched_at timestamptz,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS source_history_item ON earnings.source_history (source, cik, item, id);
+
+-- What wrong_call.py said of each text, judged again under each new number of its rule. The newest
+-- row of a text counts.
+CREATE TABLE IF NOT EXISTS earnings.transcript_verdicts (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    value_md5 text NOT NULL,
+    rule integer NOT NULL,
+    -- Why the transcript is held; null for one to use.
+    held text,
+    judged_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS transcript_verdicts_text
+    ON earnings.transcript_verdicts (value_md5, id);
+
+-- The arguments: the column that names the item, then those that make up the value.
+CREATE OR REPLACE FUNCTION earnings.keep_version() RETURNS trigger
+-- A time is written into the value in the session's time zone, and must not differ by it.
+LANGUAGE plpgsql SET timezone = 'UTC' AS $body$
+DECLARE
+    stored jsonb := to_jsonb(CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END);
+    given jsonb;
+    kept jsonb;
+BEGIN
+    IF TG_OP <> 'DELETE' THEN
+        SELECT jsonb_object_agg(name, stored -> name) INTO given
+        FROM unnest(TG_ARGV[1:]) AS name;
+    END IF;
+    SELECT value INTO kept FROM earnings.source_history
+    WHERE source = TG_TABLE_NAME AND cik = (stored ->> 'cik')::bigint
+        AND item = stored ->> TG_ARGV[0]
+    ORDER BY id DESC LIMIT 1;
+    IF given IS DISTINCT FROM kept THEN
+        INSERT INTO earnings.source_history (source, cik, item, value, fetched_at)
+        VALUES (
+            TG_TABLE_NAME, (stored ->> 'cik')::bigint, stored ->> TG_ARGV[0], given,
+            CASE WHEN given IS NOT NULL THEN (stored ->> 'fetched_at')::timestamptz END
+        );
+    END IF;
+    RETURN NULL;
+END
+$body$;
+
+DO $$
+DECLARE
+    kept record;
+BEGIN
+    FOR kept IN SELECT * FROM (VALUES
+        ('transcripts', 'fiscal_quarter', '{turns}'::text[]),
+        ('announcements', 'fiscal_quarter',
+         '{period_end,announced_at,accession_number,release_text}'),
+        ('eps_results', 'period_end',
+         '{reported_on,report_time,reported_eps,estimated_eps}')
+    ) AS source (name, item, columns) LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_trigger
+            WHERE tgrelid = ('earnings.' || kept.name)::regclass AND tgname = 'keeps_versions'
+        ) THEN
+            EXECUTE format(
+                'CREATE TRIGGER keeps_versions AFTER INSERT OR UPDATE OR DELETE ON earnings.%I '
+                'FOR EACH ROW EXECUTE FUNCTION earnings.keep_version(%s)',
+                kept.name,
+                (SELECT string_agg(quote_literal(name), ', ')
+                 FROM unnest(kept.item || kept.columns) AS name)
+            );
+            -- The rows from before the trigger pass through it, unchanged.
+            EXECUTE format('UPDATE earnings.%I SET cik = cik', kept.name);
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- The logs prove when a signal existed, and the history what a source sent, so the database itself
+-- refuses to change them, whoever asks. This stops a mistake, not an owner who drops the trigger first.
 DO $$
 DECLARE
     log regclass;
 BEGIN
     FOREACH log IN ARRAY ARRAY[
-        'earnings.call_reading_log', 'earnings.release_reading_log'
+        'earnings.call_reading_log', 'earnings.release_reading_log',
+        'earnings.source_history', 'earnings.transcript_verdicts'
     ]::regclass[] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_trigger WHERE tgrelid = log AND tgname = 'only_adds_rows'

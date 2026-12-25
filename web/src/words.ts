@@ -15,6 +15,8 @@ export const STATES: Record<CallState, string> = {
   not_asked_yet: "Transcript not asked for yet",
   waiting_for_transcript: "Waits for its transcript",
   no_transcript_expected: "No transcript expected",
+  wrong_transcript: "Waits: the source sent another call",
+  source_has_wrong_call: "The source has the wrong call",
   left_out: "Left out",
   older_format: "Older format",
 };
@@ -80,6 +82,10 @@ export function nextStep(call: ListedCall): string | null {
         askedInWords(call.transcript_requests),
         "The source is not asked again after at least two empty answers, the last of them 30 days or more after the announcement.",
       );
+    case "wrong_transcript":
+      return "The source sent the transcript of another call, not of the earnings call. It is held and never read. `uv run signals-update` asks for the right one.";
+    case "source_has_wrong_call":
+      return "The source has the wrong call: it keeps sending the transcript of another one, and is not asked again. This call cannot be read.";
     case "left_out":
       return `It is left out of the usual reading, because it is too old for the validation or its previous call is no longer fetched. \`uv run signals-read ${call.ticker} --quarter ${call.fiscal_quarter}\` reads it.`;
     case "older_format":

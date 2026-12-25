@@ -47,6 +47,10 @@ NEXT_STEPS = {
     "and reads the call once it is there.",
     "no_transcript_expected": "No transcript is expected any more: the source is not asked again "
     "after at least two empty answers, the last of them 30 days or more after the announcement.",
+    "wrong_transcript": "The source sent the transcript of another call, not of the earnings call. "
+    "It is held and never read. `uv run signals-update` asks for the right one.",
+    "source_has_wrong_call": "The source has the wrong call: it keeps sending the transcript of "
+    "another one, and is not asked again. This call cannot be read.",
     "left_out": "It is left out of the usual reading, because it is too old for the validation or "
     "its previous call is no longer fetched. `uv run signals-read {ticker} --quarter {quarter}` "
     "reads it.",

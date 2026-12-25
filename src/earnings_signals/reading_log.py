@@ -9,6 +9,7 @@ from enum import StrEnum
 from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.returns import is_in_time
 from earnings_signals.signals import CallReading
+from earnings_signals.wrong_call import HoldReason
 
 
 class Standing(StrEnum):
@@ -20,6 +21,38 @@ class Standing(StrEnum):
     RELEASE_REPLACED = "release_replaced"
     # Made without the previous call or the release, which is stored by now.
     MISSED_A_TEXT = "missed_a_text"
+    # Made from a held transcript, which is of another call; see wrong_call.py.
+    WRONG_CALL = "wrong_call"
+    # Made with a held transcript as the previous call.
+    WRONG_PREVIOUS_CALL = "wrong_previous_call"
+
+
+# The reading says nothing against the call's own texts, so the call is read again unasked.
+READ_AGAIN = frozenset({Standing.MISSED_A_TEXT, Standing.WRONG_CALL, Standing.WRONG_PREVIOUS_CALL})
+
+
+@dataclass(frozen=True)
+class TranscriptVersions:
+    """The transcripts stored of one call one after the other, the oldest first: since when, and
+    why it is held, if it is."""
+
+    versions: Sequence[tuple[datetime, HoldReason | None]] = ()
+
+    @property
+    def held(self) -> HoldReason | None:
+        """Why the one stored now is held."""
+        return self.versions[-1][1] if self.versions else None
+
+    def was_held_at(self, moment: datetime) -> bool:
+        """Whether a reading made then used a held one. The first known one is taken for those
+        before it, whose texts were not kept."""
+        if not self.versions:
+            return False
+        there = [held for since, held in self.versions if since <= moment]
+        return (there[-1] if there else self.versions[0][1]) is not None
+
+
+NONE_STORED = TranscriptVersions()
 
 
 @dataclass(frozen=True)
@@ -75,18 +108,23 @@ def choose_reading[Reading: (CallReading, ReleaseReading)](
     instructions: str,
     release_accession: str | None,
     previous_call_stored: bool = False,
+    transcripts: TranscriptVersions = NONE_STORED,
+    previous_transcripts: TranscriptVersions = NONE_STORED,
 ) -> ChosenReading[Reading] | None:
     """The earliest reading made by `model` under `instructions`, unless its release was replaced
     or a text it was made without is stored now. `release_accession` names the release stored now,
-    None when there is none with a text; `previous_call_stored` is about a transcript with turns.
-    None without any reading.
+    None when there is none with a text; `previous_call_stored` is about a transcript with turns
+    that is not held. `transcripts` are those of the call itself, `previous_transcripts` those of
+    the call before it: a reading that used a held one does not count. None without any reading.
 
     No deadline is needed: the earliest reading made before it, or else the earliest made after
     it, is the earliest of all. A later one takes its place only when the texts stored of the call
-    changed, never because of what either reading says."""
+    changed or one of them is held, never because of what either reading says."""
 
     def standing(logged: LoggedReading[Reading]) -> Standing:
         reading = logged.reading
+        if transcripts.was_held_at(logged.read_at):
+            return Standing.WRONG_CALL
         if reading is None:
             return Standing.OLDER_FORMAT
         if reading.model != model:
@@ -100,13 +138,20 @@ def choose_reading[Reading: (CallReading, ReleaseReading)](
             or (not reading.had_previous_call and previous_call_stored)
         ):
             return Standing.MISSED_A_TEXT
+        if (
+            isinstance(reading, CallReading)
+            and reading.had_previous_call
+            and previous_transcripts.was_held_at(logged.read_at)
+        ):
+            return Standing.WRONG_PREVIOUS_CALL
         return Standing.COUNTS
 
-    def worth_showing(logged: LoggedReading[Reading]) -> tuple[bool, bool, bool, datetime]:
+    def worth_showing(logged: LoggedReading[Reading]) -> tuple[bool, bool, bool, bool, datetime]:
         reading = logged.reading
-        only_missed_a_text = standing(logged) is Standing.MISSED_A_TEXT
+        of_the_call = standing(logged) is not Standing.WRONG_CALL
+        read_again = standing(logged) in READ_AGAIN
         of_stored = reading is not None and _is_of_release(reading, release_accession)
-        return only_missed_a_text, reading is not None, of_stored, logged.read_at
+        return of_the_call, read_again, reading is not None, of_stored, logged.read_at
 
     if not readings:
         return None

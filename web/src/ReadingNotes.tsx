@@ -13,6 +13,8 @@ const OUTDATED: Record<Exclude<ReadingRecord["standing"], "counts">, string> = {
   other_instructions: "it was made under other instructions",
   release_replaced: "the release it was read with has been replaced",
   missed_a_text: "a text it was made without is stored by now",
+  wrong_call: "it was made from the transcript of another call",
+  wrong_previous_call: "the transcript it took for the previous call is of another call",
   older_format: "it is stored in an older format",
 };
 

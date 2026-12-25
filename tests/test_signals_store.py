@@ -7,13 +7,14 @@ import psycopg
 import pytest
 from psycopg import sql
 from psycopg.types.json import Jsonb
-from signals_fixtures import as_before_the_logs
+from signals_fixtures import as_before_the_logs, call
 
 from earnings_signals import store
 from earnings_signals.calls import Transcript
 from earnings_signals.reading_log import LoggedReading
 from earnings_signals.release_reading import Amount, Outlook, RevenueAmount, RevenueRange
 from earnings_signals.validation_report import Improvement, ValidationReport, Weeks
+from earnings_signals.wrong_call import HoldReason
 from stock_agent import db
 from stock_agent.db import DailyPrice
 
@@ -428,3 +429,110 @@ def test_a_release_reading_without_its_time_does_not_stop_the_move(before_the_lo
         store.apply_schema(conn)
 
         assert store.release_reading_log(conn) == {}
+
+
+# What the sources sent before
+
+
+def history(conn: psycopg.Connection, source: str) -> list[tuple]:
+    return conn.execute(
+        "SELECT item, value, fetched_at FROM earnings.source_history WHERE source = %s ORDER BY id",
+        (source,),
+    ).fetchall()
+
+
+LATER = datetime(2026, 12, 27, tzinfo=UTC)
+
+
+def test_a_changed_transcript_keeps_the_one_before_and_the_same_one_adds_nothing(
+    earnings_database, transcript
+):
+    changed = call("2027Q3", "Other words.")
+    with psycopg.connect(earnings_database) as conn:
+        for text, moment in ((transcript, NOW), (transcript, LATER), (changed, LATER)):
+            store.save_transcript(conn, 1, text, moment)
+
+        assert history(conn, "transcripts") == [
+            ("2027Q3", {"turns": [turn.model_dump() for turn in text.turns]}, moment)
+            for text, moment in ((transcript, NOW), (changed, LATER))
+        ]
+
+
+def test_a_changed_announcement_keeps_the_one_before_whatever_the_time_zone(
+    earnings_database, announcement
+):
+    changed = announcement.model_copy(update={"release_text": "Corrected (made up)."})
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement)
+        conn.execute("SET timezone = 'Asia/Taipei'")
+        store.save_announcement(conn, 1, announcement)
+        store.save_announcement(conn, 1, changed)
+        conn.execute("DELETE FROM earnings.announcements")
+
+        kept = [value and value["release_text"] for _, value, _ in history(conn, "announcements")]
+        assert kept == [announcement.release_text, "Corrected (made up).", None]
+
+
+def test_a_changed_eps_result_keeps_the_figures_before(earnings_database, eps_result):
+    changed = eps_result.model_copy(update={"reported_eps": Decimal("1.20")})
+    with psycopg.connect(earnings_database) as conn:
+        for result in (eps_result, eps_result, changed):
+            store.save_eps_results(conn, 1, [result], NOW)
+        store.save_eps_results(conn, 1, [], LATER)
+
+        kept = [value and value["reported_eps"] for _, value, _ in history(conn, "eps_results")]
+        assert kept == [1.1, 1.2, None]
+
+
+@pytest.mark.parametrize("table", ["source_history", "transcript_verdicts"])
+@pytest.mark.parametrize("change", ["DELETE FROM {}", "UPDATE {} SET id = DEFAULT", "TRUNCATE {}"])
+def test_nobody_changes_what_a_source_sent_or_what_the_rule_said(
+    earnings_database, transcript, table, change
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        with pytest.raises(psycopg.errors.RaiseException, match="never changed or deleted"):
+            conn.execute(sql.SQL(change).format(sql.Identifier("earnings", table)))
+
+
+def test_rows_from_before_the_history_enter_it_once_and_are_judged(
+    earnings_database, transcript, announcement, eps_result
+):
+    other = call("2027Q2", "Welcome to the post-earnings call.")
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_transcript(conn, 1, other, NOW)
+        store.save_announcement(conn, 1, announcement)
+        store.save_eps_results(conn, 1, [eps_result], NOW)
+        as_before_the_logs(conn)
+        # Nothing is known to be held until the next command brings the tables up to date.
+        assert store.held_transcripts(conn) == {}
+        assert store.find_transcript(conn, "NVDA", "2027Q2") == other
+
+        store.apply_schema(conn)
+        store.apply_schema(conn)
+
+        assert [item for item, _, _ in history(conn, "transcripts")] == ["2027Q3", "2027Q2"]
+        assert [fetched for _, _, fetched in history(conn, "transcripts")] == [NOW, NOW]
+        assert len(history(conn, "announcements")) == len(history(conn, "eps_results")) == 1
+        assert store.held_transcripts(conn) == {("NVDA", "2027Q2"): HoldReason.FOLLOW_UP_CALL}
+        assert store.find_transcript(conn, "NVDA", "2027Q2") is None
+        assert store.transcript_checks(conn, "NVDA")["2027Q2"] == (False, NOW)
+        assert store.calls_with_transcript(conn) == {("NVDA", "2027Q3")}
+        assert [c.has_transcript for c in store.stored_calls(conn)] == [True, False]
+
+
+def test_a_changed_rule_judges_every_stored_transcript_again(
+    earnings_database, transcript, monkeypatch
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        assert store.held_transcripts(conn) == {}
+
+        monkeypatch.setattr(store, "why_held", lambda turns: HoldReason.NO_PREPARED_REMARKS)
+        store.apply_schema(conn)
+        assert store.held_transcripts(conn) == {}
+
+        monkeypatch.setattr(store, "RULE", store.RULE + 1)
+        store.apply_schema(conn)
+        assert store.held_transcripts(conn) == {("NVDA", "2027Q3"): HoldReason.NO_PREPARED_REMARKS}
