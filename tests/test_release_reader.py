@@ -14,8 +14,9 @@ from earnings_signals.release_instructions import (
     release_instructions,
     release_instructions_hash,
 )
+from earnings_signals.release_quotes import ReleaseText
 from earnings_signals.release_reader import ReleaseToRead, checked_reading
-from earnings_signals.release_reading import FigureName, Range, ReleaseReading
+from earnings_signals.release_reading import Amount, FigureName, Range, ReleaseReading
 
 READ_AT = datetime(2026, 11, 17, 23, tzinfo=UTC)
 
@@ -1323,3 +1324,82 @@ def test_the_hash_is_known_without_loading_a_model_or_tracing():
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
 
     assert done.stdout.strip() == "[]"
+
+
+# Whether the release itself says that an EPS is GAAP or non-GAAP
+
+SILENT = "Diluted earnings per share for the third quarter of fiscal 2027 were $1.10."
+
+
+def states(text: str, quote: str, value: str, *, non_gaap: bool = False) -> bool:
+    release = ReleaseText(text, "2027Q3", date(2026, 10, 25))
+    return release.states_basis(Amount(value=Decimal(value), quote=quote), non_gaap=non_gaap)
+
+
+def test_words_beside_the_figure_or_its_heading_state_the_basis():
+    both = "GAAP and non-GAAP earnings per diluted share were $1.10 and $1.25, respectively."
+    assert states(RELEASE, both, "1.10")
+    assert states(RELEASE, both, "1.25", non_gaap=True)
+    # Under "Statements of Operations", which are GAAP.
+    assert states(RELEASE, DILUTED_ROW, "1.10")
+    assert not states(RELEASE, DILUTED_ROW, "1.10", non_gaap=True)
+
+
+def test_a_sentence_without_a_basis_states_none_if_the_release_has_non_gaap_figures():
+    text = f"{SILENT}\nSee our non-GAAP measures below."
+
+    assert not states(text, SILENT, "1.10")
+    assert not states(text, SILENT, "1.10", non_gaap=True)
+
+
+def test_without_any_non_gaap_figure_the_basis_is_plain():
+    assert states(SILENT, SILENT, "1.10")
+
+
+@pytest.mark.parametrize(
+    ("row", "stated"),
+    [
+        ("GAAP net income per diluted share $1.10 $0.90", True),
+        ("GAAP net loss per diluted share $(1.10) $0.90", True),
+        # Another figure, the year before, basic, and another measure.
+        ("GAAP net income per diluted share $1.11 $0.90", False),
+        ("GAAP net income per diluted share $1.30 $1.10", False),
+        ("GAAP net income per basic share $1.10 $0.90", False),
+        ("GAAP dividends per share $1.10 $0.90", False),
+        ("Non-GAAP net income per diluted share $1.10 $0.90", False),
+    ],
+)
+def test_a_table_elsewhere_that_gives_the_same_figure_states_its_basis(row, stated):
+    text = f"""{SILENT}
+See our non-GAAP measures below.
+Three Months Ended
+October 25, 2026 October 26, 2025
+{row}
+"""
+
+    assert states(text, SILENT, "1.10") is stated
+
+
+def test_a_silent_row_beside_a_non_gaap_one_is_the_gaap_one():
+    row = "Diluted earnings per share $1.10 $0.90"
+    text = f"""Three Months Ended
+October 25, 2026 October 26, 2025
+{row}
+Non-GAAP diluted earnings per share $1.25 $1.02
+"""
+
+    assert states(text, row, "1.10")
+    assert not states(text, row, "1.10", non_gaap=True)
+
+
+def test_a_loss_and_a_quote_from_another_text():
+    sentence = "The GAAP net loss per diluted share was $0.12; the non-GAAP one was $0.05."
+
+    assert states(sentence, sentence, "-0.12")
+    assert not states("Our non-GAAP measures.", sentence, "-0.12")
+
+
+def test_the_same_number_in_another_sentence_of_the_line_states_nothing():
+    other = "On a GAAP basis the special dividend was also $1.10; we give non-GAAP figures too."
+
+    assert not states(f"{SILENT} {other}", SILENT, "1.10")

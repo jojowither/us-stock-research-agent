@@ -9,6 +9,7 @@ its rows."""
 
 import re
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -17,7 +18,7 @@ from itertools import pairwise
 
 from earnings_signals.calls import FiscalQuarter, next_quarter
 from earnings_signals.release_instructions import FoundFigure, FoundRevenue, Unit
-from earnings_signals.release_reading import Range, RevenueRange
+from earnings_signals.release_reading import Amount, Range, RevenueRange
 from earnings_signals.release_text import (
     FOOTNOTE,
     NUMBER,
@@ -645,6 +646,61 @@ class ReleaseText:
             raise Refused("the figure is GAAP" if non_gaap else "the figure is non-GAAP")
         if said is None and non_gaap and place.is_table_row and self._has_non_gaap_row(place):
             raise Refused("another row of the table is the non-GAAP one")
+
+    def states_basis(self, eps: Amount, *, non_gaap: bool) -> bool:
+        """Whether the release says that a kept EPS of the reported quarter is GAAP, or non-GAAP:
+        beside its quote, or in a table that gives the same figure. Where it does not, that is the
+        model's word alone. This refuses no figure."""
+        if True not in _bases(self.text):
+            return not non_gaap  # Only one it can be.
+        # The rows first: finding a quote takes ten times as long, and a page asks for many calls.
+        return any(
+            self._says_basis(place, non_gaap=non_gaap)
+            for places in (self._eps_rows(eps.value), self._quoted_places(eps))
+            for place in places
+        )
+
+    def _says_basis(self, place: _Place, *, non_gaap: bool) -> bool:
+        said = self._row_basis(place) if place.is_table_row else self._sentence_basis(place)
+        if said is None and not non_gaap and place.is_table_row:
+            return self._has_non_gaap_row(place)
+        return said is not None and said == non_gaap
+
+    def _eps_rows(self, value: Decimal) -> Iterator[_Place]:
+        """The table rows that give the value as the diluted EPS of the reported quarter."""
+        for row, line in enumerate(self._lines):
+            if f"{abs(value)}" not in line:
+                continue
+            for place in self._single_figures(row, value):
+                # Nobody chose this row, so its label has to name EPS and nothing else.
+                names = {other for _, other in _EPS_NAMES.names(place.label)}
+                if not place.is_table_row or names != {False}:
+                    continue
+                with suppress(Refused):
+                    self._check_period(place, self.reported)
+                    self._check_diluted(place)
+                    yield place
+
+    def _quoted_places(self, eps: Amount) -> Iterator[_Place]:
+        """Where a kept EPS stands in its quote. A Release Reading keeps its value, not the figure
+        as it is printed."""
+        for start, end in self._quote_places(eps.quote):
+            for row in range(self._row_of(start), self._row_of(end - 1) + 1):
+                line_start = self._line_starts[row]
+                for place in self._single_figures(row, eps.value):
+                    first, last = line_start + place.figure.start, line_start + place.figure.end
+                    if start < last and first < end:
+                        yield place
+
+    def _single_figures(self, row: int, value: Decimal) -> Iterator[_Place]:
+        """The figures of the line that are this value per share, or a loss of it. Two cells are
+        never taken for one range: a reported figure is none."""
+        line = self._lines[row]
+        expressions = tuple(find_expressions(line))
+        for index, figure in enumerate(expressions):
+            if len(figure.parts) == 1 and not figure.is_percent:
+                if abs(figure.bounds(Unit.DOLLARS)[0]) == abs(value):
+                    yield _Place(row, line, expressions, index)
 
     def _sentence_basis(self, place: _Place) -> bool | None:
         bases = _bases(place.before)

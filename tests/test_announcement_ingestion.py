@@ -1263,3 +1263,51 @@ def test_requests_to_the_sec_are_spaced(empty_database, sec, monkeypatch):
 
     assert len(waits) == len(sec.requests) - 1
     assert max(waits) > 0.1
+
+
+def looks(database: str) -> dict[str, datetime]:
+    with psycopg.connect(database) as conn:
+        return store.last_looks(conn)
+
+
+def test_a_look_is_kept_also_when_nothing_was_new(ingest, empty_database):
+    before = datetime.now(UTC)
+    assert ingest("NVDA") == 0
+    first = looks(empty_database)["NVDA"]
+    assert before <= first <= datetime.now(UTC)
+
+    assert ingest("NVDA") == 0
+
+    assert looks(empty_database)["NVDA"] > first
+
+
+def test_a_company_that_failed_was_not_looked_at_and_the_others_were(ingest, empty_database, sec):
+    sec.add_company(AMD, "AMD")  # Without any Filing.
+
+    assert ingest("AMD", "NVDA") == 1
+
+    assert list(looks(empty_database)) == ["NVDA"]
+
+
+def test_a_company_with_a_release_that_failed_was_not_looked_at(
+    ingest, empty_database, monkeypatch
+):
+    def refuse(conn, cik, announcement):
+        conn.execute("SELECT 1/0")
+
+    monkeypatch.setattr(store, "save_announcement", refuse)
+
+    assert ingest("NVDA") == 1
+
+    assert looks(empty_database) == {}
+
+
+def test_a_look_the_database_refuses_is_one_line(ingest, monkeypatch, capsys):
+    monkeypatch.setattr(store, "save_look", lambda conn, cik, at: conn.execute("SELECT 1/0"))
+
+    assert ingest("NVDA") == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-announcements: NVDA: the database could not record that it was looked at "
+        "(division by zero)\n"
+    )

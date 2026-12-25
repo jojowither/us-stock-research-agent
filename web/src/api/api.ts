@@ -18,6 +18,7 @@ export type ComingCalls = Schemas["ComingCalls"];
 export type ComingCall = Schemas["ComingCall"];
 export type ComingCompany = Schemas["ComingCompany"];
 export type PastReaction = Schemas["PastReaction"];
+export type Freshness = Schemas["Freshness"];
 export type HandCheck = Schemas["HandCheck"];
 export type CallState = Schemas["CallState"];
 export type SignalKind = Schemas["SignalKind"];

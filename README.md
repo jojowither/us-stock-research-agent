@@ -197,6 +197,10 @@ Code checks every figure the model copies from an Earnings Release. `uv run sign
 
 CI runs the checks on invented texts, and fails when an outcome changed and `CHECKS_VERSION` was not raised. Raising it makes the stored Release Readings outdated: the next `signals-update` reads those releases again, which costs money.
 
+### How old the data is
+
+Both signals pages and `signals-update` say when announcements were last looked for, also when nothing was new, and until when share prices are stored. They warn when a Company's announcements were not looked for in the last 24 hours, or its prices end before the last finished Trading Day. A day's prices are due from the midnight after it in New York (12:00 or 13:00 in Taiwan), since the scheduled run stores them during the evening. Until the first run of this version nobody knows when announcements were looked for, so the pages warn.
+
 ### No reading is overwritten
 
 Every reading of a call or a release adds a row to `earnings.call_reading_log` or `earnings.release_reading_log`, and the database refuses to change or delete one. The reading that counts is the earliest one by the validated model, under the current instructions and with every text stored by now, so reading a call again never picks a better version. Under a call the page says what the reading was made without, and whether an earlier one was overwritten before the logs existed. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).

@@ -289,3 +289,10 @@ CREATE TABLE IF NOT EXISTS earnings.hand_checks (
     checked_at timestamptz NOT NULL,
     PRIMARY KEY (model, instructions_hash)
 );
+
+-- When the SEC was last asked for each Company's announcements and all it had was stored, also when
+-- there was nothing new: the announcements themselves do not show that anybody looked.
+CREATE TABLE IF NOT EXISTS earnings.announcement_looks (
+    cik bigint PRIMARY KEY REFERENCES companies (cik),
+    looked_for_at timestamptz NOT NULL
+);

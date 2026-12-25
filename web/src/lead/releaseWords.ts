@@ -188,9 +188,22 @@ const BASIS: Record<ReleaseNumbers["eps_basis"], Line> = {
   gaap: `${SOURCE}’s figure is the GAAP one.`,
   non_gaap: `${SOURCE}’s figure is the non-GAAP one.`,
   both: `${SOURCE}’s figure is the same as both.`,
-  neither: { stressed: `${SOURCE}’s figure is not one of these.` },
+  neither: {
+    stressed: `${SOURCE}’s figure is not one of these, so it may not compare with the estimate.`,
+  },
   not_known: `Which of them ${SOURCE} gives is not known.`,
 };
+
+/** For a figure that only the model calls GAAP or non-GAAP. */
+function notStated({ eps_basis_not_stated: names }: ReleaseNumbers): Stressed[] {
+  if (names.length === 0) return [];
+  const figures = names.map((name) => (name === "eps_gaap" ? "GAAP" : "non-GAAP"));
+  return [
+    {
+      stressed: `The basis of the ${list.format(figures)} figure is the model’s word alone: the release does not state it.`,
+    },
+  ];
+}
 
 /** The source's figure against its estimate, and the Company's own two beside it. */
 export function epsLines(
@@ -210,6 +223,7 @@ export function epsLines(
     ...lines,
     `The company’s own, as a model read them: GAAP ${own(eps_gaap, "eps_gaap")}, non-GAAP ${own(eps_non_gaap, "eps_non_gaap")}`,
     ...(eps ? [BASIS[eps_basis]] : []),
+    ...notStated(release),
   ];
 }
 

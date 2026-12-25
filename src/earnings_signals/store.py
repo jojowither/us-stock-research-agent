@@ -249,6 +249,47 @@ def find_announcements(conn: psycopg.Connection, ticker: str) -> list[Announceme
     return [Announcement.model_validate(row) for row in rows]
 
 
+def save_look(conn: psycopg.Connection, cik: int, looked_for_at: datetime) -> None:
+    """Record that the Company's announcements were looked for, whether or not one was new."""
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.announcement_looks AS stored (cik, looked_for_at)
+            VALUES (%s, %s)
+            ON CONFLICT (cik) DO UPDATE
+            SET looked_for_at = greatest(stored.looked_for_at, EXCLUDED.looked_for_at)
+            """,
+            (cik, looked_for_at),
+        )
+
+
+def last_looks(conn: psycopg.Connection) -> dict[str, datetime]:
+    """When each Company's announcements were last looked for, by ticker; one whose time is not
+    known is left out."""
+    if not _exists(conn, "earnings.announcement_looks"):
+        return {}
+    rows = conn.execute(
+        "SELECT c.ticker, l.looked_for_at"
+        " FROM earnings.announcement_looks l JOIN companies c USING (cik)"
+    ).fetchall()
+    return dict(rows)
+
+
+def last_price_days(conn: psycopg.Connection) -> dict[str, date]:
+    """The last Trading Day each Company has a price of, by ticker."""
+    rows = conn.execute(
+        """
+        SELECT c.ticker, last.trading_day FROM companies c
+        -- One step in the index for each Company, not a scan of every price.
+        CROSS JOIN LATERAL (
+            SELECT trading_day FROM share_prices s WHERE s.cik = c.cik
+            ORDER BY trading_day DESC LIMIT 1
+        ) last
+        """
+    ).fetchall()
+    return dict(rows)
+
+
 def save_eps_results(
     conn: psycopg.Connection, cik: int, results: list[EpsResult], fetched_at: datetime
 ) -> None:

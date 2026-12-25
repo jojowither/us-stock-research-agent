@@ -62,6 +62,8 @@ It stands beside the main result with the other Checks and replaces nothing. Onl
 - **What it cannot be used for.** The rule sees the text alone, never a price, a score or the time, and is applied when a transcript is stored. A call read again counts with the time of the new reading: made after the close of the fifth Trading Day, it is off the Signal Card, even if the reading before was early enough. A changed rule judges every stored transcript again, and the verdicts before stay stored. Before the decision is stored, a hold can still change which calls it counts.
 - **History.** Transcripts, announcements and EPS results keep every value a source sent from that day on, in a table the database lets nobody change or delete. A value replaced before that day is lost.
 
+**An uncertain EPS is marked, not left out** (#90). The baseline goes on using the source's figure when it is neither of the Company's own two, and the validation names such calls in a note. Whether a release states the basis of its own figure is worked out from the stored release and quote each time, beside the checks of the Release Reading and not as one of them: it refuses nothing, so no release is read again for it.
+
 The entry day of a New Call is found in a list of NYSE holidays, since its price is not stored yet. The validation still takes its Trading Days from the stored prices.
 
 ## Considered Options

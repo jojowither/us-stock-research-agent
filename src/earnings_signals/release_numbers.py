@@ -7,6 +7,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
+from earnings_signals.calls import Announcement
+from earnings_signals.release_quotes import ReleaseText
 from earnings_signals.release_reading import (
     Amount,
     FigureName,
@@ -89,6 +91,11 @@ class ReleaseNumbers(BaseModel):
     eps_basis: EpsBasis = Field(
         description="Which of the two the reported EPS of the published numbers is."
     )
+    eps_basis_not_stated: list[FigureName] = Field(
+        default=[],
+        description="Those of `eps_gaap` and `eps_non_gaap` whose basis the release does not "
+        "state: which of the two it is, is the model's word alone.",
+    )
     refused: list[FigureName] = Field(
         default=[], description="Figures the reading gave that did not match their quotes."
     )
@@ -100,10 +107,13 @@ class ReleaseNumbers(BaseModel):
 
 
 def release_numbers(
-    reading: ReleaseReading | None, guidance: Guidance | None, source_eps: Decimal | None
+    reading: ReleaseReading | None,
+    guidance: Guidance | None,
+    source_eps: Decimal | None,
+    release: Announcement | None,
 ) -> ReleaseNumbers:
-    """`reading` as `current_reading` gives it, `guidance` as for `outlook_state`, and the reported
-    EPS of the outside source."""
+    """`reading` as `current_reading` gives it, `guidance` as for `outlook_state`, the reported
+    EPS of the outside source, and the release that was read."""
     outlook, basis = outlook_state(guidance, reading), eps_basis(source_eps, reading)
     if reading is None:
         return ReleaseNumbers(outlook=outlook, eps_basis=basis)
@@ -118,6 +128,7 @@ def release_numbers(
         eps_gaap=reading.eps_gaap,
         eps_non_gaap=reading.eps_non_gaap,
         eps_basis=basis,
+        eps_basis_not_stated=eps_basis_not_stated(reading, release),
         refused=reading.refused,
         gives_outlook=reading.gives_outlook,
     )
@@ -182,6 +193,24 @@ def eps_basis(source_eps: Decimal | None, reading: ReleaseReading | None) -> Eps
     if reading.eps_gaap is None or FigureName.EPS_NON_GAAP in reading.refused:
         return EpsBasis.NOT_KNOWN
     return EpsBasis.NEITHER
+
+
+def eps_basis_not_stated(
+    reading: ReleaseReading | None, release: Announcement | None
+) -> list[FigureName]:
+    """The Company's EPS figures that only the model calls GAAP or non-GAAP. It is worked out from
+    the stored release each time, so no reading has to be made again for it."""
+    if reading is None or release is None:
+        return []
+    text = ReleaseText(release.release_text, release.fiscal_quarter, release.period_end)
+    return [
+        name
+        for name, eps in (
+            (FigureName.EPS_GAAP, reading.eps_gaap),
+            (FigureName.EPS_NON_GAAP, reading.eps_non_gaap),
+        )
+        if eps is not None and not text.states_basis(eps, non_gaap=name is FigureName.EPS_NON_GAAP)
+    ]
 
 
 def release_eps(reading: ReleaseReading | None) -> Decimal | None:
