@@ -4,7 +4,7 @@ from Postgres without calling a model."""
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any
 
@@ -262,7 +262,6 @@ def _listed_calls(
         if (announcement := companies[row.ticker].announcement(row.fiscal_quarter)) is not None
     ]
     numbers = published_numbers(conn, announced, position_usd)
-    now = datetime.now(UTC)
     listed = []
     for row in rows:
         ticker, quarter = row.ticker, row.fiscal_quarter
@@ -282,7 +281,6 @@ def _listed_calls(
                 store.transcript_checks(conn, ticker),
                 history,
                 group,
-                now,
             )
         previous = read.get((ticker, previous_quarter(quarter)))
         published = numbers.get((ticker, quarter), PublishedNumbers())

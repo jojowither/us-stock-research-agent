@@ -66,7 +66,6 @@ def unread_state(
     transcripts: Mapping[FiscalQuarter, tuple[bool, datetime]],
     history: Mapping[str, RequestHistory],
     group: Group,
-    now: datetime,
 ) -> CallState:
     """What a call without a Call Reading waits for, by the rules of calls Ingestion and
     `signals-read`. `announced` holds the Company's quarters in the order of their

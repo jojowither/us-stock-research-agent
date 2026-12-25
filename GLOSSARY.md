@@ -145,7 +145,7 @@ The outlook the Company gave before a guidance cut, quoted from the previous Ear
 _Avoid_: Old guidance, consensus, estimate
 
 **Opening Gap**:
-The move from the last close before an Earnings Release to the next open, which nobody trading after the news could get.
+The move from the last close before an Earnings Release to the next open, which nobody trading after the news could get. A release that came while the market was open has none.
 _Avoid_: Overnight return, jump, slippage
 
 **Trading Cost**:

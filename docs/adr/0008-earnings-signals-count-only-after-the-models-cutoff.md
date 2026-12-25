@@ -20,10 +20,10 @@ A second, separate reading was decided on 2026-12-25 (#84): the Release Reading,
 
 Two more Checks were fixed on 2026-12-25 (#84), before any Release Reading was made:
 
-- **New-period outlook.** When the release compares no outlook, the baseline's outlook condition is met if the midpoint for the next quarter's revenue is below the revenue just reported. A release without any outlook does not meet it. The difference includes the season, which the Check cannot tell from a weaker outlook.
-- **EPS from the release.** The baseline's EPS condition uses the release's non-GAAP figure, or the GAAP one when there is none, against the same estimate.
+- **New-period outlook.** When the release compares no outlook, the baseline's outlook condition is met if the midpoint for the next quarter's revenue is below the revenue just reported. A release without any outlook does not meet it, nor does a first outlook that gives no revenue for the next quarter. The difference includes the season, which the Check cannot tell from a weaker outlook.
+- **EPS from the release.** The baseline's EPS condition uses the release's non-GAAP figure, or the GAAP one when there is none, against the same estimate. The estimate counts even when its source has no reported EPS; without an estimate the condition is not met.
 
-Both were chosen after the first 11 calls had been seen, and because of them: releases with a first outlook for a new period had counted as having none, and the source's EPS was often not the Company's own. Only calls announced after that date are an honest test of them. They follow the same minimum sample as the other Checks and never replace the main result, which did not change. A call with a figure not known is left out of that Check alone.
+Both were chosen after the first 11 calls had been seen, and because of them: releases with a first outlook for a new period had counted as having none, and the source's EPS was often not the Company's own. Only calls announced after that date are an honest test of them. They follow the same minimum sample as the other Checks and never replace the main result, which did not change. A Check in which no call used what it changes has tested nothing, and is not compared with the main result. A call is left out of a Check alone when a figure it needs is not known: there is no usable Release Reading, the figure was refused, or it cannot be worked out.
 
 The entry day of a New Call is found in a list of NYSE holidays, since its price is not stored yet. The validation still takes its Trading Days from the stored prices.
 
