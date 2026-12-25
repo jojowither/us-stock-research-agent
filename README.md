@@ -185,6 +185,12 @@ uv run signals-validate               # after stock-ingest-prices has stored the
 
 To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's and stores the counts, without any text, for the page. Transcripts and prices never enter git.
 
+### Test the checks of releases on the real ones
+
+Code checks every figure the model copies from an Earnings Release. `uv run signals-replay-releases export` writes the stored answers, and what the checks made of them, to `local/release-checks.yaml`. Compare each entry with the release and write `checked: yes`. After a change of the checks, `uv run signals-replay-releases` runs them again on those answers, without a model, and names each figure that is no longer as on the list (exit code 1), but not its value. Readings made before 2026-12-26 did not keep the model's answer. Theirs is worked out from the figures they kept, so it shows a figure that is lost or changed, not one that was refused or missed.
+
+CI runs the checks on invented texts, and fails when an outcome changed and `CHECKS_VERSION` was not raised. Raising it makes the stored Release Readings outdated: the next `signals-update` reads those releases again, which costs money.
+
 ### No reading is overwritten
 
 Every reading of a call or a release adds a row to `earnings.call_reading_log` or `earnings.release_reading_log`, and the database refuses to change or delete one. The reading that counts is the earliest one by the validated model, under the current instructions and with every text stored by now, so reading a call again never picks a better version. Under a call the page says what the reading was made without, and whether an earlier one was overwritten before the logs existed. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).

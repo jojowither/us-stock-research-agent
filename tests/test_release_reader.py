@@ -311,6 +311,129 @@ def test_an_outlook_is_kept_as_its_low_and_high_end(words, unit, low, high):
     assert next_revenue(sentence, sentence, figure, unit) == between(low, high)
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        "We pay a dividend per share of",
+        "Cash dividends declared per share",
+        "Stock-based compensation per diluted share",
+        "The average price per share was",
+        "Book value per share",
+        "Free cash flow per diluted share",
+        "Revenue per share",
+    ],
+)
+def test_another_amount_per_share_is_no_earnings_per_share(words):
+    line = f"{words} $0.25"
+
+    assert reported_eps(line, line, "$0.25") is None
+
+
+OUTLOOK_HEADING = "Fourth Quarter of Fiscal 2027 Outlook"
+
+
+@pytest.mark.parametrize(
+    "change", ["14 percent", "14%", "12% to 14%", "150 basis points", "150 basis-points", "2x"]
+)
+def test_a_percentage_and_an_amount_after_it_are_no_range(change):
+    revenue = f"Revenue grew {change} to $4.4 billion."
+    own_eps = f"GAAP diluted earnings per share grew {change} to $1.10, from $0.96."
+
+    assert reported_revenue(revenue, revenue, "$4.4 billion") == Decimal(4_400_000_000)
+    assert reported_eps(own_eps, own_eps, "$1.10") == Decimal("1.10")
+    assert reported_revenue(revenue, revenue, f"{change} to $4.4 billion") is None
+
+
+def test_an_outlook_after_a_percentage_keeps_its_own_range():
+    sentence = "Revenue is expected to grow 14 percent to $4.4 billion to $4.6 billion."
+    text = f"{OUTLOOK_HEADING}\n{sentence}"
+
+    assert next_revenue(text, sentence, "$4.4 billion to $4.6 billion") == between(
+        "4400000000", "4600000000"
+    )
+
+
+def test_an_amount_and_a_percentage_after_it_are_no_range():
+    row = "Total revenue $4,400 - 14%"
+    text = f"(in millions)\nThree Months Ended October 25, 2026\n{row}"
+
+    assert reported_revenue(text, row, "$4,400") == Decimal(4_400_000_000)
+    assert reported_revenue(text, row, "$4,400 - 14%") is None
+
+
+@pytest.mark.parametrize("figure", ["12 - 14%", "12 to 14 percent", "12 to 14 percentage points"])
+def test_a_range_of_percentages_that_says_so_only_at_its_end_is_no_money(figure):
+    row = f"Total revenue growth {figure}"
+    text = f"{OUTLOOK_HEADING}\n(in millions)\n{row}"
+
+    assert next_revenue(text, row, figure) is None
+    assert next_revenue(text, row, figure.split(" p")[0].rstrip("%")) is None
+
+
+@pytest.mark.parametrize("unit", ["percent", "percentage points", "basis points", "basis-points"])
+def test_a_small_range_of_percentages_is_no_earnings_per_share(unit):
+    sentence = f"Growth of non-GAAP diluted EPS is expected to be 0.10 to 0.14 {unit}."
+
+    assert next_eps(f"{OUTLOOK_HEADING}\n{sentence}", sentence, "0.10 to 0.14") is None
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Revenue is expected to grow from",
+        "Revenue is expected to rise 14 percent from",
+        "Revenue is expected to decline from",
+        "We are raising our revenue outlook from",
+        "We expect revenue growth from",
+        "Revenue is expected to go from",
+        "Revenue is expected to grow by about",
+        "Revenue is expected to rise approximately",
+        "We expect revenue growth of",
+    ],
+)
+def test_a_change_is_not_the_range_of_the_outlook(words):
+    sentence = f"{words} $3.9 billion to $4.4 billion."
+    text = f"{OUTLOOK_HEADING}\n{sentence}"
+
+    assert next_revenue(text, sentence, "$3.9 billion to $4.4 billion") is None
+
+
+def test_a_change_of_earnings_per_share_is_not_the_range_of_the_outlook():
+    sentence = "Non-GAAP diluted EPS is expected to grow from $0.96 to $1.10."
+
+    assert next_eps(f"{OUTLOOK_HEADING}\n{sentence}", sentence, "$0.96 to $1.10") is None
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Revenue is expected to be from",
+        "Our raised revenue outlook is from",
+        "We expect revenue to grow, ranging from",
+        "We expect growth to go on, with revenue between",
+    ],
+)
+def test_a_range_may_be_said_with_from_or_between(words):
+    joined = "and" if words.endswith("between") else "to"
+    figure = f"$4.3 billion {joined} $4.4 billion"
+    text = f"{OUTLOOK_HEADING}\n{words} {figure}."
+
+    assert next_revenue(text, f"{words} {figure}.", figure) == between("4300000000", "4400000000")
+
+
+@pytest.mark.parametrize("figure", ["$4.3 billion", "$4.4 billion"])
+def test_an_end_of_a_range_with_brackets_in_it_is_not_the_outlook(figure):
+    sentence = "We expect revenue of $4.3 billion (up 12%) to $4.4 billion (up 14%)."
+
+    assert next_revenue(f"{OUTLOOK_HEADING}\n{sentence}", sentence, figure) is None
+
+
+def test_a_change_with_its_percentage_in_brackets_leaves_the_result():
+    sentence = "Revenue increased $0.5 billion (13 percent) to $4.4 billion."
+
+    assert reported_revenue(sentence, sentence, "$4.4 billion") == Decimal(4_400_000_000)
+
+
 def test_one_end_of_a_range_is_not_the_outlook():
     sentence = "For the fourth quarter of fiscal 2027, we expect revenue of $480 to $510 million."
 

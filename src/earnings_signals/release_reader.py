@@ -129,6 +129,7 @@ def checked_reading(
         eps_gaap=_single(eps_gaap, Amount),
         eps_non_gaap=_single(eps_non_gaap, Amount),
         refused=checks.refused,
+        answer=figures.model_dump(mode="json"),
         model=model_name,
         instructions_hash=release_instructions_hash(),
         release_accession=announcement.accession_number,
