@@ -21,6 +21,11 @@ def previous_quarter(quarter: FiscalQuarter) -> FiscalQuarter:
     return f"{year - 1}Q4" if number == 1 else f"{year}Q{number - 1}"
 
 
+def next_quarter(quarter: FiscalQuarter) -> FiscalQuarter:
+    year, number = int(quarter[:4]), int(quarter[-1])
+    return f"{year + 1}Q1" if number == 4 else f"{year}Q{number + 1}"
+
+
 # The clock of the exchanges, the SEC and the Companies' announcements.
 EASTERN = ZoneInfo("America/New_York")
 

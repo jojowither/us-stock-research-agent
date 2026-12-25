@@ -450,6 +450,36 @@ def test_an_exported_sheet_scores_as_unlabelled(stored_readings, sheet, capfd):
 
     assert main(["score"], labels=sheet) == 0
     assert "Still unlabelled: 2 of 2 entries" in capfd.readouterr().out
+    # Nothing was checked, which is not the same as nothing missed.
+    with psycopg.connect(stored_readings) as conn:
+        assert store.find_hand_check(conn, "test-model", "test") is None
+
+
+def test_score_keeps_what_was_missed_in_the_finished_calls(
+    scored_readings, earnings_database, sheet
+):
+    write(
+        sheet,
+        entry("2027Q1", labelled("customer_delay", "yes", "yes")),
+        entry(
+            "2027Q2",
+            labelled("customer_delay", "yes", "no"),
+            missed="[guidance_cut, cautious_tone, guidance_cut]",
+        ),
+        # Not finished, so what it lacks is not known yet.
+        entry("2028Q1", labelled("cautious_tone", "yes", ""), missed="[guidance_cut]"),
+        entry("2028Q2", checked=""),
+    )
+    # As before the first run of an Ingestion that knows the table.
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute("DROP TABLE earnings.hand_checks")
+
+    assert main(["score"], labels=sheet) == 0
+
+    with psycopg.connect(earnings_database) as conn:
+        found = store.find_hand_check(conn, "test-model", "test")
+    assert found is not None
+    assert (found.calls, found.missed) == (2, 2)
 
 
 @pytest.mark.parametrize(

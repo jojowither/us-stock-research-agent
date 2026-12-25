@@ -37,8 +37,9 @@ from earnings_signals.readings import (
     stored_calls,
     stored_readings,
 )
+from earnings_signals.returns import is_in_time
 from earnings_signals.settings import CallIngestSettings
-from earnings_signals.trading_calendar import in_time_deadline, is_new_call
+from earnings_signals.trading_calendar import entry_day, in_time_deadline, is_new_call
 from stock_agent import answering, backup, db
 from stock_agent.error_text import first_line
 from stock_agent.ingestion import SEC_REQUEST_GAP
@@ -221,7 +222,8 @@ def _describe(
     read_at = store.reading_times(conn, call.ticker).get(call.fiscal_quarter)
     check = store.transcript_checks(conn, call.ticker).get(call.fiscal_quarter)
     if read_at is not None:
-        state = "read in time" if announced_at <= read_at < deadline else "read, but not in time"
+        in_time = is_in_time(read_at, announced_at, entry_day(announced_at))
+        state = "read in time" if in_time else "read, but not in time"
         reading = stored_readings(conn).get((call.ticker, call.fiscal_quarter))
         if reading is not None and not reading.had_previous_call:
             state += ", without the previous call"

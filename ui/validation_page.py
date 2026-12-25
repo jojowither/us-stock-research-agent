@@ -37,6 +37,16 @@ CHECKS = {
         "The peers' mean is multiplied by beta, how much the share usually moves when its peers "
         "move by 1%",
     ),
+    "new_period_outlook": (
+        "New-period outlook",
+        "When the release compares no outlook, the published numbers count it as a warning if the "
+        "middle of the outlook for the next quarter's revenue is below the revenue just reported",
+    ),
+    "release_eps": (
+        "Earnings per share from the release",
+        "The company's own non-GAAP figure, or its GAAP one when there is no other, is compared "
+        "with the same estimate",
+    ),
 }
 
 

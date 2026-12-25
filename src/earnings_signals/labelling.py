@@ -5,6 +5,7 @@ import argparse
 import random
 import sys
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import psycopg
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter, ValidationError
 
+from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.groups import Group, group_of
 from earnings_signals.readings import (
@@ -344,7 +346,14 @@ def _score(labels: Path) -> str:
         calls = load_sheet(labels)
     except ValueError as error:
         raise Failure(str(error), setup=True) from error
-    readings = _from_database(stored_readings)
+    _from_database(lambda conn: _compare_and_keep(conn, calls))
+    return score_report(calls)
+
+
+def _compare_and_keep(conn: psycopg.Connection, calls: Sequence[LabelledCall]) -> None:
+    """Store the counts of the finished calls, for the page: the sheet itself quotes transcripts
+    and never leaves local/. Raises Failure when a call was read again since the export."""
+    readings = stored_readings(conn)
     changed = [
         f"{call.ticker} {call.fiscal_quarter}"
         for call in calls
@@ -356,7 +365,17 @@ def _score(labels: Path) -> str:
             "remove those entries, or write a new sheet with `signals-label export --force`",
             setup=True,
         )
-    return score_report(calls)
+    finished = [call for call in calls if call.labelled]
+    if finished:
+        store.apply_schema(conn)
+    for model, instructions in {(call.model, call.instructions_hash) for call in finished}:
+        checked = [c for c in finished if (c.model, c.instructions_hash) == (model, instructions)]
+        found = store.HandCheck(
+            calls=len(checked),
+            missed=sum(len(set(call.missed)) for call in checked),
+            checked_at=datetime.now(UTC),
+        )
+        store.save_hand_check(conn, model, instructions, found)
 
 
 def score_report(calls: Sequence[LabelledCall]) -> str:

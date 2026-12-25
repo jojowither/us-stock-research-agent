@@ -15,6 +15,8 @@ test("names from the API are readable", () => {
 test("an unread call says what it waits for and what to run, a read one nothing", () => {
   expect(nextStep(listedCall())).toBeNull();
   expect(nextStep(listedCall(unread("ready_to_read")))).toContain("`uv run signals-update`");
+  expect(nextStep(listedCall(unread("not_asked_yet")))).toContain("has not been asked for yet");
+  expect(headline(listedCall(unread("not_asked_yet")), {})).toBe("Transcript not asked for yet");
   expect(nextStep(listedCall({ ...unread("left_out"), ticker: "ABC" }))).toContain(
     "`uv run signals-read ABC --quarter 2026Q4`",
   );

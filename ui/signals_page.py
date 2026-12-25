@@ -39,6 +39,8 @@ NEXT_STEPS = {
     "waiting_for_previous_transcript": "It waits for the transcript or the announcement of the "
     "previous fiscal quarter, which shows what is new in this one. `uv run signals-update` looks "
     "for it.",
+    "not_asked_yet": "Its transcript has not been asked for yet: the source answers only 25 "
+    "requests a day. `uv run signals-update` asks for it when its turn comes.",
     "waiting_for_transcript": "It waits for its transcript. `uv run signals-update` asks for it "
     "and reads the call once it is there.",
     "no_transcript_expected": "No transcript is expected any more: the source had none in the "

@@ -26,7 +26,7 @@ from stock_agent.settings import IngestSettings
 models.ALLOW_MODEL_REQUESTS = False
 
 # Made-up Companies, calls and releases for the earnings_signals tests.
-pytest_plugins = ["signals_fixtures"]
+pytest_plugins = ["signals_fixtures", "signals_api_fixtures", "ui_fixtures"]
 
 # A separate database, so tests never touch data a developer ingested.
 TEST_DATABASE_URL = os.environ.get(

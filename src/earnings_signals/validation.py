@@ -25,6 +25,7 @@ from earnings_signals.calls import (
 from earnings_signals.checks import check_results, improvement_between
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.readings import instructions_hash, require_tables
+from earnings_signals.release_numbers import outlook_state
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
@@ -328,10 +329,16 @@ def _measure_call(
         ],
         eps=None if eps is None else EpsAgainstEstimate(reported=eps[0], estimated=eps[1]),
         release_guidance=reading.release_guidance,
+        # No Release Reading is used yet, so what rests on one is not known.
+        outlook=outlook_state(reading.release_guidance, None),
+        next_quarter_change=None,
+        release_eps=None,
         reaction=reaction.own,
         reaction_vs_peers=reaction.relative,
         caution_score=caution_score(reading),
         avoided_by=[rule for rule in Rule if rule in avoided_by],
+        avoided_with_new_period_outlook=None,
+        avoided_with_release_eps=None,
         read_at=read_at,
         in_time=is_in_time(read_at, announcement.announced_at, entry),
         opening_gap=opening_gap,
@@ -538,6 +545,8 @@ CHECK_NAMES = {
     Check.REACTION_ONLY: "Reaction-only baseline",
     Check.WITHOUT_ANNOUNCING_PEERS: "Without announcing Peers",
     Check.BETA_ADJUSTED: "Adjusted for Beta",
+    Check.NEW_PERIOD_OUTLOOK: "New-period outlook",
+    Check.RELEASE_EPS: "EPS from the release",
 }
 NOT_CORRECTED_FOR = [
     "Not corrected for: a Peer that announces in the same days moves the peer mean with its own "

@@ -4,15 +4,13 @@ from decimal import Decimal
 
 import psycopg
 import pytest
-from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
-from pydantic import SecretStr
-from pydantic_ai.models.function import FunctionModel
+from signals_api_fixtures import READ_AT, get
 
 from earnings_signals import store
-from earnings_signals.calls import Announcement, Transcript, Turn
+from earnings_signals.calls import Announcement, Transcript
 from earnings_signals.groups import VALIDATION_GROUP, Group, companies
-from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
+from earnings_signals.signals import SignalKind
 from earnings_signals.validation_report import (
     Improvement,
     Rule,
@@ -20,11 +18,8 @@ from earnings_signals.validation_report import (
     ValidationReport,
     Weeks,
 )
-from stock_agent import api
 from stock_agent.db import Company, DailyPrice, save_share_prices
-from stock_agent.settings import Settings
 
-READ_AT = datetime(2026, 12, 1, tzinfo=UTC)
 SHAPE_PATH = "/signals/calls/NVDA/2027Q3/shape"
 PATHS = [
     "/signals/calls?group=validation",
@@ -32,43 +27,6 @@ PATHS = [
     "/signals/validation",
     SHAPE_PATH,
 ]
-
-
-def must_not_be_called(messages, info):
-    raise AssertionError("the API called the model")
-
-
-def get(path: str):
-    settings = Settings(google_api_key=SecretStr("test-key"))
-    return TestClient(api.create_app(settings, FunctionModel(must_not_be_called))).get(path)
-
-
-@pytest.fixture
-def save(earnings_database, reading, announcement):
-    """Store one read call, announced on `announced` when given."""
-
-    def run(ticker: str, cik: int, quarter: str, announced: date | None, *kinds: SignalKind):
-        signals = [
-            CallSignal(
-                kind=kind,
-                new_in_call=True,
-                explanation="Made up.",
-                evidence=[Evidence(source=Source.CALL, quote="Made up words.")],
-            )
-            for kind in kinds
-        ]
-        read = reading.model_copy(
-            update={"ticker": ticker, "fiscal_quarter": quarter, "signals": signals}
-        )
-        with psycopg.connect(earnings_database) as conn:
-            store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
-            store.save_reading(conn, cik, read, READ_AT)
-            if announced is not None:
-                at = datetime(announced.year, announced.month, announced.day, 21, tzinfo=UTC)
-                update = {"ticker": ticker, "fiscal_quarter": quarter, "announced_at": at}
-                store.save_announcement(conn, cik, announcement.model_copy(update=update))
-
-    return run
 
 
 def test_a_read_call_is_served_with_its_score_and_evidence(
@@ -83,8 +41,10 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
     assert response.status_code == 200
     (call,) = response.json()["calls"]
     assert datetime.fromisoformat(call.pop("announced_at")) == announcement.announced_at
-    # Tested on its own below.
-    del call["published"]
+    assert datetime.fromisoformat(call.pop("read_at")) == READ_AT
+    # Tested on their own, here and in test_signals_list_api.py.
+    for name in ("published", "release", "transcript_requests"):
+        del call[name]
     assert call == {
         "ticker": "NVDA",
         "name": "Chipco (made up)",
@@ -111,6 +71,11 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
             }
         ],
         "previous_score": None,
+        "previous_flagged": None,
+        # Read on 1 December, after the entry day's close on 18 November.
+        "in_time": False,
+        "model": "test-model",
+        "instructions_hash": "test",
     }
 
 
@@ -197,6 +162,9 @@ def test_a_companys_call_comes_with_the_published_numbers(announced_call):
         "deadline": "2026-11-18T16:00:00-05:00",
         "reaction": pytest.approx(-10),
         "reaction_vs_peers": pytest.approx(-12),
+        "reaction_vs_watch_group": None,
+        "reaction_days": 1,
+        "opening_gap": None,
         "reported_earlier": False,
         "trading_cost": None,
     }
@@ -213,6 +181,7 @@ def test_a_release_before_the_open_has_its_reaction_from_the_day_before(announce
     numbers = published()
 
     assert (numbers["reaction_from"], numbers["entry_day"]) == ("2026-11-16", "2026-11-18")
+    assert numbers["reaction_days"] == 2
     assert numbers["reaction"] == pytest.approx(12.5)
     assert numbers["reaction_vs_peers"] == pytest.approx(0.3)
 
@@ -258,6 +227,9 @@ def test_numbers_that_are_not_stored_yet_are_null(earnings_database, reading, an
             "deadline",
             "reaction",
             "reaction_vs_peers",
+            "reaction_vs_watch_group",
+            "reaction_days",
+            "opening_gap",
             "trading_cost",
         )
     ) | {"reported_earlier": False}
@@ -280,6 +252,8 @@ def test_the_stored_trading_days_come_before_the_calendar(announced_call):
 
     assert published()["entry_day"] == "2026-11-19"
     assert published()["deadline"] == "2026-11-19T16:00:00-05:00"
+    # Two days by the calendar, but the shares traded on one of them.
+    assert published()["reaction_days"] == 1
 
 
 def test_an_announcement_before_the_calendar_has_no_entry_day_without_prices(save):
@@ -414,27 +388,6 @@ def test_a_watch_group_call_has_its_numbers_too(announced_call, save):
     assert (numbers["reaction"], numbers["reaction_vs_peers"]) == (pytest.approx(10), None)
 
 
-@pytest.fixture
-def announce(earnings_database, announcement):
-    """Store a Company's announcements, by Fiscal Quarter."""
-
-    def run(ticker: str, cik: int, quarters: dict[str, datetime]):
-        with psycopg.connect(earnings_database) as conn:
-            store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
-            for quarter, at in quarters.items():
-                update = {"ticker": ticker, "fiscal_quarter": quarter, "announced_at": at}
-                store.save_announcement(conn, cik, announcement.model_copy(update=update))
-
-    return run
-
-
-def ask_for(cik: int, quarter: str, *, found: bool) -> None:
-    turns = [Turn(speaker="Pat Example", title="CEO", text="Made up.")] if found else []
-    transcript = Transcript(ticker="AMD", fiscal_quarter=quarter, turns=turns)
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        store.save_transcript(conn, cik, transcript, READ_AT)
-
-
 def test_an_unread_call_is_listed_with_what_is_known_and_no_score(save, announce):
     save("AMD", 2, "2026Q2", date(2026, 8, 4), SignalKind.CUSTOMER_DELAY)
     save("INTC", 3, "2026Q3", date(2026, 10, 22))
@@ -447,7 +400,7 @@ def test_an_unread_call_is_listed_with_what_is_known_and_no_score(save, announce
     assert (amd["ticker"], amd["fiscal_quarter"], amd["state"]) == (
         "AMD",
         "2026Q3",
-        "waiting_for_transcript",
+        "not_asked_yet",
     )
     assert (amd["caution_score"], amd["flagged"], amd["signals"]) == (None, None, None)
     assert amd["previous_score"] == 2
@@ -456,73 +409,6 @@ def test_an_unread_call_is_listed_with_what_is_known_and_no_score(save, announce
     assert (intc["ticker"], intc["state"], intc["caution_score"]) == ("INTC", "read", 0)
     # A Company's own calls are the read ones.
     assert [c["fiscal_quarter"] for c in get("/signals/calls/AMD").json()] == ["2026Q2"]
-
-
-def state_of(ticker: str) -> str:
-    group = "watch" if ticker == "OKLO" else "validation"
-    calls = get(f"/signals/calls?group={group}").json()["calls"]
-    return next(c["state"] for c in calls if c["ticker"] == ticker)
-
-
-def test_an_unread_call_waits_for_the_transcripts_it_needs(announce):
-    now = datetime.now(UTC)
-    announce(
-        "AMD",
-        2,
-        {"2026Q2": now - timedelta(days=95), "2026Q3": now - timedelta(days=2)},
-    )
-    assert state_of("AMD") == "waiting_for_transcript"
-    ask_for(2, "2026Q3", found=False)
-    assert state_of("AMD") == "waiting_for_transcript"
-    ask_for(2, "2026Q3", found=True)
-    assert state_of("AMD") == "waiting_for_previous_transcript"
-    # The source has none, so nothing more will come.
-    ask_for(2, "2026Q2", found=False)
-    assert state_of("AMD") == "ready_to_read"
-
-
-def test_a_call_waits_for_a_missing_announcement_only_between_stored_ones(announce):
-    announce("AMD", 2, {"2026Q3": READ_AT})
-    ask_for(2, "2026Q3", found=True)
-    assert state_of("AMD") == "ready_to_read"
-
-    # Now the one of 2026Q2 is missing in between, so storing it must have failed.
-    announce("AMD", 2, {"2026Q1": datetime(2026, 5, 5, tzinfo=UTC)})
-    assert state_of("AMD") == "waiting_for_previous_transcript"
-
-
-def test_no_transcript_is_expected_a_month_after_the_announcement(announce):
-    month_ago = datetime.now(UTC) - timedelta(days=30)
-    announce("AMD", 2, {"2026Q3": month_ago + timedelta(minutes=5)})
-    announce("INTC", 3, {"2026Q3": month_ago})
-    # Ingestion still asks for one it never asked for.
-    announce("TXN", 4, {"2026Q3": month_ago})
-    ask_for(2, "2026Q3", found=False)
-    ask_for(3, "2026Q3", found=False)
-
-    assert state_of("AMD") == "waiting_for_transcript"
-    assert state_of("INTC") == "no_transcript_expected"
-    assert state_of("TXN") == "waiting_for_transcript"
-
-
-def test_a_call_signals_read_leaves_out_is_not_ready(announce):
-    # Announced before 2026-04-01 in New York, though not in UTC.
-    announce("AMD", 2, {"2026Q1": datetime(2026, 4, 1, 1, tzinfo=UTC)})
-    ask_for(2, "2026Q1", found=True)
-    # Two quarters are fetched for the Watch Group, by announcement: here not the previous one.
-    announce(
-        "OKLO",
-        5,
-        {
-            "2026Q2": datetime(2026, 8, 4, tzinfo=UTC),
-            "2026Q1": datetime(2026, 8, 5, tzinfo=UTC),
-            "2026Q3": datetime(2026, 11, 4, tzinfo=UTC),
-        },
-    )
-    ask_for(5, "2026Q3", found=True)
-
-    assert state_of("AMD") == "left_out"
-    assert state_of("OKLO") == "left_out"
 
 
 def test_companies_without_an_announcement_are_named(save):

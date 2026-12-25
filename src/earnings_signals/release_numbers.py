@@ -1,0 +1,150 @@
+"""What follows from a Release Reading, for the page, the API and the validation alike. Nothing
+here reads the store."""
+
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+from earnings_signals.release_reading import (
+    Amount,
+    FigureName,
+    Outlook,
+    ReleaseReading,
+    RevenueAmount,
+)
+from earnings_signals.signals import Guidance
+
+# The EPS source gives up to four decimals and a Company gives cents, so half a cent apart is the
+# same figure rounded.
+EPS_ROUNDING = Decimal("0.005")
+
+
+class OutlookState(StrEnum):
+    """What the Earnings Release does about the Company's own outlook."""
+
+    RAISED = "raised"
+    MAINTAINED = "maintained"
+    LOWERED = "lowered"
+    # It gives a New-Period Outlook, which no earlier one can be compared with.
+    NEW_PERIOD = "new_period"
+    # It gives none at all.
+    NONE = "none"
+    NOT_KNOWN = "not_known"
+
+
+class EpsBasis(StrEnum):
+    """Which of the Company's own EPS figures the source's one is."""
+
+    GAAP = "gaap"
+    NON_GAAP = "non_gaap"
+    # The Company's two are the same.
+    BOTH = "both"
+    NEITHER = "neither"
+    NOT_KNOWN = "not_known"
+
+
+class ReleaseNumbers(BaseModel):
+    """What the Release Reading of the release stored now holds, and what follows from it. A null
+    figure is not known when `refused` names it or `read_at` is null, and otherwise not in the
+    release."""
+
+    read_at: datetime | None = Field(
+        default=None, description="Null when there is no Release Reading of the stored release."
+    )
+    outlook: OutlookState = Field(
+        description="`new_period`: an outlook for a period that had none before, so it is "
+        "compared with nothing. `none`: the release gives no outlook."
+    )
+    next_quarter: Outlook | None = None
+    year: Outlook | None = None
+    next_quarter_change: float | None = Field(
+        default=None,
+        description="From the reported quarter's revenue to the midpoint of the next quarter's "
+        "outlook, in percent. It includes the season.",
+    )
+    revenue: RevenueAmount | None = Field(
+        default=None, description="Of the reported quarter, in whole US dollars."
+    )
+    eps_gaap: Amount | None = None
+    eps_non_gaap: Amount | None = None
+    eps_basis: EpsBasis = Field(
+        description="Which of the two the reported EPS of the published numbers is."
+    )
+    refused: list[FigureName] = Field(
+        default=[], description="Figures the reading gave that did not match their quotes."
+    )
+
+
+def release_numbers(
+    reading: ReleaseReading | None, guidance: Guidance | None, source_eps: Decimal | None
+) -> ReleaseNumbers:
+    """`reading` as `current_reading` gives it, `guidance` as for `outlook_state`, and the reported
+    EPS of the outside source."""
+    outlook, basis = outlook_state(guidance, reading), eps_basis(source_eps, reading)
+    if reading is None:
+        return ReleaseNumbers(outlook=outlook, eps_basis=basis)
+    return ReleaseNumbers(
+        read_at=reading.read_at,
+        outlook=outlook,
+        next_quarter=reading.next_quarter,
+        year=reading.year,
+        next_quarter_change=next_quarter_change(reading),
+        revenue=reading.revenue,
+        eps_gaap=reading.eps_gaap,
+        eps_non_gaap=reading.eps_non_gaap,
+        eps_basis=basis,
+        refused=reading.refused,
+    )
+
+
+def outlook_state(guidance: Guidance | None, reading: ReleaseReading | None) -> OutlookState:
+    """`guidance` is the Call Reading's `release_guidance`, or None when the call is not read or
+    was read without the release. Its `none` also stands for a New-Period Outlook, so only the
+    Release Reading can tell the two apart."""
+    if guidance is not None and guidance is not Guidance.NONE:
+        return OutlookState(guidance.value)
+    if reading is None or reading.gives_outlook is None:
+        return OutlookState.NOT_KNOWN
+    if not reading.gives_outlook:
+        return OutlookState.NONE
+    return OutlookState.NOT_KNOWN if guidance is None else OutlookState.NEW_PERIOD
+
+
+def next_quarter_change(reading: ReleaseReading | None) -> float | None:
+    """From the revenue just reported to the midpoint of the next quarter's outlook, in percent;
+    None when either is not known. Below zero is what the New-period outlook Check asks for."""
+    if reading is None or reading.next_quarter is None:
+        return None
+    reported, expected = reading.revenue, reading.next_quarter.revenue
+    if reported is None or expected is None or not reported.value:
+        return None
+    return float((expected.midpoint / reported.value - 1) * 100)
+
+
+def eps_basis(source_eps: Decimal | None, reading: ReleaseReading | None) -> EpsBasis:
+    if source_eps is None or reading is None:
+        return EpsBasis.NOT_KNOWN
+
+    def is_source(own: Amount | None) -> bool:
+        return own is not None and abs(own.value - source_eps) <= EPS_ROUNDING
+
+    is_gaap, is_non_gaap = is_source(reading.eps_gaap), is_source(reading.eps_non_gaap)
+    if is_gaap and is_non_gaap:
+        return EpsBasis.BOTH
+    if is_gaap or is_non_gaap:
+        return EpsBasis.GAAP if is_gaap else EpsBasis.NON_GAAP
+    # Every release gives a GAAP figure, but not every one a non-GAAP figure.
+    if reading.eps_gaap is None or FigureName.EPS_NON_GAAP in reading.refused:
+        return EpsBasis.NOT_KNOWN
+    return EpsBasis.NEITHER
+
+
+def release_eps(reading: ReleaseReading | None) -> Decimal | None:
+    """The Company's own EPS for the Check: non-GAAP, or GAAP when the release gives no other.
+    None when not known, also when a non-GAAP figure was refused."""
+    if reading is None or FigureName.EPS_NON_GAAP in reading.refused:
+        return None
+    own = reading.eps_non_gaap or reading.eps_gaap
+    return None if own is None else own.value

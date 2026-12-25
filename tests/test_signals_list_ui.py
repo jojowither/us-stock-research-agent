@@ -7,10 +7,8 @@ import io
 from datetime import date
 
 import pytest
-from test_signals_ui import APP, SIGNALS, api, call, listing, open_page, published, signal, words
-
-# The stand-in API is a fixture; a second use of the name is the parameter.
-__all__ = ["api"]
+from test_signals_ui import call, listing, published, signal
+from ui_fixtures import APP, SIGNALS, open_page, words
 
 
 def unread(ticker="AMD", quarter="2026Q3", state="waiting_for_transcript", **changes) -> dict:
@@ -44,6 +42,7 @@ def test_an_unread_call_is_listed_with_its_state_and_no_score(api):
             "the transcript or the announcement of the previous fiscal quarter",
             "`uv run signals-update`",
         ),
+        ("not_asked_yet", "has not been asked for yet", "`uv run signals-update`"),
         ("waiting_for_transcript", "It waits for its transcript", "`uv run signals-update`"),
         ("no_transcript_expected", "No transcript is expected any more", ""),
         ("left_out", "left out", "`uv run signals-read AMD --quarter 2026Q3`"),

@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import psycopg
 import pytest
+from signals_api_fixtures import get
 
 from earnings_signals import macro_events, store, validation
 from earnings_signals.calls import Announcement, EpsResult
@@ -568,6 +569,10 @@ def test_in_time_means_read_before_the_entry_days_close(conn, announced, close, 
     assert validation.main([]) == 0
 
     assert only_call(conn).in_time is in_time
+    # The page says the same of the same call.
+    (listed,) = get("/signals/calls?group=validation").json()["calls"]
+    (own,) = get("/signals/calls/NVDA").json()
+    assert (listed["in_time"], own["in_time"]) == (in_time, in_time)
     assert any(
         note.startswith("Not In Time") and note.endswith(f": {int(not in_time)} of 1.")
         for note in latest_report(conn).notes
@@ -783,7 +788,10 @@ def test_the_adjusted_returns_change_only_what_the_share_is_compared_with(conn):
     assert call.beta == pytest.approx(2)
     assert call.relative_beta_adjusted == pytest.approx(10 - 2 * 47 / 24)
     checks = latest_report(conn).checks
-    assert [(found.check, found.calls) for found in checks] == [(check, 1) for check in Check]
+    # No Release Reading is stored, so the two Checks on the release measure nothing.
+    assert [(found.check, found.calls) for found in checks] == list(
+        zip(Check, (1, 1, 1, 0, 0), strict=True)
+    )
 
 
 @pytest.mark.parametrize(("announcing", "relative"), [(19, 10), (20, None)])
@@ -803,7 +811,8 @@ def test_without_announcing_peers_needs_five_that_are_left(conn, announcing, rel
     )
     # Too few prices for a Beta.
     assert (call.beta, call.relative_beta_adjusted) == (None, None)
-    assert [found.calls for found in latest_report(conn).checks] == [1, int(announcing == 19), 0]
+    checks = latest_report(conn).checks
+    assert [found.calls for found in checks][:3] == [1, int(announcing == 19), 0]
 
 
 @pytest.mark.parametrize(
@@ -862,7 +871,7 @@ def test_the_main_result_is_the_same_with_and_without_the_checks(conn, monkeypat
 
     assert validation.main([]) == 0
     with_checks = latest_report(conn)
-    assert [found.calls for found in with_checks.checks] == [20, 20, 20]
+    assert [found.calls for found in with_checks.checks] == [20, 20, 20, 0, 0]
     # As before the Checks: prices from 45 days before the first announcement, and no Check.
     monkeypatch.setattr(validation, "PRICES_FROM", date(2026, 2, 15))
     monkeypatch.setattr(validation, "check_results", lambda calls, horizon: [])
@@ -905,6 +914,12 @@ def test_the_summary_shows_the_checks_after_the_main_answer(conn, capsys):
     # No average under the minimum sample.
     assert lines[start + 5 : start + 7] == [
         "- Adjusted for Beta (0 calls, 0 avoided by the signals alone)",
+        f"  {validation.TOO_SMALL}",
+    ]
+    assert lines[start + 7 : start + 11] == [
+        "- New-period outlook (0 calls, 0 avoided by the signals alone)",
+        f"  {validation.TOO_SMALL}",
+        "- EPS from the release (0 calls, 0 avoided by the signals alone)",
         f"  {validation.TOO_SMALL}",
     ]
 

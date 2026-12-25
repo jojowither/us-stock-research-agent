@@ -58,3 +58,23 @@ CREATE TABLE IF NOT EXISTS earnings.validation_reports (
     created_at timestamptz PRIMARY KEY,
     report jsonb NOT NULL
 );
+
+-- What a model found in the Earnings Release alone. The release it was made from is named in it,
+-- so one of a release replaced since is told apart.
+CREATE TABLE IF NOT EXISTS earnings.release_readings (
+    cik bigint NOT NULL REFERENCES companies (cik),
+    fiscal_quarter text NOT NULL,
+    reading jsonb NOT NULL,
+    PRIMARY KEY (cik, fiscal_quarter)
+);
+
+-- The counts of the hand check of the Call Readings, and none of its words: the sheet itself
+-- quotes transcripts and stays on the machine it was filled in on.
+CREATE TABLE IF NOT EXISTS earnings.hand_checks (
+    model text NOT NULL,
+    instructions_hash text NOT NULL,
+    calls integer NOT NULL,
+    missed integer NOT NULL,
+    checked_at timestamptz NOT NULL,
+    PRIMARY KEY (model, instructions_hash)
+);

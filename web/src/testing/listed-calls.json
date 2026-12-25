@@ -1,5 +1,6 @@
 {
   "group": "watch",
+  "quarters": "newest",
   "industries": [
     {
       "industry": "evtol",
@@ -34,6 +35,14 @@
     "funding_pressure": 2,
     "cautious_tone": 1
   },
+  "looked_for": [
+    "guidance_cut",
+    "cautious_tone",
+    "customer_delay",
+    "milestone_delay",
+    "funding_pressure"
+  ],
+  "hand_check": null,
   "unreadable": 1,
   "calls": [
     {
@@ -113,7 +122,18 @@
           "earlier_outlook": null
         }
       ],
+      "read_at": "2027-02-03T10:00:00Z",
+      "in_time": false,
+      "model": "made-up-model",
+      "instructions_hash": "made-up",
       "previous_score": 0,
+      "previous_flagged": false,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": {
           "reported": "1.10",
@@ -129,6 +149,11 @@
           "percent": 0.2551957,
           "share_of_volume": 1.0
         }
+      },
+      "release": {
+        "outlook": "not_known",
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -142,7 +167,18 @@
       "caution_score": 0,
       "flagged": false,
       "signals": [],
+      "read_at": "2027-02-03T10:00:00Z",
+      "in_time": false,
+      "model": "made-up-model",
+      "instructions_hash": "made-up",
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": {
           "reported": "-0.05",
@@ -158,6 +194,11 @@
           "percent": 12.5,
           "share_of_volume": 123456.0
         }
+      },
+      "release": {
+        "outlook": "not_known",
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -171,7 +212,18 @@
       "caution_score": null,
       "flagged": null,
       "signals": null,
+      "read_at": null,
+      "in_time": null,
+      "model": null,
+      "instructions_hash": null,
       "previous_score": 3,
+      "previous_flagged": true,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -181,6 +233,11 @@
         "reaction_vs_peers": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -194,7 +251,18 @@
       "caution_score": null,
       "flagged": null,
       "signals": null,
+      "read_at": null,
+      "in_time": null,
+      "model": null,
+      "instructions_hash": null,
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -204,6 +272,11 @@
         "reaction_vs_peers": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -217,7 +290,18 @@
       "caution_score": null,
       "flagged": null,
       "signals": null,
+      "read_at": null,
+      "in_time": null,
+      "model": null,
+      "instructions_hash": null,
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -227,6 +311,11 @@
         "reaction_vs_peers": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -240,7 +329,18 @@
       "caution_score": null,
       "flagged": null,
       "signals": null,
+      "read_at": null,
+      "in_time": null,
+      "model": null,
+      "instructions_hash": null,
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -250,6 +350,11 @@
         "reaction_vs_peers": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -277,7 +382,18 @@
           "earlier_outlook": null
         }
       ],
+      "read_at": "2027-02-03T10:00:00Z",
+      "in_time": false,
+      "model": "made-up-model",
+      "instructions_hash": "made-up",
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -287,6 +403,11 @@
         "reaction_vs_peers": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "eps_basis": "not_known",
+        "refused": []
       }
     }
   ]

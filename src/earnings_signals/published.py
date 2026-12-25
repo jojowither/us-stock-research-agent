@@ -1,6 +1,7 @@
 """The published numbers around an Earnings Call, for a reader to hold against its Call Signals.
 The model that reads the calls never sees them."""
 
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -63,6 +64,22 @@ class PublishedNumbers(BaseModel):
     reaction_vs_peers: float | None = Field(
         default=None,
         description="The same minus the Peers' mean; null with too few Peers with prices.",
+    )
+    reaction_vs_watch_group: float | None = Field(
+        default=None,
+        description="For a Watch Group call whose `reaction_vs_peers` is null: the reaction minus "
+        "the mean of the rest of the Watch Group, whose industries differ. Never a comparison "
+        "with Peers. Null when it is not known.",
+    )
+    reaction_days: int | None = Field(
+        default=None,
+        description="How many Trading Days the reaction covers: 1, or 2 when the news came before "
+        "a day's close, since the entry is only at the next day's.",
+    )
+    opening_gap: float | None = Field(
+        default=None,
+        description="The part of the reaction that was over before anyone could trade on the "
+        "news: percent from its starting close to the next open. Null when it is not known.",
     )
     reported_earlier: bool = Field(
         default=False,
@@ -171,6 +188,7 @@ def _numbers(
     if start is None or entry is None:
         return numbers
     numbers.reaction_from = start
+    numbers.reaction_days = bisect_left(days, entry) - bisect_left(days, start)
     numbers.reaction = price_change(closes, ticker, start, entry)
     try:
         numbers.reaction_vs_peers = peer_relative_return(closes, ticker, list(closes), start, entry)

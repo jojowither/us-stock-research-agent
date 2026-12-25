@@ -100,6 +100,14 @@ _Avoid_: Surprise, change
 Every Call Signal a model found in one Earnings Call. It holds no price and no opinion on the share.
 _Avoid_: Analysis, summary, rating
 
+**Release Reading**:
+The outlook, the revenue and the EPS that a model found in one Earnings Release alone, each with the exact words that give it. A figure whose words are not in the release is not known. It never changes a Call Signal or the Caution Score.
+_Avoid_: Call Reading (that is of the call), guidance, summary
+
+**New-Period Outlook**:
+The first outlook a Company gives for a period, which has no earlier one to be compared with. It is neither raised, maintained nor lowered, and is not the same as a release without any outlook.
+_Avoid_: No outlook, initial guidance, forecast
+
 **Caution Score**:
 The fixed sum of weights of a Call Reading's signals that are New in the Call. A Company is Flagged when it reaches the threshold.
 _Avoid_: Sentiment score, rating, recommendation

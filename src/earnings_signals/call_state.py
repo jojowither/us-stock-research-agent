@@ -4,10 +4,13 @@ from collections.abc import Container, Mapping, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from earnings_signals.call_ingestion import QUARTERS, TRANSCRIPT_EXPECTED_DAYS
+from pydantic import BaseModel, Field
+
+from earnings_signals.call_ingestion import QUARTERS, TRANSCRIPT_EXPECTED_DAYS, UNREACHED
 from earnings_signals.calls import Announcement, FiscalQuarter, eastern_date, previous_quarter
 from earnings_signals.groups import Group
 from earnings_signals.signals import VALIDATED_FROM
+from earnings_signals.store import RequestHistory
 
 
 class CallState(StrEnum):
@@ -16,26 +19,64 @@ class CallState(StrEnum):
     OLDER_FORMAT = "older_format"
     READY = "ready_to_read"
     WAITS_FOR_PREVIOUS = "waiting_for_previous_transcript"
+    # No request for its transcript was made yet; it waits for its place among the day's requests.
+    NOT_ASKED = "not_asked_yet"
+    # Asked for, and not there or not answered.
     WAITS_FOR_TRANSCRIPT = "waiting_for_transcript"
     NO_TRANSCRIPT_EXPECTED = "no_transcript_expected"
     # `signals-read` reads it only when its quarter is named.
     LEFT_OUT = "left_out"
 
 
+class TranscriptRequests(BaseModel):
+    """What asking the source for one call's transcript has led to."""
+
+    answered: int = Field(
+        description="How often the source answered. While the call has no transcript, each of "
+        'them was "it has none".'
+    )
+    last_answered_at: datetime | None
+    failed: int = Field(description="Requests without a usable answer, which say nothing.")
+    last_failed_at: datetime | None = Field(
+        description="Null also when the source has answered since."
+    )
+
+
+def transcript_requests(
+    history: Mapping[str, RequestHistory], quarter: FiscalQuarter
+) -> TranscriptRequests:
+    """`history` is what `store.request_history` finds for the Company."""
+    asked = [past for name in (quarter, quarter + UNREACHED) if (past := history.get(name))]
+    answered_at = max((p.last_answered for p in asked if p.last_answered), default=None)
+    # An item's own last request can be its answer; one that did not reach the source never is.
+    failed_at = max((p.last_asked for p in asked if p.failures_since), default=None)
+    if failed_at and answered_at and failed_at <= answered_at:
+        failed_at = None
+    return TranscriptRequests(
+        answered=sum(past.answers for past in asked),
+        last_answered_at=answered_at,
+        failed=sum(past.failures for past in asked),
+        last_failed_at=failed_at,
+    )
+
+
 def unread_state(
     call: Announcement,
     announced: Sequence[FiscalQuarter],
     transcripts: Mapping[FiscalQuarter, tuple[bool, datetime]],
+    history: Mapping[str, RequestHistory],
     group: Group,
     now: datetime,
 ) -> CallState:
     """What a call without a Call Reading waits for, by the rules of calls Ingestion and
     `signals-read`. `announced` holds the Company's quarters in the order of their
-    announcements, and `transcripts` what `store.transcript_checks` finds."""
+    announcements, `transcripts` what `store.transcript_checks` finds, and `history` what
+    `store.request_history` does."""
     asked = transcripts.get(call.fiscal_quarter)
     if asked is None:
-        # Ingestion asks once, however old the call is.
-        return CallState.WAITS_FOR_TRANSCRIPT
+        # Ingestion asks for it, however old the call is.
+        requests = transcript_requests(history, call.fiscal_quarter)
+        return CallState.WAITS_FOR_TRANSCRIPT if requests.failed else CallState.NOT_ASKED
     found, _ = asked
     if not found:
         over = now - call.announced_at >= timedelta(days=TRANSCRIPT_EXPECTED_DAYS)

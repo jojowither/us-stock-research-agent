@@ -9,10 +9,9 @@ from types import ModuleType
 
 import psycopg
 import pytest
-import test_signals_ui as shared
 from psycopg.types.json import Jsonb
-from test_signals_api import get
-from test_signals_ui import (
+from signals_api_fixtures import get
+from ui_fixtures import (
     APP,
     VALIDATION,
     improvement,
@@ -27,9 +26,6 @@ from earnings_signals.signals import FLAG_SCORE, WEIGHTS, Guidance, SignalKind
 from earnings_signals.validation import baseline_avoids, rules_avoiding
 from earnings_signals.validation_report import Check, ValidationReport
 
-# The fixture: a stand-in API.
-api = shared.api
-
 HELPED = improvement(0.6, 0.1, 1.5)
 HURT = improvement(-0.7, -1.5, 0.2)
 SMALL = improvement(7.77, None, None, newly_avoided=2)
@@ -42,10 +38,14 @@ UNMEASURED = improvement(None, None, None, newly_avoided=0)
 ZERO_CAVEAT = "An interval that includes zero shows no difference."
 
 
+# Those that need no Release Reading.
+FIRST_CHECKS = list(Check)[:3]
+
+
 def checks(*improvements: dict, calls: int = 40) -> list[dict]:
     return [
         {"check": check.value, "calls": calls, "improvement": changed}
-        for check, changed in zip(Check, improvements, strict=True)
+        for check, changed in zip(FIRST_CHECKS, improvements, strict=True)
     ]
 
 
@@ -101,6 +101,14 @@ def test_the_checks_stand_below_the_main_answer(api):
     assert "added on 2026-12-25, after a first result had been seen" in shown
     assert "do not replace the main result" in shown
     assert "only calls announced after that date are an honest test of them" in shown
+
+
+def test_every_check_has_a_name_on_the_page(api):
+    every = [{"check": check.value, "calls": 0, "improvement": UNMEASURED} for check in Check]
+
+    (table,) = (element.value for element in open_report(api, checks=every).table)
+
+    assert list(table["Check"])[3:] == ["New-period outlook", "Earnings per share from the release"]
 
 
 def test_a_check_below_the_minimum_shows_its_counts_only(api):
@@ -313,7 +321,10 @@ def test_the_definitions_say_how_to_work_the_decisions_out(api):
     )
 
 
-@pytest.mark.parametrize("missing", ["checks", "signals", "relative_beta_adjusted"])
+@pytest.mark.parametrize(
+    "missing",
+    ["checks", "signals", "relative_beta_adjusted", "outlook", "avoided_with_release_eps"],
+)
 def test_a_report_without_the_new_fields_says_it_is_in_an_older_format(
     api,
     earnings_database,

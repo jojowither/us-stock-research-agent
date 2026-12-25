@@ -16,6 +16,15 @@ A Call Reading made after the entry day's close could not have been acted on. Th
 
 Three Checks were added on 2026-12-25 (#78), again because of what those 8 calls showed: a baseline that looks at the reaction alone, the Peers' mean without Peers that announce in the same days, and an adjustment for Beta. All 8 are backtests, and some of the adjusted figures had been seen before the definitions were fixed. The Checks stand beside the main result, which did not change, and are an honest test only on calls announced after that date.
 
+A second, separate reading was decided on 2026-12-25 (#84): the Release Reading, made from the Earnings Release alone. It holds the outlook for the next quarter and the year, the revenue just reported, and the Company's own diluted EPS, GAAP and non-GAAP. It has instructions, a hash and a table of its own, so the reading instructions, the weights, the threshold and every stored Call Reading stay as they are. It never sees a price and never changes a signal or the Caution Score. Code refuses a figure whose quote is not in the release or does not give it, and the figure then counts as not known, which is told from a release that does not give it. A Release Reading counts only for the release it was made from: a corrected one is filed under another number.
+
+Two more Checks were fixed on 2026-12-25 (#84), before any Release Reading was made:
+
+- **New-period outlook.** When the release compares no outlook, the baseline's outlook condition is met if the midpoint for the next quarter's revenue is below the revenue just reported. A release without any outlook does not meet it. The difference includes the season, which the Check cannot tell from a weaker outlook.
+- **EPS from the release.** The baseline's EPS condition uses the release's non-GAAP figure, or the GAAP one when there is none, against the same estimate.
+
+Both were chosen after the first 11 calls had been seen, and because of them: releases with a first outlook for a new period had counted as having none, and the source's EPS was often not the Company's own. Only calls announced after that date are an honest test of them. They follow the same minimum sample as the other Checks and never replace the main result, which did not change. A call with a figure not known is left out of that Check alone.
+
 The entry day of a New Call is found in a list of NYSE holidays, since its price is not stored yet. The validation still takes its Trading Days from the stored prices.
 
 ## Considered Options
@@ -24,6 +33,8 @@ The entry day of a New Call is found in a list of NYSE holidays, since its price
 - **A large public transcript dataset.** Thousands of calls, but all from before the cutoff, and its right to the text is unclear.
 - **Hiding names and numbers from the model.** Lets old calls be used, but published work finds it loses more information than the bias it removes.
 - **Entry at the announcement day's close.** Closer to what a fast trader gets, but for a release after the close that price came before the news.
+- **Asking for the release's figures in the Call Reading.** One request instead of two, but new instructions would make every stored reading outdated, and the readings made again would be backtests.
+- **Replacing the source's EPS with the Company's own.** Closer to the release, but only the source's figure is on the same basis as its estimate, if at all.
 - **Letting the model score the call.** Simpler, but an error could not be traced to a reading, a weight or the market.
 
 ## Consequences

@@ -11,6 +11,7 @@ export const STATES: Record<CallState, string> = {
   read: "Read",
   ready_to_read: "Ready to read",
   waiting_for_previous_transcript: "Waits for the previous transcript",
+  not_asked_yet: "Transcript not asked for yet",
   waiting_for_transcript: "Waits for its transcript",
   no_transcript_expected: "No transcript expected",
   left_out: "Left out",
@@ -43,6 +44,8 @@ export function nextStep(call: ListedCall): string | null {
       return "Its transcript is stored. `uv run signals-update` reads it.";
     case "waiting_for_previous_transcript":
       return "It waits for the transcript or the announcement of the previous fiscal quarter, which shows what is new in this one. `uv run signals-update` looks for it.";
+    case "not_asked_yet":
+      return "Its transcript has not been asked for yet: the source answers only 25 requests a day. `uv run signals-update` asks for it when its turn comes.";
     case "waiting_for_transcript":
       return "It waits for its transcript. `uv run signals-update` asks for it and reads the call once it is there.";
     case "no_transcript_expected":

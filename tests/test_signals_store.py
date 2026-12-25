@@ -2,9 +2,13 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import psycopg
+import pytest
+from psycopg import sql
+from psycopg.types.json import Jsonb
 
 from earnings_signals import store
 from earnings_signals.calls import Transcript
+from earnings_signals.release_reading import Amount, Outlook, RevenueAmount, RevenueRange
 from earnings_signals.validation_report import Improvement, ValidationReport, Weeks
 from stock_agent import db
 from stock_agent.db import DailyPrice
@@ -109,8 +113,8 @@ def test_requests_are_counted_by_day_and_failures_since_the_last_answer(earnings
 
         assert store.requests_since(conn, at(3)) == 3
         history = store.request_history(conn, "NVDA")
-        assert history["eps"] == store.RequestHistory("eps", at(4), at(2), 2)
-        assert history["2027Q3"] == store.RequestHistory("2027Q3", at(4), None, 1)
+        assert history["eps"] == store.RequestHistory("eps", at(4), at(2), 2, 1, 3)
+        assert history["2027Q3"] == store.RequestHistory("2027Q3", at(4), None, 1, 0, 1)
         assert store.request_history(conn, "AMD") == {}
 
 
@@ -143,3 +147,63 @@ def test_applying_the_schema_does_not_wait_for_a_price_ingestion(earnings_databa
         conn.execute("SET lock_timeout = '1s'")
 
         store.apply_schema(conn)
+
+
+def test_a_release_reading_reads_back_the_same_and_a_newer_one_replaces_it(
+    earnings_database, release_reading
+):
+    full = release_reading.model_copy(
+        update={
+            "gives_outlook": True,
+            "revenue": RevenueAmount(value=Decimal("1.25E+9"), quote="Made up."),
+            "eps_gaap": Amount(value=Decimal("-0.10"), quote="Made up."),
+            "year": Outlook(
+                period="2027",
+                revenue=RevenueRange(low=Decimal(5), high=Decimal(6), quote="Made up."),
+            ),
+        }
+    )
+    with psycopg.connect(earnings_database) as conn:
+        assert store.find_release_readings(conn, "NVDA") == {}
+        store.save_release_reading(conn, 1, release_reading)
+        store.save_release_reading(conn, 1, full)
+
+        assert store.find_release_readings(conn, "NVDA") == {"2027Q3": full}
+        assert store.find_release_readings(conn, "AMD") == {}
+
+
+def test_a_release_reading_in_an_older_format_does_not_hide_the_others(
+    earnings_database, release_reading
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_release_reading(conn, 1, release_reading)
+        conn.execute(
+            "INSERT INTO earnings.release_readings VALUES (1, '2027Q2', %s)", (Jsonb({"old": 1}),)
+        )
+
+        assert store.find_release_readings(conn, "NVDA") == {
+            "2027Q2": None,
+            "2027Q3": release_reading,
+        }
+
+
+def test_a_hand_check_is_kept_for_its_model_and_instructions(earnings_database):
+    first = store.HandCheck(calls=3, missed=2, checked_at=NOW)
+    again = store.HandCheck(calls=20, missed=4, checked_at=NOW)
+    with psycopg.connect(earnings_database) as conn:
+        store.save_hand_check(conn, "test-model", "test", first)
+        store.save_hand_check(conn, "test-model", "test", again)
+
+        assert store.find_hand_check(conn, "test-model", "test") == again
+        assert store.find_hand_check(conn, "test-model", "other") is None
+        assert store.find_hand_check(conn, "other-model", "test") is None
+
+
+@pytest.mark.parametrize("table", ["release_readings", "hand_checks"])
+def test_a_database_from_before_the_newest_tables_has_nothing_in_them(earnings_database, table):
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute(sql.SQL("DROP TABLE earnings.{}").format(sql.Identifier(table)))
+
+        assert store.is_ready(conn)
+        assert store.find_release_readings(conn, "NVDA") == {}
+        assert store.find_hand_check(conn, "test-model", "test") is None

@@ -1,7 +1,15 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { CallSignal, CompanyCall, ListedCall, PublishedNumbers } from "../api/api";
-import { listedCall, listing, milestoneDelay, nothingPublished, unread } from "../testing/invented";
+import {
+  listedCall,
+  listing,
+  milestoneDelay,
+  nothingPublished,
+  nothingReleased,
+  readBefore,
+  unread,
+} from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
 import { LeadStory } from "./LeadStory";
 import "../styles/tokens.css";
@@ -50,7 +58,9 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
     had_release: true,
     release_guidance: "maintained",
     earlier_outlook_asked: true,
+    ...readBefore,
     published: nothingPublished,
+    release: nothingReleased,
     ...changes,
   };
 }

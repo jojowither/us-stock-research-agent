@@ -48,7 +48,9 @@ def test_the_eps_numbers_are_the_report_and_the_estimate(eps_result):
     assert eps_result.numbers == (Decimal("1.10"), Decimal("1.00"))
 
 
-@pytest.mark.parametrize("module", ["published", "validation_report", "checks", "call_state"])
+@pytest.mark.parametrize(
+    "module", ["published", "validation_report", "checks", "call_state", "release_numbers", "store"]
+)
 def test_a_module_can_be_imported_first(module):
     """Other tests import `store` before them, which would hide a circular import."""
     command = [sys.executable, "-c", f"import earnings_signals.{module}"]
