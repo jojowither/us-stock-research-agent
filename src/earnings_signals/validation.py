@@ -4,36 +4,42 @@ shares that then lagged their Peers (ADR 0008). It reads Postgres only."""
 import argparse
 import sys
 from collections import Counter
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from earnings_signals import macro_events, store
+from earnings_signals import macro_events, stopping_rule, store, trading_calendar
+from earnings_signals.call_ingestion import EPS_EXPECTED_DAYS, EPS_RECHECK_DAYS
 from earnings_signals.calls import (
     EPS_MATCH_DAYS,
     Announcement,
     EpsResult,
-    FiscalQuarter,
     eastern_date,
     matching_result,
     reported_earlier,
 )
-from earnings_signals.checks import check_results, improvement_between
+from earnings_signals.checks import check_results, improvement_between, increment_of
 from earnings_signals.groups import VALIDATION_GROUP
-from earnings_signals.readings import instructions_hash, require_tables
-from earnings_signals.release_instructions import release_instructions_hash
+from earnings_signals.reading_log import ChosenReading, Standing
+from earnings_signals.readings import (
+    chosen_call_readings,
+    chosen_release_readings,
+    require_tables,
+)
 from earnings_signals.release_numbers import (
+    COMPARED_WITHIN,
     EpsBasis,
     OutlookState,
     next_quarter_change,
+    next_quarter_not_compared,
     outlook_state,
     release_eps,
 )
-from earnings_signals.release_reading import FigureName, ReleaseReading, current_reading
+from earnings_signals.release_reading import FigureName, ReleaseReading
 from earnings_signals.returns import (
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
@@ -47,7 +53,6 @@ from earnings_signals.returns import (
     beta,
     compare_with_peers,
     day_after_announcement,
-    is_in_time,
     last_day_before,
     mean,
     opening_gap,
@@ -57,22 +62,31 @@ from earnings_signals.returns import (
 )
 from earnings_signals.signals import (
     VALIDATED_FROM,
-    VALIDATED_MODEL,
     CallReading,
     Guidance,
     caution_score,
     is_flagged,
+)
+from earnings_signals.stopping_rule import (
+    DecisionMade,
+    KnownCall,
+    read_before_the_result,
+    signal_card,
 )
 from earnings_signals.trading_cost import POSITION_USD, trading_cost
 from earnings_signals.validation_report import (
     CallResult,
     Check,
     CheckResult,
+    Coverage,
+    Decision,
     HorizonReturn,
     Improvement,
+    Increment,
     PeerReturn,
     Rule,
     RuleResult,
+    SignalCard,
     SignalSeen,
     StoredEps,
     ValidationReport,
@@ -136,16 +150,30 @@ class MeasuredCall:
 
 
 @dataclass(frozen=True)
+class AnnouncedCall:
+    """One announcement, whether or not its call can be measured."""
+
+    industry: str
+    announced_on: date
+    # Whether it has a reading that counts.
+    read: bool
+    in_time: bool
+
+
+@dataclass(frozen=True)
 class Stored:
     """The Validation Group's rows, by ticker."""
 
     # Only those from VALIDATED_FROM on.
     announcements: dict[str, list[Announcement]]
-    readings: dict[str, list[CallReading]]
-    reading_times: dict[str, dict[FiscalQuarter, datetime]]
-    # None for one in an older format.
-    release_readings: dict[str, dict[FiscalQuarter, ReleaseReading | None]]
+    # By ticker and Fiscal Quarter.
+    readings: dict[store.CallKey, ChosenReading[CallReading]]
+    release_readings: dict[store.CallKey, ChosenReading[ReleaseReading]]
     eps_results: dict[str, list[EpsResult]]
+    # When both figures were first there, by the end of the period; missing when not known.
+    eps_complete_since: dict[str, dict[date, datetime]]
+    # When the source answered a request for the EPS results.
+    eps_answers: dict[str, list[datetime]]
     prices: dict[str, dict[date, DailyPrice]]
     # The Adjusted Closes among them.
     closes: Closes
@@ -173,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         with db.connect(settings.database_url) as conn:
-            summary = _validate(conn, instructions_hash(), release_instructions_hash())
+            summary = _validate(conn)
     except db.DatabaseUnreachable as error:
         print(f"signals-validate: {error}", file=sys.stderr)
         return 2
@@ -187,11 +215,16 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _validate(conn: psycopg.Connection, instructions: str, release_instructions: str) -> str:
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _validate(conn: psycopg.Connection) -> str:
     """Store a new Validation Report. Returns its summary; raises Failure."""
     require_tables(conn)
     try:
         stored = _load(conn)
+        made = _decision_made(conn)
     except ValidationError as error:
         # Its text quotes the row, and a row can hold a call's words.
         raise Failure(
@@ -206,12 +239,33 @@ def _validate(conn: psycopg.Connection, instructions: str, release_instructions:
         raise Failure(
             "no Validation Group prices are stored; run `uv run stock-ingest-prices` first"
         )
-    calls, excluded = measure(
-        stored, instructions=instructions, release_instructions=release_instructions
-    )
-    report = build_report(calls, excluded, datetime.now(UTC))
+    calls, excluded = measure(stored)
+    known = known_calls(stored, calls)
+    report = build_report(calls, excluded, _now(), announced_calls(stored), known, made)
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
+
+
+def _decision_made(conn: psycopg.Connection) -> DecisionMade | None:
+    """The first decision any stored report holds. Read on its own, so that a report in an older
+    format, or one without a card stored since, does not reopen it."""
+    row = conn.execute(
+        """
+        SELECT report->'card' FROM earnings.validation_reports
+        WHERE report->'card'->>'decision' NOT IN (%s, %s)
+        ORDER BY created_at LIMIT 1
+        """,
+        (Decision.NOT_YET, Decision.DUE),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        return DecisionMade.model_validate(row[0])
+    except ValidationError:
+        raise Failure(
+            "the decision on the Caution Score is stored in a form this version cannot read; it is "
+            "made only once, so restore that Validation Report instead of deleting it"
+        ) from None
 
 
 def _load(conn: psycopg.Connection) -> Stored:
@@ -223,7 +277,7 @@ def _load(conn: psycopg.Connection) -> Stored:
         for ticker in tickers
     }
     announcements = {ticker: store.find_announcements(conn, ticker) for ticker in tickers}
-    readings = {ticker: store.find_readings(conn, ticker) for ticker in tickers}
+    readings = chosen_call_readings(conn, tickers)
     dated = {(a.ticker, a.fiscal_quarter) for found in announcements.values() for a in found}
     return Stored(
         announcements={
@@ -235,27 +289,21 @@ def _load(conn: psycopg.Connection) -> Stored:
             for ticker in tickers
         },
         readings=readings,
-        # Loaded after the readings: a call read again in between then looks late, never early.
-        reading_times={ticker: store.reading_times(conn, ticker) for ticker in tickers},
-        release_readings={ticker: store.find_release_readings(conn, ticker) for ticker in tickers},
+        release_readings=chosen_release_readings(conn, tickers),
         eps_results={ticker: store.find_eps_results(conn, ticker) for ticker in tickers},
+        eps_complete_since={ticker: store.eps_complete_since(conn, ticker) for ticker in tickers},
+        eps_answers={ticker: store.eps_answers(conn, ticker) for ticker in tickers},
         prices=prices,
         closes={
             ticker: {day: price.adjusted_close for day, price in days.items()}
             for ticker, days in prices.items()
         },
         trading_days=sorted({day for days in prices.values() for day in days}),
-        undated_readings=sum(
-            (reading.ticker, reading.fiscal_quarter) not in dated
-            for found in readings.values()
-            for reading in found
-        ),
+        undated_readings=len(readings.keys() - dated),
     )
 
 
-def measure(
-    stored: Stored, *, instructions: str, release_instructions: str
-) -> tuple[list[MeasuredCall], dict[str, int]]:
+def measure(stored: Stored) -> tuple[list[MeasuredCall], dict[str, int]]:
     """Every call that can be measured at the main horizon, and the others counted by the
     first reason that rules each one out."""
     calls: list[MeasuredCall] = []
@@ -266,12 +314,103 @@ def measure(
         for ticker in industry:
             for announcement in stored.announcements[ticker]:
                 try:
-                    reading = _usable_reading(stored.readings[ticker], announcement, instructions)
-                    release = _usable_release_reading(stored, announcement, release_instructions)
-                    calls.append(_measure_call(stored, announcement, industry, reading, release))
+                    calls.append(_measure_stored_call(stored, announcement, industry))
                 except Unmeasurable as reason:
                     excluded[str(reason)] += 1
     return calls, dict(excluded)
+
+
+def _measure_stored_call(
+    stored: Stored, announcement: Announcement, industry: Sequence[str]
+) -> MeasuredCall:
+    """Raises Unmeasurable with the reason the call is left out."""
+    reading, chosen = _usable_reading(stored, announcement)
+    release = _usable_release_reading(stored, announcement)
+    return _measure_call(stored, announcement, industry, reading, chosen, release)
+
+
+def known_calls(stored: Stored, calls: Sequence[MeasuredCall]) -> list[KnownCall]:
+    """Since when the stopping rule may use each measured call. Without EPS the baseline keeps a
+    call that a miss could still make it avoid, so a call counts only from the day its EPS is
+    known or given up. A call read too late has none. The main result takes every call as it
+    stands."""
+    measured = {(call.result.ticker, call.result.fiscal_quarter): call for call in calls}
+    return [
+        known
+        for industry in VALIDATION_GROUP.values()
+        for ticker in industry
+        for announcement in stored.announcements[ticker]
+        if (call := measured.get((ticker, announcement.fiscal_quarter))) is not None
+        and read_before_the_result(call.result)
+        for known in _known_versions(stored, announcement, industry, call)
+    ]
+
+
+def _known_versions(
+    stored: Stored, announcement: Announcement, industry: Sequence[str], measured: MeasuredCall
+) -> list[KnownCall]:
+    call, ticker = measured.result, announcement.ticker
+    measurable_on = call.main.exit_day
+    results = stored.eps_results[ticker]
+    eps = matching_result(results, measured.announced_on)
+    given_up_on = eps_given_up_on(measured.announced_on, stored.eps_answers[ticker])
+    if eps is None:
+        return [] if given_up_on is None else [KnownCall(call, max(measurable_on, given_up_on))]
+    since = stored.eps_complete_since[ticker].get(eps.period_end)
+    if since is None:
+        # Nobody knows when it came, so it counts from the day it would have been given up: no run
+        # before that day can have used it.
+        expected_until = measured.announced_on + timedelta(days=EPS_EXPECTED_DAYS)
+        return [KnownCall(call, max(measurable_on, expected_until))]
+    known_on = max(measurable_on, eastern_date(since))
+    versions = [KnownCall(call, known_on)]
+    if given_up_on is not None and (earlier := max(measurable_on, given_up_on)) < known_on:
+        # The EPS came after all. Until then the call counted without it.
+        others = {**stored.eps_results, ticker: [result for result in results if result != eps]}
+        try:
+            without = _measure_stored_call(
+                replace(stored, eps_results=others), announcement, industry
+            )
+        except Unmeasurable:
+            return versions
+        versions.insert(0, KnownCall(without.result, earlier, replaced_on=known_on))
+    return versions
+
+
+def eps_given_up_on(announced_on: date, answers: Sequence[datetime]) -> date | None:
+    """The day from which a call without EPS counts as one that gets none; None until the source
+    was asked late enough. Ingestion asks weekly for EPS_EXPECTED_DAYS and then stops, so its last
+    question of them can come up to a week before their end."""
+    expected_until = announced_on + timedelta(days=EPS_EXPECTED_DAYS)
+    asked_until = expected_until - timedelta(days=EPS_RECHECK_DAYS)
+    late = [day for answer in answers if (day := eastern_date(answer)) >= asked_until]
+    return max(expected_until, min(late)) if late else None
+
+
+def announced_calls(stored: Stored) -> list[AnnouncedCall]:
+    """Every stored announcement of the Validation Group from VALIDATED_FROM on."""
+    found = []
+    for industry, tickers in VALIDATION_GROUP.items():
+        for announcement in (a for ticker in tickers for a in stored.announcements[ticker]):
+            announced_at = announcement.announced_at
+            chosen = stored.readings.get((announcement.ticker, announcement.fiscal_quarter))
+            read = chosen is not None and chosen.counts
+            found.append(
+                AnnouncedCall(
+                    industry=industry,
+                    announced_on=eastern_date(announced_at),
+                    read=read,
+                    in_time=chosen is not None
+                    and read
+                    and chosen.in_time(
+                        announced_at,
+                        # A call read in the last days has no price on its entry day yet.
+                        day_after_announcement(stored.trading_days, announced_at)
+                        or trading_calendar.entry_day(announced_at),
+                    ),
+                )
+            )
+    return found
 
 
 def _measure_call(
@@ -279,6 +418,7 @@ def _measure_call(
     announcement: Announcement,
     industry: Sequence[str],
     reading: CallReading,
+    chosen: ChosenReading[CallReading],
     release: ReleaseReading | None,
 ) -> MeasuredCall:
     """Measure one call; raises Unmeasurable with the reason it is left out. `release` counts in
@@ -320,7 +460,6 @@ def _measure_call(
     }
     secondary = _secondary_return(stored, announcement, industry, entry)
     avoided_by = rules_avoiding(baseline=baseline, flagged=is_flagged(reading))
-    read_at = stored.reading_times[ticker][reading.fiscal_quarter]
     # The last close before the news: neither the Trading Cost nor Beta may see a later one.
     quiet_until: date | None = before
     accepted_later = reported_earlier(eps_result, announced_on)
@@ -354,6 +493,7 @@ def _measure_call(
         release_guidance=reading.release_guidance,
         outlook=outlook,
         next_quarter_change=next_quarter_change(release),
+        next_quarter_not_compared=next_quarter_not_compared(release),
         release_eps=own_eps,
         release_eps_basis=_release_eps_basis(release),
         reaction=reaction.own,
@@ -370,8 +510,9 @@ def _measure_call(
             reading.release_guidance,
             reaction.relative,
         ),
-        read_at=read_at,
-        in_time=is_in_time(read_at, announcement.announced_at, entry),
+        read_at=chosen.read_at,
+        in_time=chosen.in_time(announcement.announced_at, entry),
+        migrated=chosen.logged.migrated,
         opening_gap=opening_gap(stored.prices[ticker], days, announcement.announced_at, eps_result),
         cost_percent=None
         if quiet_until is None
@@ -407,44 +548,41 @@ def _horizon_return(comparison: PeerComparison, horizon: int, exit_day: date) ->
     )
 
 
+# Why no reading of a call counts. One in an older format fails the run before.
+NOT_COUNTED = {
+    Standing.OTHER_MODEL: "read by another model",
+    Standing.OTHER_INSTRUCTIONS: "read under other instructions",
+    Standing.RELEASE_REPLACED: "read with a release replaced since",
+    Standing.MISSED_A_TEXT: "read without a text that is stored by now",
+}
+
+
 def _usable_reading(
-    readings: list[CallReading], announcement: Announcement, instructions: str
-) -> CallReading:
-    """The call's reading; raises Unmeasurable when there is none the validation may use."""
-    quarter = announcement.fiscal_quarter
-    reading = next((r for r in readings if r.fiscal_quarter == quarter), None)
-    if reading is None:
+    stored: Stored, announcement: Announcement
+) -> tuple[CallReading, ChosenReading[CallReading]]:
+    """The call's reading that counts, alone and as it was chosen; raises Unmeasurable when
+    there is none the validation may use."""
+    chosen = stored.readings.get((announcement.ticker, announcement.fiscal_quarter))
+    if chosen is None:
         raise Unmeasurable("no reading")
-    if reading.model != VALIDATED_MODEL:
-        raise Unmeasurable("read by another model")
-    if reading.instructions_hash != instructions:
-        raise Unmeasurable("read under other instructions")
+    if chosen.reading is None:
+        raise Failure(
+            "a stored CallReading does not have the expected form; run `uv run signals-read --redo`"
+        )
+    if not chosen.counts:
+        raise Unmeasurable(NOT_COUNTED[chosen.standing])
     # Without either text, "new in the call" was judged against less than for other calls.
-    if not reading.had_release:
+    if not chosen.reading.had_release:
         raise Unmeasurable("no earnings release to compare with")
-    if reading.release_accession != announcement.accession_number:
-        raise Unmeasurable("read with a release replaced since")
-    if not reading.had_previous_call:
+    if not chosen.reading.had_previous_call:
         raise Unmeasurable("no previous call to compare with")
-    return reading
+    return chosen.reading, chosen
 
 
-def _usable_release_reading(
-    stored: Stored, announcement: Announcement, instructions: str
-) -> ReleaseReading | None:
-    """The Release Reading of the release stored now, or None when there is none made with the
-    validated model and the current instructions."""
-    reading = current_reading(
-        stored.release_readings[announcement.ticker].get(announcement.fiscal_quarter),
-        announcement.accession_number,
-    )
-    if (
-        reading is None
-        or reading.model != VALIDATED_MODEL
-        or reading.instructions_hash != instructions
-    ):
-        return None
-    return reading
+def _usable_release_reading(stored: Stored, announcement: Announcement) -> ReleaseReading | None:
+    """The Release Reading that counts, or None."""
+    chosen = stored.release_readings.get((announcement.ticker, announcement.fiscal_quarter))
+    return chosen.reading if chosen is not None and chosen.counts else None
 
 
 def _gives_next_quarter_revenue(release: ReleaseReading) -> bool:
@@ -514,8 +652,8 @@ def _two_warn(eps: bool, outlook: bool, reaction: bool) -> bool:
 
 def new_period_outlook_warns(outlook: OutlookState, release: ReleaseReading | None) -> bool | None:
     """The outlook condition of the New-period outlook Check. None when a figure it needs is not
-    known. A first outlook that gives no revenue for the next quarter is known to give none, so
-    it does not warn."""
+    known or the outlook is too far from the reported quarter to compare. A first outlook that
+    gives no revenue for the next quarter is known to give none, so it does not warn."""
     match outlook:
         case OutlookState.LOWERED:
             return True
@@ -540,11 +678,34 @@ def rules_avoiding(*, baseline: bool, flagged: bool) -> frozenset[Rule]:
 
 
 def build_report(
-    calls: list[MeasuredCall], excluded: dict[str, int], created_at: datetime
+    calls: list[MeasuredCall],
+    excluded: dict[str, int],
+    created_at: datetime,
+    announced: Sequence[AnnouncedCall],
+    known: Sequence[KnownCall],
+    made: DecisionMade | None,
 ) -> ValidationReport:
+    """`known` says since when the stopping rule may use each call; `made` is the decision an
+    earlier report holds."""
     in_time = [call for call in calls if call.result.in_time]
     checks = check_results([call.result for call in calls], MAIN_HORIZON)
-    return ValidationReport(
+    results = [call.result for call in calls]
+    judged = [call for call in announced if stopping_rule.counts(call.announced_on)]
+    measured = [call.result for call in calls if stopping_rule.counts(call.announced_on)]
+
+    def card(comparisons: int) -> SignalCard:
+        return signal_card(
+            known,
+            measured=len(measured),
+            read_too_late=sum(not read_before_the_result(call) for call in measured),
+            announced=len(judged),
+            in_time=sum(call.in_time for call in judged),
+            comparisons=comparisons,
+            today=eastern_date(created_at),
+            made=made,
+        )
+
+    report = ValidationReport(
         created_at=created_at,
         announced_from=VALIDATED_FROM,
         announced_to=max((call.announced_on for call in calls), default=None),
@@ -564,8 +725,41 @@ def build_report(
         measured=sorted(
             (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
         ),
-        notes=[*_notes(calls), *_check_notes(checks, len(calls)), *NOT_CORRECTED_FOR],
+        notes=[*_notes(calls), *_check_notes(checks, results), *NOT_CORRECTED_FOR],
+        increment=increment_of(results),
+        card=card(comparisons=0),
+        coverage=coverage_of(announced),
     )
+    # Counted on the finished report, so that an interval added anywhere in it counts as well.
+    return report.model_copy(update={"card": card(comparisons=intervals_in(report))})
+
+
+def intervals_in(part: object) -> int:
+    """How many intervals a part of the report has room for, known or not."""
+    if isinstance(part, list):
+        return sum(intervals_in(item) for item in part)
+    if not isinstance(part, BaseModel):
+        return 0
+    own = len({"low", "spread_low"} & type(part).model_fields.keys())
+    # The decision rests on the card's own interval, as it was on an earlier day.
+    return own + sum(intervals_in(value) for name, value in part if name != "decided_by")
+
+
+def coverage_of(announced: Collection[AnnouncedCall]) -> list[Coverage]:
+    groups: dict[tuple[date, str], list[AnnouncedCall]] = {}
+    for call in announced:
+        monday = call.announced_on - timedelta(days=call.announced_on.weekday())
+        groups.setdefault((monday, call.industry), []).append(call)
+    return [
+        Coverage(
+            industry=industry,
+            week=week,
+            announced=len(calls),
+            read=sum(call.read for call in calls),
+            in_time=sum(call.in_time for call in calls),
+        )
+        for (week, industry), calls in sorted(groups.items())
+    ]
 
 
 def _judged(
@@ -698,17 +892,30 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
     ]
 
 
-def _check_notes(checks: Sequence[CheckResult], measured: int) -> list[str]:
+def _check_notes(checks: Sequence[CheckResult], measured: Sequence[CallResult]) -> list[str]:
     """How much the two Checks on the release tested, of the `measured` calls."""
     notes = []
+    other_scope = sorted(
+        f"{call.ticker} {call.fiscal_quarter}"
+        for call in measured
+        if call.outlook is OutlookState.NEW_PERIOD and call.next_quarter_not_compared is not None
+    )
+    named = (
+        f" Left out because the outlook is more than {COMPARED_WITHIN}% above or below the quarter "
+        "just reported, so the scope has probably changed, for example by a merger: "
+        f"{', '.join(other_scope)}."
+        if other_scope
+        else ""
+    )
     for found in checks:
-        name, left_out = CHECK_NAMES[found.check], measured - found.calls
+        name, left_out = CHECK_NAMES[found.check], len(measured) - found.calls
         if found.check is Check.NEW_PERIOD_OUTLOOK:
             notes.append(
                 f"Check {name}: {found.used} of its {found.calls} calls used a first outlook for "
                 "the next quarter; the others are as in the main result. Left out because a figure "
-                f"is not known: {left_out}. An outlook below the quarter just reported can be the "
-                "season alone, which the Check cannot tell."
+                f"is not known: {left_out - len(other_scope)}.{named} An outlook "
+                "below the quarter just reported can be the season alone, which the Check cannot "
+                "tell."
             )
         elif found.check is Check.RELEASE_EPS:
             notes.append(
@@ -748,6 +955,10 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
         "and none replaces the answer above.",
         *(line for check in report.checks for line in _check_answer(check)),
         "",
+        *_increment_lines(report.increment),
+        "",
+        *_card_lines(report.card),
+        "",
         "What adding the signals changes, in points:",
         f"{'days':>4} {'weeks':<6} {'newly avoided':>13} {'change':>7} {'95% interval':>16}",
         *(
@@ -761,8 +972,10 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
         "the cost):",
         f"{'days':>4} {'weeks':<6} {'rule':<18} {'avoided':>7} {'kept':>5} {'avoided%':>8} "
         f"{'kept%':>7} {'after costs':>11} {'hedged':>7} {'spread':>7} "
-        f"{'95% interval':>16} {'lagging':>7}",
+        f"{'95% interval':>16} {'lagging':>8}",
         *(_row(result) for result in report.results),
+        "",
+        *_coverage_lines(report.coverage),
         "",
         f"Announcements: from {report.announced_from}, measured up to "
         f"{report.announced_to or 'none'}; prices stored up to {prices_until}.",
@@ -774,6 +987,172 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
         "This describes past calls. It is not investment advice.",
     ]
     return "\n".join(lines)
+
+
+def _increment_lines(increment: Increment | None) -> list[str]:
+    if increment is None:
+        return ["Increment: this report does not have it."]
+    return [
+        "Increment, one more Check: among the calls the published numbers keep, the mean return of "
+        "the unflagged ones minus that of the flagged, in points. Added on "
+        f"{stopping_rule.FIXED_ON}, after 11 calls had been seen: only calls announced after that "
+        "date are an honest test of it, and it does not replace the answer above.",
+        f"- All measured calls: {_increment_figures(increment)}",
+        f"  {_increment_in_words(increment)}",
+    ]
+
+
+def _increment_figures(increment: Increment) -> str:
+    counts = (
+        f"{increment.flagged} flagged (weeks: {increment.flagged_weeks}), "
+        f"{increment.unflagged} not flagged, overlap {increment.overlap}"
+    )
+    if increment.value is None:
+        return counts
+    return (
+        f"{_number(increment.value)}, 95% interval {_interval(increment.low, increment.high)} "
+        f"({counts})"
+    )
+
+
+def _increment_in_words(increment: Increment) -> str:
+    if increment.flagged == 0:
+        if increment.overlap:
+            return (
+                "There is no increment to measure, which is not an increment of 0: the published "
+                "numbers already avoid every flagged call."
+            )
+        return "There is no increment to measure: no call is flagged."
+    if increment.low is None or increment.high is None:
+        return (
+            "The sample is too small to tell: an increment needs at least "
+            f"{MIN_NEWLY_AVOIDED} flagged calls, in at least {MIN_NEWLY_AVOIDED_WEEKS} different "
+            f"weeks, and {MIN_CALLS_PER_SIDE} that are not flagged, spread over enough weeks."
+        )
+    if increment.low <= 0 <= increment.high:
+        return "The interval includes zero, so this may be chance: no increment is shown."
+    if increment.low > 0:
+        return (
+            "In this sample the signals found laggards the published numbers had missed; an early "
+            "indication only."
+        )
+    return (
+        "In this sample the flagged calls did better than the others the numbers keep; an early "
+        "indication only."
+    )
+
+
+def _card_lines(card: SignalCard | None) -> list[str]:
+    if card is None:
+        return ["Signal card: this report does not have it."]
+    increment = card.increment
+    lines = [f"Signal card: only calls announced after {card.counted_after} count here."]
+    if card.confirmed_on is None:
+        lines.append(
+            "PROPOSAL: the developer still has to confirm this stopping rule, before the first "
+            "announcement of January 2027."
+        )
+    else:
+        already = card.known_at_confirmation or 0
+        lines.append(
+            f"The developer confirmed the stopping rule on {card.confirmed_on}. Newly avoided "
+            f"calls known by then: {already}{', which weakens the test' if already else ''}."
+        )
+    rule = "The rule as proposed" if card.confirmed_on is None else "The rule"
+    interim = (
+        "interim, no decision"
+        if card.decision in (Decision.NOT_YET, Decision.DUE)
+        else "it decides nothing now"
+    )
+    return [
+        *lines,
+        f"- Definition fixed on {card.fixed_on}. Comparisons in this report: {card.comparisons} "
+        "intervals.",
+        f"- In Time: {card.in_time} of {card.announced} announced calls.",
+        f"- Newly avoided: {increment.flagged} of the {card.needed} calls needed. Not In Time "
+        f"among them, and counted all the same: {increment.flagged_not_in_time}. Overlap: "
+        f"{increment.overlap}.",
+        f"- Measured but not counted yet, since their EPS is not settled yet: "
+        f"{card.waiting_for_eps}.",
+        "- Measured but never counted, since they were read only after the close of their fifth "
+        f"Trading Day, or the time of the reading is not proven: {card.read_too_late}.",
+        f"- Increment ({interim}): {_increment_figures(increment)}",
+        f"  {_increment_in_words(increment)}",
+        *_decision_lines(card),
+        f"- {rule}: one decision, at {card.needed} newly avoided calls. With that many in too few "
+        "weeks for an interval, it waits for one. If the lower end of the interval is then above "
+        "0, the score stays as a filter; otherwise it is retired and the quotes stay. Without an "
+        f"interval from {card.needed} calls by {card.ends_on}: could not be measured.",
+        "- Only calls known on the day that allowed the decision count, and a day is looked at a "
+        "week later, so the day of the run changes nothing. A call counts once its EPS is known, "
+        f"or given up {EPS_EXPECTED_DAYS} days after the announcement.",
+        "- Only calls read before the close of their fifth Trading Day count, so nobody can choose "
+        "what to read by the finished result.",
+        "- Not passing means no evidence, not proof of no effect: 20 calls can only show a "
+        "difference of about 5.5 points reliably. With a true effect of 3 points the score would "
+        "be retired about half of the time.",
+    ]
+
+
+def _decision_lines(card: SignalCard) -> list[str]:
+    match card.decision:
+        case Decision.NOT_YET:
+            review = (
+                f" Next review of the counts: {card.next_review_on}." if card.next_review_on else ""
+            )
+            return [f"- Decision: none yet.{review} Last day: {card.ends_on}."]
+        case Decision.DUE:
+            return [
+                f"- Decision: due since {card.due_since}, waits for the developer's confirmation "
+                "of the rule."
+            ]
+        case Decision.KEEP:
+            answer = "the score stays as a filter"
+        case Decision.RETIRE:
+            answer = "the score is retired and the quotes stay"
+        case Decision.NOT_MEASURED:
+            answer = "could not be measured, and the validation ends"
+    since = f" from the calls known on {card.due_since}" if card.due_since else ""
+    lines = [f"- Decision of {card.decided_on}, made once{since}: {answer}."]
+    if card.decided_by is not None:
+        lines.append(
+            f"  It rests on: {_increment_figures(card.decided_by)}; not In Time among the flagged: "
+            f"{card.decided_by.flagged_not_in_time}."
+        )
+    return lines
+
+
+def _coverage_lines(coverage: list[Coverage] | None) -> list[str]:
+    """One line a week: the calls read of those announced, by industry."""
+    if coverage is None:
+        return ["Calls read of those announced: this report does not have it."]
+    industries = sorted({row.industry for row in coverage})
+    cells = {(row.week, row.industry): row for row in coverage}
+
+    def line(label: str, rows: list[list[Coverage]]) -> str:
+        counts = (
+            f"{sum(r.read for r in part)} of {sum(r.announced for r in part)} "
+            f"({sum(r.in_time for r in part)})"
+            if part
+            else "-"
+            for part in rows
+        )
+        return f"{label:<10} " + " ".join(f"{count:>16}" for count in counts)
+
+    return [
+        "Calls read of those announced, by week of announcement (In Time in brackets). Dates alone "
+        "decide which transcripts are fetched first, so a week or an industry can weigh more than "
+        "its share:",
+        f"{'week of':<10} " + " ".join(f"{industry:>16}" for industry in industries),
+        *(
+            line(
+                str(week),
+                [[cells[week, i]] if (week, i) in cells else [] for i in industries],
+            )
+            for week in sorted({row.week for row in coverage})
+        ),
+        line("all", [[row for row in coverage if row.industry == i] for i in industries]),
+    ]
 
 
 def _answer(result: RuleResult) -> list[str]:
@@ -850,15 +1229,25 @@ def _in_words(result: RuleResult) -> str:
 
 
 def _row(result: RuleResult) -> str:
-    share = result.avoided_lagging_share
     return (
         f"{result.trading_days:>4} {result.weeks:<6} {RULE_NAMES[result.rule]:<18} "
         f"{result.avoided:>7} {result.kept:>5} {_number(result.avoided_mean):>8} "
         f"{_number(result.kept_mean):>7} {_number(result.kept_mean_after_costs):>11} "
         f"{_number(result.kept_mean_after_hedged_costs):>7} "
         f"{_number(result.spread):>7} {_interval(result.spread_low, result.spread_high):>16} "
-        f"{'-' if share is None else f'{share:.0%}':>7}"
+        f"{_lagging(result):>8}"
     )
+
+
+def _lagging(result: RuleResult) -> str:
+    """The avoided calls that lagged: a percentage only where the sample is large enough for an
+    interval, since 100% of two calls says next to nothing."""
+    share = result.avoided_lagging_share
+    if share is None:
+        return "-"
+    if result.spread_low is None:
+        return f"{round(share * result.avoided)} of {result.avoided}"
+    return f"{share:.0%}"
 
 
 def _number(value: float | None) -> str:

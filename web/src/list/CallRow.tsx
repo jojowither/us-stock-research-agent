@@ -1,6 +1,7 @@
 import type { LatestCalls, ListedCall } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
 import { headline } from "../lead/headline";
+import { isOutdated, OUTDATED_READING } from "../ReadingNotes";
 import { day, newYorkDate, timeLeft } from "../time";
 import { timelinessInShort } from "../timeliness";
 import { askedInWords, change, readable } from "../words";
@@ -67,7 +68,11 @@ export function CallRow({ call, weights, leads, links, now, showCost }: CallRowP
 function stateBeside(call: ListedCall, now: Date): string {
   switch (call.state) {
     case "read":
-      return `${call.flagged ? "Flagged. " : ""}${timelinessInShort(call, now) ?? "Read"}`;
+      return [
+        ...(call.flagged ? ["Flagged"] : []),
+        ...(isOutdated(call) ? [OUTDATED_READING] : []),
+        timelinessInShort(call, now) ?? "Read",
+      ].join(". ");
     case "older_format":
       return "To be read again";
     case "waiting_for_transcript":

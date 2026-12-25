@@ -44,6 +44,16 @@ def published(**changes) -> dict:
     }
 
 
+def record(**changes) -> dict:
+    return {
+        "standing": "counts",
+        "readings_made": 1,
+        "migrated": False,
+        "overwrote_an_earlier_one": False,
+        **changes,
+    }
+
+
 def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> dict:
     return {
         "ticker": ticker,
@@ -66,6 +76,7 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
         "in_time": False,
         "model": "made-up-model",
         "instructions_hash": "made-up",
+        "record": record(),
         "published": published(),
         "release": {
             "outlook": "new_period",
@@ -332,3 +343,21 @@ def test_a_reading_that_rests_on_less_says_so(api):
     api.serve("/signals/calls/NVDA", [partial])
 
     assert "without the previous call or the earnings release" in words(open_page(SIGNALS))
+
+
+@pytest.mark.parametrize(
+    ("changes", "said"),
+    [
+        ({"overwrote_an_earlier_one": True}, "the time it was made is lost"),
+        ({"standing": "other_instructions"}, "This reading is outdated"),
+    ],
+)
+def test_a_reading_with_a_history_says_so(api, changes, said):
+    assert said in words(show_own(api, record=record(**changes)))
+
+
+def test_the_only_reading_of_a_call_has_no_history(api):
+    shown = words(show_own(api))
+
+    assert "outdated" not in shown
+    assert "overwritten" not in shown

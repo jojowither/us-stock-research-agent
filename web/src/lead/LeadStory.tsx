@@ -1,16 +1,16 @@
 import type { ReactNode } from "react";
 import { type LatestCalls, type ListedCall, useApi } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
+import { ReadingNotes } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { TimelinessTag } from "../TimelinessTag";
-import { taiwanDay } from "../time";
 import { nextStep, readable } from "../words";
 import { detailsOf } from "./details";
 import { EarlierQuarters } from "./EarlierQuarters";
 import { headline, heaviestFirst } from "./headline";
 import { LookedFor } from "./LookedFor";
 import { Numbers } from "./Numbers";
-import { ReadWith, Signals } from "./Signals";
+import { Signals } from "./Signals";
 import { Waveform } from "./Waveform";
 import "./lead.css";
 
@@ -80,12 +80,7 @@ export function LeadStory(props: LeadStoryProps) {
             <div>
               {call.caution_score === 0 && <LookedFor signals={signals} listing={listing} />}
               {signals.length > 0 && <h2>What was said</h2>}
-              {call.read_at && (
-                <p className="read-by">
-                  Read on {taiwanDay(call.read_at)} by {call.model}.
-                </p>
-              )}
-              <ReadWith details={details} />
+              <ReadingNotes call={call} />
               <Signals signals={signals} details={details} heading="h3" firstIsExplained />
             </div>
           )}
@@ -96,6 +91,7 @@ export function LeadStory(props: LeadStoryProps) {
               group={call.group}
               published={call.published}
               release={call.release}
+              isCallRead={call.state === "read"}
               positionUsd={positionUsd}
               previousScore={call.previous_score}
             />

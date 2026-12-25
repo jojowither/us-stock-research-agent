@@ -1,0 +1,348 @@
+"""Read and unread Earnings Calls with everything stored around them, for each list the API serves.
+Read from Postgres, without calling a model."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+import psycopg
+from pydantic import BaseModel, Field
+
+from earnings_signals import store
+from earnings_signals.call_state import (
+    CallState,
+    TranscriptRequests,
+    transcript_requests,
+    unread_state,
+)
+from earnings_signals.calls import Announcement, FiscalQuarter, next_quarter, previous_quarter
+from earnings_signals.groups import Group, group_of, industry_of
+from earnings_signals.published import PublishedNumbers, published_numbers
+from earnings_signals.reading_log import ChosenReading, Standing, was_in_time
+from earnings_signals.readings import (
+    chosen_call_readings,
+    chosen_release_readings,
+    find_announcements,
+)
+from earnings_signals.release_numbers import ReleaseNumbers, release_numbers
+from earnings_signals.release_reading import ReleaseReading, current_reading
+from earnings_signals.signals import CallReading, CallSignal, Guidance, caution_score, is_flagged
+from stock_agent.facts import Ticker
+
+IN_TIME = (
+    "Whether the reading was stored before the deadline, as the validation decides it; false: a "
+    "backtest. Null when the call has no reading or no known deadline."
+)
+READ_AT = (
+    "When the reading shown was made. Reading the call again moves it only when that reading does "
+    "not count (`record.standing`)."
+)
+
+
+class ReadingRecord(BaseModel):
+    """Which of a call's stored readings is shown. None is ever overwritten: the earliest one by the
+    validated model, under the current instructions and with the texts stored now, counts."""
+
+    standing: Standing = Field(
+        description="`counts`, or why no reading of the call does; the one shown is then outdated "
+        "and shown only until the call is read again. `missed_a_text`: it was made without the "
+        "previous call or the release, which is stored by now."
+    )
+    readings_made: int = Field(description="Readings stored of the call, this one included.")
+    migrated: bool = Field(
+        description="Whether it was made by a version that kept only one reading of each call."
+    )
+    overwrote_an_earlier_one: bool = Field(
+        description="Whether it is known to have overwritten an earlier reading then, whose time "
+        "is no longer stored. False does not prove that there was none."
+    )
+
+
+class ReadCall(BaseModel):
+    """One Earnings Call with its Call Reading and Caution Score."""
+
+    ticker: Ticker
+    name: str
+    industry: str
+    group: Group
+    fiscal_quarter: FiscalQuarter
+    announced_at: datetime | None = Field(
+        description="When the Earnings Release was public; null when none is stored."
+    )
+    caution_score: int
+    flagged: bool
+    signals: list[CallSignal]
+    had_previous_call: bool
+    had_release: bool
+    release_guidance: Guidance = Field(
+        description="What the Earnings Release does to the Company's own outlook. `none`: it gives "
+        "no outlook, or only a first one for a new period, or the call was read without it."
+    )
+    earlier_outlook_asked: bool = Field(
+        description="Whether the reading looked for the outlook before a guidance cut. False for "
+        "one made before that was asked, whose signals then lack it without it being missing."
+    )
+    read_at: datetime = Field(description=READ_AT)
+    model: str
+    instructions_hash: str = Field(description="Changes with the reading instructions.")
+    record: ReadingRecord
+
+
+class CompanyCall(ReadCall):
+    """A read call with the published numbers around it."""
+
+    in_time: bool | None = Field(description=IN_TIME)
+    published: PublishedNumbers
+    release: ReleaseNumbers
+
+
+class ListedCall(BaseModel):
+    """One call of the list, read or not."""
+
+    ticker: Ticker
+    name: str
+    industry: str
+    group: Group
+    fiscal_quarter: FiscalQuarter
+    announced_at: datetime | None = Field(
+        description="When the Earnings Release was public; null when none is stored, which only "
+        "a read call can lack."
+    )
+    state: CallState = Field(
+        description="Whether the call is read, and otherwise what it waits for. `older_format`: "
+        "its reading must be made again. `left_out`: it is read only when its quarter is named."
+    )
+    caution_score: int | None = Field(description="Null, never 0, unless `state` is `read`.")
+    flagged: bool | None = Field(description="Null unless `state` is `read`.")
+    signals: list[CallSignal] | None = Field(description="Null unless `state` is `read`.")
+    read_at: datetime | None = Field(description=f"Null unless `state` is `read`. {READ_AT}")
+    in_time: bool | None = Field(description=IN_TIME)
+    model: str | None = Field(description="Null unless `state` is `read`.")
+    instructions_hash: str | None = Field(
+        description="Null unless `state` is `read`. Changes with the reading instructions."
+    )
+    had_previous_call: bool | None = Field(
+        description="Whether the call was read with the one before it; false: it was missing then, "
+        "so what is new in the call was judged against less. Null unless `state` is `read`."
+    )
+    had_release: bool | None = Field(
+        description="The same for its Earnings Release. Null unless `state` is `read`."
+    )
+    record: ReadingRecord | None = Field(description="Null unless `state` is `read`.")
+    previous_score: int | None = Field(
+        description="The previous fiscal quarter's Caution Score; null when that quarter has no "
+        "readable Call Reading."
+    )
+    previous_flagged: bool | None = Field(description="Null when `previous_score` is.")
+    next_score: int | None = Field(
+        description="The next fiscal quarter's Caution Score, for a call that is not the newest; "
+        "null when that quarter has no readable Call Reading."
+    )
+    next_flagged: bool | None = Field(description="Null when `next_score` is.")
+    transcript_requests: TranscriptRequests
+    published: PublishedNumbers
+    release: ReleaseNumbers
+
+
+@dataclass(frozen=True)
+class StoredReadings:
+    """What a query for some Companies' readings found."""
+
+    calls: list[ReadCall]
+    # By the Company's current ticker; also those in an older format.
+    chosen: dict[store.CallKey, ChosenReading[CallReading]]
+    # Every quarter that is announced or read.
+    rows: list[store.QuarterRow]
+    # The Company of each reading whose stored shape is not this version's.
+    unreadable: list[Ticker]
+    # Each Company's newest quarter, read or not, so that no older one passes for it.
+    newest: dict[Ticker, store.QuarterRow]
+    # The Companies with at least one stored announcement.
+    announced: set[Ticker]
+
+
+def find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadings:
+    """Every read call of `tickers`, by ticker, newest quarter first."""
+    rows = store.announced_or_read_quarters(conn, tickers)
+    chosen = chosen_call_readings(conn, tickers)
+    found = StoredReadings([], chosen, rows, [], {}, set())
+    for row in rows:
+        found.newest.setdefault(row.ticker, row)
+        if row.announced_at is not None:
+            found.announced.add(row.ticker)
+        reading = chosen.get((row.ticker, row.fiscal_quarter))
+        if reading is None:
+            continue
+        if reading.reading is None:
+            found.unreadable.append(row.ticker)
+        else:
+            found.calls.append(_read_call(row, reading, reading.reading))
+    return found
+
+
+def listed_calls(
+    conn: psycopg.Connection,
+    found: StoredReadings,
+    rows: Sequence[store.QuarterRow],
+    position_usd: int,
+) -> list[ListedCall]:
+    """The calls of `rows`, which are among `found.rows`, newest announcement first."""
+    read = {(call.ticker, call.fiscal_quarter): call for call in found.calls}
+    companies = {ticker: stored_company(conn, ticker) for ticker in {row.ticker for row in rows}}
+    announced = [
+        announcement
+        for row in rows
+        if (announcement := companies[row.ticker].announcement(row.fiscal_quarter)) is not None
+    ]
+    numbers = published_numbers(conn, announced, position_usd)
+    listed = []
+    for row in rows:
+        ticker, quarter = row.ticker, row.fiscal_quarter
+        group = group_of(ticker)
+        if group is None:
+            raise ValueError(f"{ticker} is in no group")
+        company, call = companies[ticker], read.get((ticker, quarter))
+        history = store.request_history(conn, ticker)
+        announcement = company.announcement(quarter)
+        if call is not None:
+            state = CallState.READ
+        elif (ticker, quarter) in found.chosen:
+            state = CallState.OLDER_FORMAT
+        elif announcement is None:
+            raise ValueError(f"{ticker} {quarter} is neither announced nor read")
+        else:
+            state = unread_state(
+                announcement,
+                [a.fiscal_quarter for a in company.announcements],
+                store.transcript_checks(conn, ticker),
+                history,
+                group,
+            )
+        chosen = found.chosen.get((ticker, quarter))
+        previous = read.get((ticker, previous_quarter(quarter)))
+        following = read.get((ticker, next_quarter(quarter)))
+        published = numbers.get((ticker, quarter), PublishedNumbers())
+        listed.append(
+            ListedCall(
+                ticker=ticker,
+                name=row.name,
+                industry=industry_of(ticker) or "",
+                group=group,
+                fiscal_quarter=quarter,
+                announced_at=row.announced_at,
+                state=state,
+                caution_score=None if call is None else call.caution_score,
+                flagged=None if call is None else call.flagged,
+                signals=None if call is None else call.signals,
+                read_at=None if call is None else call.read_at,
+                in_time=None if call is None else call_in_time(call, published),
+                model=None if call is None else call.model,
+                instructions_hash=None if call is None else call.instructions_hash,
+                had_previous_call=None if call is None else call.had_previous_call,
+                had_release=None if call is None else call.had_release,
+                record=None if call is None else call.record,
+                previous_score=None if previous is None else previous.caution_score,
+                previous_flagged=None if previous is None else previous.flagged,
+                next_score=None if following is None else following.caution_score,
+                next_flagged=None if following is None else following.flagged,
+                transcript_requests=transcript_requests(history, quarter),
+                published=published,
+                release=company.release_numbers(
+                    quarter, None if chosen is None else chosen.reading, published
+                ),
+            )
+        )
+    return sorted(listed, key=_rank)
+
+
+@dataclass(frozen=True)
+class StoredCompany:
+    """What is stored of one Company besides its Call Readings."""
+
+    ticker: Ticker
+    # Oldest first.
+    announcements: list[Announcement]
+    release_readings: dict[store.CallKey, ChosenReading[ReleaseReading]]
+
+    def announcement(self, quarter: FiscalQuarter) -> Announcement | None:
+        return next((a for a in self.announcements if a.fiscal_quarter == quarter), None)
+
+    def release_numbers(
+        self, quarter: FiscalQuarter, call: CallReading | None, published: PublishedNumbers
+    ) -> ReleaseNumbers:
+        """What is known of the quarter's release; `call` is None when it is not read."""
+        announcement = self.announcement(quarter)
+        accession = None if announcement is None else announcement.accession_number
+        chosen = self.release_readings.get((self.ticker, quarter))
+        # Read without the release, or with one replaced since, it says nothing of this one; the
+        # validation leaves such a call out.
+        is_of_it = call is not None and call.had_release and call.release_accession == accession
+        return release_numbers(
+            # Not one that does not count: it would be shown as what the release says.
+            current_reading(
+                chosen.reading if chosen is not None and chosen.counts else None, accession
+            ),
+            call.release_guidance if call is not None and is_of_it else None,
+            None if published.eps is None else published.eps.reported,
+        )
+
+
+def stored_company(conn: psycopg.Connection, ticker: Ticker) -> StoredCompany:
+    return StoredCompany(
+        ticker, find_announcements(conn, ticker), chosen_release_readings(conn, [ticker])
+    )
+
+
+def call_in_time(call: ReadCall, published: PublishedNumbers) -> bool | None:
+    if call.announced_at is None or published.entry_day is None:
+        return None
+    return was_in_time(
+        call.read_at,
+        announced_at=call.announced_at,
+        entry=published.entry_day,
+        migrated=call.record.migrated,
+    )
+
+
+def _read_call(
+    row: store.QuarterRow, chosen: ChosenReading[CallReading], reading: CallReading
+) -> ReadCall:
+    # The Company's current ticker; the reading keeps the one it was made under.
+    ticker = row.ticker
+    group, industry = group_of(ticker), industry_of(ticker)
+    if group is None or industry is None:
+        raise ValueError(f"{ticker} is in no group")
+    return ReadCall(
+        ticker=ticker,
+        name=row.name,
+        industry=industry,
+        group=group,
+        fiscal_quarter=reading.fiscal_quarter,
+        announced_at=row.announced_at,
+        caution_score=caution_score(reading),
+        flagged=is_flagged(reading),
+        signals=reading.signals,
+        had_previous_call=reading.had_previous_call,
+        had_release=reading.had_release,
+        release_guidance=reading.release_guidance,
+        earlier_outlook_asked=all(
+            "earlier_outlook" in signal.model_fields_set for signal in reading.signals
+        ),
+        read_at=chosen.read_at,
+        model=reading.model,
+        instructions_hash=reading.instructions_hash,
+        record=ReadingRecord(
+            standing=chosen.standing,
+            readings_made=chosen.made,
+            migrated=chosen.logged.migrated,
+            overwrote_an_earlier_one=chosen.logged.overwrote_instructions is not None,
+        ),
+    )
+
+
+def _rank(call: ListedCall) -> tuple[float, float, str]:
+    """Newest announcement first, then highest score and the unread after the read; a call with
+    no announcement comes last."""
+    announced = float("-inf") if call.announced_at is None else call.announced_at.timestamp()
+    score = float("-inf") if call.caution_score is None else call.caution_score
+    return -announced, -score, call.ticker

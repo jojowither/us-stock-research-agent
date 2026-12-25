@@ -18,11 +18,11 @@ from earnings_signals.calls import FiscalQuarter
 from earnings_signals.groups import Group, group_of
 from earnings_signals.readings import (
     can_be_validated,
+    chosen_call_readings,
     find_release,
     find_transcript,
     require_tables,
     stored_calls,
-    stored_readings,
     valid_quarter,
 )
 from earnings_signals.signals import CallReading, CallSignal, Evidence, OutlookItem, SignalKind
@@ -185,25 +185,33 @@ def _refuse_to_lose_labels(labels: Path) -> None:
 def _sample(
     conn: psycopg.Connection, count: int, quarter: FiscalQuarter | None
 ) -> list[tuple[CallReading, str]]:
-    """The chosen readings, each with its call's texts."""
+    """The readings chosen among those that count, each with its call's texts."""
     eligible = {
         (call.ticker, call.fiscal_quarter)
         for call in stored_calls(conn, quarter)
         if group_of(call.ticker) is Group.VALIDATION
         and (quarter is not None or can_be_validated(call))
     }
-    readings = []
-    for key, reading in stored_readings(conn).items():
+    readings, some_do_not_count = [], False
+    for key, chosen in chosen_call_readings(conn).items():
         if key not in eligible:
             continue
-        if reading is None:
+        if (reading := chosen.reading) is None:
             raise Failure(
                 "a stored reading has an outdated format; `uv run signals-read --redo` reads "
                 "the outdated ones again"
             )
-        readings.append(reading)
+        if chosen.counts:
+            readings.append(reading)
+        else:
+            some_do_not_count = True
     if not readings:
         which = f" for {quarter}" if quarter else ""
+        if some_do_not_count:
+            raise Failure(
+                f"none of the stored readings counts{which}; `uv run signals-read --redo` reads "
+                "those calls again"
+            )
         raise Failure(
             f"no readings of the Validation Group are stored yet{which}; make them with "
             "`uv run signals-read`"
@@ -351,9 +359,11 @@ def _score(labels: Path) -> None:
 
 
 def _print_and_keep(conn: psycopg.Connection, calls: Sequence[LabelledCall]) -> None:
-    """Raises Failure when a call was read again since the export, or when the counts cannot be
+    """Raises Failure when the reading on the sheet no longer counts, or when the counts cannot be
     stored; the score is printed by then."""
-    readings = stored_readings(conn)
+    readings = {
+        key: chosen.reading for key, chosen in chosen_call_readings(conn).items() if chosen.counts
+    }
     changed = [
         f"{call.ticker} {call.fiscal_quarter}"
         for call in calls
@@ -361,7 +371,7 @@ def _print_and_keep(conn: psycopg.Connection, calls: Sequence[LabelledCall]) -> 
     ]
     if changed:
         raise Failure(
-            f"the stored reading differs from the one on the sheet for {', '.join(changed)}; "
+            f"the reading that counts is not the one on the sheet for {', '.join(changed)}; "
             "remove those entries, or write a new sheet with `signals-label export --force`",
             setup=True,
         )

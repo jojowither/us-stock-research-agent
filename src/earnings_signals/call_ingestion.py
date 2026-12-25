@@ -32,6 +32,7 @@ from earnings_signals.calls import (
     matching_result,
     previous_quarter,
 )
+from earnings_signals.estimates import EXPECTED_DAYS_AHEAD, estimate_next
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.signals import VALIDATED_FROM
@@ -308,9 +309,18 @@ def _plan(
 _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
+class _Tier(IntEnum):
+    """What is asked for first, by dates alone: never by how a share moved."""
+
+    NEW_CALLS = auto()
+    # The newest calls of Companies expected to announce soon, to prepare for.
+    EXPECTED = auto()
+    OLDER = auto()
+
+
 class _Block(IntEnum):
-    """The order of work, for New Calls and for the rest. A call can be read with its previous one
-    and without EPS results."""
+    """The order of work within a tier. A call can be read with its previous one and without EPS
+    results."""
 
     NEWEST_CALLS = auto()
     EPS_RESULTS = auto()
@@ -325,14 +335,14 @@ _NEWEST = 2
 class _Place:
     """An item's place in the order of work: the fields are compared one after the other."""
 
-    # Whether no New Call needs it.
-    older: bool
+    tier: _Tier
     # When it was last asked for if it failed before; _NEVER, which comes first, if not.
     failed_at: datetime
     block: _Block
-    # Of the announcement it goes by, so the newest comes first. Zero for New Calls, which keep the
-    # groups' order.
-    age: timedelta
+    # The shortest first: for an expected Company, until its estimated day, negative once that has
+    # passed; for older work, since the announcement it goes by. Zero for New Calls, which keep
+    # the groups' order.
+    distance: timedelta
     # The Company's position in the groups' order.
     company: int
 
@@ -364,16 +374,26 @@ def _missing_from(
         for quarter in new_quarters
         if (previous := previous_quarter(quarter)) not in checks
     }
+    today = eastern_date(now)
+    estimate = estimate_next(announcements)
+    if estimate is not None and not estimate.is_within(EXPECTED_DAYS_AHEAD, today):
+        estimate = None
     due: list[tuple[_Place, _Item]] = []
 
     def add(item: _Item, block: _Block, announced_at: datetime) -> None:
         if not _back_off_is_over(history.get(item.name), now, item.for_new_call):
             return
+        if item.for_new_call:
+            tier, distance = _Tier.NEW_CALLS, timedelta()
+        elif estimate is not None and block is _Block.NEWEST_CALLS:
+            tier, distance = _Tier.EXPECTED, timedelta(days=estimate.days_until(today))
+        else:
+            tier, distance = _Tier.OLDER, now - announced_at
         place = _Place(
-            older=not item.for_new_call,
+            tier=tier,
             failed_at=_failed_at(history, item),
             block=block,
-            age=timedelta() if item.for_new_call else now - announced_at,
+            distance=distance,
             company=position,
         )
         due.append((place, item))
@@ -421,8 +441,8 @@ def _next_midnight(now: datetime) -> datetime:
 
 def _failed_at(history: dict[str, store.RequestHistory], item: _Item) -> datetime:
     """When the item was last asked for if it failed before, else _NEVER. Items that failed go
-    after every other, so they cannot use up each day, and the one asked for longest ago goes first,
-    so that none of them stops every run before the rest."""
+    after every other of their tier, so they cannot use up each day, and the one asked for longest
+    ago goes first, so that none of them stops every run before the rest."""
     asked, unreached = history.get(item.name), history.get(item.name + UNREACHED)
     failed = (asked is not None and asked.failures_since > 0) or (
         unreached is not None and unreached.failures_since >= UNREACHED_SUSPECT
@@ -608,7 +628,7 @@ def _fetch(conn: psycopg.Connection, source: _AlphaVantage, item: _Item, now: da
         with _storing(), conn.transaction():
             # An answer without any must not erase the stored ones.
             if results:
-                store.save_eps_results(conn, cik, results)
+                store.save_eps_results(conn, cik, results, now)
             store.log_request(conn, cik, item.name, now, answered=True)
         return _Outcome.EPS_RESULTS if results else _Outcome.NO_EPS_RESULTS
     except (_DailyLimit, Failure) as error:

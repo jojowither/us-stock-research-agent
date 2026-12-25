@@ -13,10 +13,12 @@ from listed_calls import (
     TAIWAN,
     ListedCall,
     Published,
+    Record,
     day_of,
     in_new_york,
     parse_listed_call,
     parse_published,
+    parse_record,
     readable,
     show_list,
 )
@@ -90,6 +92,7 @@ class Call:
     release_guidance: str
     # False for a reading from before this was asked.
     earlier_outlook_asked: bool
+    record: Record
     published: Published
 
 
@@ -139,6 +142,7 @@ def parse_call(body: dict[str, Any]) -> Call:
         had_release=bool(body["had_release"]),
         release_guidance=str(body["release_guidance"]),
         earlier_outlook_asked=bool(body["earlier_outlook_asked"]),
+        record=parse_record(body["record"]),
         published=parse_published(body["published"]),
     )
 
@@ -284,6 +288,16 @@ def show_call(call: Call, position_usd: int) -> None:
     if missing:
         st.caption(
             f"Read without the {' or the '.join(missing)}, so “new in the call” is less certain."
+        )
+    if call.record.standing != "counts":
+        st.caption(
+            "This reading is outdated: it is shown until the call is read again, and is not "
+            "measured."
+        )
+    if call.record.overwrote_an_earlier_one:
+        st.caption(
+            "An earlier reading of this call was overwritten before 25 December 2026, and the "
+            "time it was made is lost."
         )
     if not call.signals:
         st.markdown("No warning was found in this call.")

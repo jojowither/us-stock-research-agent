@@ -147,7 +147,11 @@ A second tool, in a package of its own (`src/earnings_signals`). It reads an ear
 
 The page names the newest flagged calls of any quarter first. Its list holds the newest announced call of every Company, read or not, and can be switched to every read quarter or to flagged calls only, searched and sorted. Every reading says whether it was made in time or is a backtest, and by how many days it was late. Beside each call stands what a reader needs to judge it: the share's reaction and how much of it was over at the open, EPS against the estimate, and the outlook.
 
+**Coming calls**, at <http://localhost:8000/?page=coming>, is for preparing the week. It lists the Companies of both groups expected to announce in the next 14 days, each with what the last call warned of, the outlook given for the quarter now coming, and the share's last reactions one by one. The day is an estimate, the same quarter's announcement a year ago plus 364 days. It is usually right within a week, but a Company can come much earlier. A last call that was not read says why and never shows a score. The page has filters and a CSV of its own, and the front page names the next few.
+
 A second, smaller reading takes the outlook and the EPS figures from the earnings release alone, each with its quote. Code refuses a figure that is not in its quote, or a quote that is not in the release; it is then shown as not known. Which period and basis a figure has, and whether it is the whole Company's, is the model's word unless the text near it says otherwise; so is an answer that the release gives none. The reading never changes a score. It is there because the source's EPS is often not the Company's own, and because a first outlook for a new period would otherwise look like none. The Validation page lists every measured call with its Peers' returns, an estimated trading cost, and whether its signals existed before the entry day's close; a call read later is a backtest and is labelled as one. Five Checks ask the same question with one thing changed: a baseline that looks at the reaction alone, Peers without those that announce in the same days, an adjustment for Beta, a first outlook below the quarter just reported, and EPS from the release. Each says how many calls it really tested. Both pages offer their tables as CSV.
+
+One more Check, the **Increment**, measures what the signals add: among the calls the published numbers keep, the mean return of those not flagged minus that of the flagged ones. Above zero, the signals found laggards the numbers had missed. The page also shows when the score is judged. The stopping rule is **a proposal until the developer confirms it**: one decision, at 20 calls that only the signals avoid, all announced after 2026-12-25. If the lower end of the Increment's 95% interval is then above zero, the score stays as a filter; otherwise it is retired and the quotes stay. With 20 calls in too few weeks for an interval, the decision waits for one; without one by 2028-12-31, the answer is "could not be measured". Only calls known on the day that allowed the decision count, so it does not matter when the command is run. Only calls read before the close of their fifth Trading Day count, so nobody can choose what to read by the finished result. Being retired does not prove the score useless: with a true effect of 3 points that would happen about half of the time.
 
 Only calls announced after the model's knowledge cutoff count, since a model may remember what a share did after an older one. That leaves few calls, so "no difference shown" is a likely and honest result. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
 
@@ -161,7 +165,7 @@ It needs `ALPHA_VANTAGE_KEY`, a free [Alpha Vantage](https://www.alphavantage.co
 uv run signals-update                 # the first three steps below in one run; reads at most 15 calls, and their releases
 ```
 
-It fetches calls that can still be read in time first, asks again for their transcripts when 3 hours have passed, prints the estimated cost before it reads, and ends with a line for each new call. The steps by themselves, in order:
+It fetches calls that can still be read in time first, then the last two transcripts of the Companies expected within 21 days, and asks again for a new call's transcript when 3 hours have passed. Of those Companies it also reads the newest release, whether or not the call is read, because the page of coming calls shows the outlook it gave for the coming quarter; up to a third of the 15 readings is kept for them. It prints the estimated cost before it reads, and ends with a line for each new call. The steps by themselves, in order:
 
 ```bash
 uv run signals-ingest-announcements   # earnings releases and their times, from the SEC
@@ -180,6 +184,21 @@ uv run signals-validate               # after stock-ingest-prices has stored the
 ```
 
 To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's and stores the counts, without any text, for the page. Transcripts and prices never enter git.
+
+### No reading is overwritten
+
+Every reading of a call or a release adds a row to `earnings.call_reading_log` or `earnings.release_reading_log`, and the database refuses to change or delete one. The reading that counts is the earliest one by the validated model, under the current instructions and with every text stored by now, so reading a call again never picks a better version. Under a call the page says what the reading was made without, and whether an earlier one was overwritten before the logs existed. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
+
+**Update everything together.** A version from before the logs does not see readings made by a newer one: it would show those calls as unread, and pay to read them again. So stop the old containers, rebuild the web page's image and Airflow's images from the same commit, and use the commands of that commit:
+
+```bash
+GIT_COMMIT=$(git rev-parse HEAD) docker compose --profile app up -d --build
+docker compose --profile airflow up -d --build   # if you use Airflow
+```
+
+The next run of `signals-update`, `signals-read` or one of the ingestion steps makes the logs and copies the readings of the two old tables, `earnings.readings` and `earnings.release_readings`, with their own times. The old tables stay as they were, and nothing writes to them any more. Drop them only when all of these hold: no older version runs anywhere, each of their rows is in the logs, and a [backup](#back-up-and-restore) made since then holds the logs. A backup from before the logs brings the old tables back, and the next command copies them again.
+
+### Daily backup
 
 `signals-update` also makes the daily [backup](#back-up-and-restore) before its other work, when the newest is more than 20 hours old. A failed backup, a missing `BACKUP_DIR` included, is reported and gives exit code 1, and the rest still runs.
 
@@ -213,6 +232,8 @@ docker compose up -d
 uv run stock-backup list   # choose one whose rows look complete
 uv run stock-backup restore stock-20261225T031500Z.tar --database stock
 ```
+
+A backup from before the decision on the Caution Score does not hold it. The next `signals-validate` makes it again, and it comes out the same as long as the same calls are read, with the same times, and no figure was corrected since. A call whose reading was lost with the backup and is made again counts from its new day, so look for a newer backup, or an old copy of the database, first.
 
 A restore never writes into a database that has tables. If something made them already, restore into `stock_restored` and switch as above. Labels come back in `local-restored/`, never over `local/`; copy over what you need.
 

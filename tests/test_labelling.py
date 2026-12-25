@@ -1,14 +1,16 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
 import pytest
 import yaml
-from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE
+from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, change_log
 
 from earnings_signals import store
 from earnings_signals.labelling import DEFAULT_LABELS, choose, load_sheet, main
+from earnings_signals.readings import instructions_hash
 from earnings_signals.signals import (
+    VALIDATED_MODEL,
     CallReading,
     CallSignal,
     Evidence,
@@ -37,11 +39,16 @@ def made_reading(quarter: str, *kinds: SignalKind, ticker: str = "NVDA") -> Call
         fiscal_quarter=quarter,
         release_guidance=Guidance.NONE,
         signals=signals,
-        model="test-model",
-        instructions_hash="test",
+        model=VALIDATED_MODEL,
+        instructions_hash=instructions_hash(),
         had_previous_call=True,
         had_release=True,
     )
+
+
+def of_the_release(reading: CallReading) -> CallReading:
+    """Made with the release of `announcement`, so that it counts while that one is stored."""
+    return reading.model_copy(update={"release_accession": "0000000001-26-000001"})
 
 
 @pytest.fixture
@@ -62,7 +69,9 @@ def stored_readings(earnings_database, transcript, previous_transcript, announce
             announcement.model_copy(update={"fiscal_quarter": "2027Q2", "release_text": ""}),
         ):
             store.save_announcement(conn, 1, item)
-        two = made_reading("2027Q3", SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE)
+        two = of_the_release(
+            made_reading("2027Q3", SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE)
+        )
         store.save_reading(conn, 1, two, NOW)
         store.save_reading(conn, 1, made_reading("2027Q2"), NOW)
         store.add_company(conn, Company(cik=2, ticker="OKLO", name="Watchco (made up)"))
@@ -92,8 +101,8 @@ def test_export_writes_the_readings_with_empty_fields_to_fill_in(stored_readings
         "ticker": "NVDA",
         "fiscal_quarter": "2027Q2",
         "texts": str(sheet.parent / "calls" / "NVDA-2027Q2.txt"),
-        "model": "test-model",
-        "instructions_hash": "test",
+        "model": VALIDATED_MODEL,
+        "instructions_hash": instructions_hash(),
         "signals": [],
         "missed": [],
         "checked": None,
@@ -123,7 +132,7 @@ def test_what_a_cut_lowered_is_shown_but_never_asked_about(
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 1, transcript, NOW)
         store.save_announcement(conn, 1, announcement)
-        reading = made_reading("2027Q3").model_copy(update={"signals": [cut]})
+        reading = of_the_release(made_reading("2027Q3")).model_copy(update={"signals": [cut]})
         store.save_reading(conn, 1, reading, NOW)
 
     assert main(["export"], labels=sheet) == 0
@@ -287,6 +296,22 @@ def test_without_readings_there_is_nothing_to_check(earnings_database, announcem
     assert not sheet.exists()
 
 
+def test_only_readings_that_count_are_exported(stored_readings, announcement, sheet, capfd):
+    replaced = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
+    with psycopg.connect(stored_readings) as conn:
+        store.save_announcement(conn, 1, replaced)
+
+    assert main(["export"], labels=sheet) == 0
+    assert [call.fiscal_quarter for call in load_sheet(sheet)] == ["2027Q2"]
+    capfd.readouterr()
+
+    assert main(["export", "--quarter", "2027Q3", "--force"], labels=sheet) == 1
+    assert (
+        "none of the stored readings counts for 2027Q3; `uv run signals-read --redo` reads"
+        in error_line(capfd)
+    )
+
+
 def test_an_unreachable_database_is_one_line(sheet, monkeypatch, capfd):
     monkeypatch.setenv("DATABASE_URL", "postgresql://stock:secret@127.0.0.1:1/stock")
 
@@ -306,7 +331,7 @@ def test_a_missing_database_setting_is_one_line(sheet, monkeypatch, capfd):
 
 def test_a_database_that_cannot_be_read_is_one_line(earnings_database, sheet, capfd):
     with psycopg.connect(earnings_database) as conn:
-        conn.execute("DROP TABLE earnings.readings")
+        conn.execute("DROP TABLE earnings.call_reading_log")
 
     assert main(["export"], labels=sheet) == 1
     assert "the database could not list the readings (" in error_line(capfd)
@@ -314,7 +339,7 @@ def test_a_database_that_cannot_be_read_is_one_line(earnings_database, sheet, ca
 
 def test_a_stored_reading_of_an_older_shape_is_one_line(stored_readings, sheet, capfd):
     with psycopg.connect(stored_readings) as conn:
-        conn.execute("UPDATE earnings.readings SET reading = reading - 'signals'")
+        change_log(conn, "UPDATE earnings.call_reading_log SET reading = reading - 'signals'")
 
     assert main(["export"], labels=sheet) == 1
 
@@ -341,7 +366,7 @@ def test_a_count_below_one_is_one_line(sheet, capfd):
 
 def entry(quarter: str, *signals: str, missed: str = "[]", checked: str = "yes") -> str:
     head = f"- ticker: NVDA\n  fiscal_quarter: {quarter}\n  texts: x\n"
-    head += "  model: test-model\n  instructions_hash: test\n  signals:"
+    head += f"  model: {VALIDATED_MODEL}\n  instructions_hash: '{instructions_hash()}'\n  signals:"
     head += "" if signals else " []"
     return "\n".join([head, *signals, f"  missed: {missed}", f"  checked: {checked}"])
 
@@ -385,17 +410,42 @@ def test_a_label_about_a_reading_that_has_changed_is_refused(
 ):
     write(sheet, entry("2027Q1", labelled("customer_delay", "yes", "yes")), entry("2028Q2"))
     with psycopg.connect(earnings_database) as conn:
-        if now_stored is None:
-            conn.execute(
-                "UPDATE earnings.readings SET reading = '{}' WHERE fiscal_quarter='2028Q2'"
-            )
-        else:
-            store.save_reading(conn, 1, now_stored, NOW)
+        change_log(
+            conn,
+            "UPDATE earnings.call_reading_log SET reading = %s WHERE fiscal_quarter = '2028Q2'",
+            ["{}" if now_stored is None else now_stored.model_dump_json()],
+        )
 
     assert main(["score"], labels=sheet) == 2
 
     line = error_line(capfd)
-    assert "differs from the one on the sheet for NVDA 2028Q2; " in line
+    assert "the reading that counts is not the one on the sheet for NVDA 2028Q2; " in line
+
+
+def test_labels_of_a_reading_that_no_longer_counts_are_refused(
+    stored_readings, announcement, sheet, capfd
+):
+    main(["export"], labels=sheet)
+    replaced = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
+    with psycopg.connect(stored_readings) as conn:
+        store.save_announcement(conn, 1, replaced)
+    capfd.readouterr()
+
+    # It is still the one shown, and the same as on the sheet.
+    assert main(["score"], labels=sheet) == 2
+    assert "is not the one on the sheet for NVDA 2027Q3; " in error_line(capfd)
+
+
+def test_labels_stay_good_when_a_call_is_read_again(
+    scored_readings, earnings_database, sheet, capfd
+):
+    write(sheet, entry("2028Q2"))
+    again = made_reading("2028Q2", SignalKind.CAUTIOUS_TONE)
+    with psycopg.connect(earnings_database) as conn:
+        store.save_reading(conn, 1, again, NOW + timedelta(hours=1))
+
+    assert main(["score"], labels=sheet) == 0
+    assert "Still unlabelled: 0 of 1 entries" in capfd.readouterr().out
 
 
 def test_score_without_a_database_is_one_line(sheet, monkeypatch, capfd):
@@ -452,7 +502,30 @@ def test_an_exported_sheet_scores_as_unlabelled(stored_readings, sheet, capfd):
     assert "Still unlabelled: 2 of 2 entries" in capfd.readouterr().out
     # Nothing was checked, which is not the same as nothing missed.
     with psycopg.connect(stored_readings) as conn:
-        assert store.find_hand_check(conn, "test-model", "test") is None
+        assert store.find_hand_check(conn, VALIDATED_MODEL, instructions_hash()) is None
+
+
+def test_a_sheet_stays_valid_when_a_reading_that_counts_is_made_again(
+    earnings_database, transcript, announcement, sheet, capfd
+):
+    counts = made_reading("2027Q3", SignalKind.CUSTOMER_DELAY).model_copy(
+        update={
+            "model": VALIDATED_MODEL,
+            "instructions_hash": instructions_hash(),
+            "release_accession": announcement.accession_number,
+        }
+    )
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_announcement(conn, 1, announcement)
+        store.save_reading(conn, 1, counts, NOW)
+    assert main(["export"], labels=sheet) == 0
+    with psycopg.connect(earnings_database) as conn:
+        again = counts.model_copy(update={"signals": []})
+        store.save_reading(conn, 1, again, NOW + timedelta(hours=1))
+
+    assert main(["score"], labels=sheet) == 0
+    assert "Still unlabelled: 1 of 1 entries" in capfd.readouterr().out
 
 
 def test_score_keeps_what_was_missed_in_the_finished_calls(
@@ -477,7 +550,7 @@ def test_score_keeps_what_was_missed_in_the_finished_calls(
     assert main(["score"], labels=sheet) == 0
 
     with psycopg.connect(earnings_database) as conn:
-        found = store.find_hand_check(conn, "test-model", "test")
+        found = store.find_hand_check(conn, VALIDATED_MODEL, instructions_hash())
     assert found is not None
     assert (found.calls, found.missed) == (2, 2)
 
@@ -540,7 +613,7 @@ def test_a_smaller_hand_check_does_not_replace_a_larger_one(
 ):
     def found() -> tuple[int, int]:
         with psycopg.connect(earnings_database) as conn:
-            check = store.find_hand_check(conn, "test-model", "test")
+            check = store.find_hand_check(conn, VALIDATED_MODEL, instructions_hash())
         assert check is not None
         return check.calls, check.missed
 

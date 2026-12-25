@@ -1,6 +1,7 @@
 """`signals-read`: Gemini reads each stored Earnings Call, and its Call Reading is stored once
 every quote has been found in the text it is said to come from (ADR 0008). `signals-update` has
-the Earnings Releases of those calls read as well, each into a Release Reading."""
+the Earnings Releases of those calls read as well, each into a Release Reading, and the newest one
+of each Company expected to announce soon."""
 
 import argparse
 import asyncio
@@ -33,17 +34,21 @@ from pydantic_ai.usage import RunUsage
 
 from earnings_signals import store
 from earnings_signals.call_state import CallState, state_by_previous
-from earnings_signals.calls import FiscalQuarter, StoredCall, previous_quarter
+from earnings_signals.calls import FiscalQuarter, StoredCall, eastern_date, previous_quarter
+from earnings_signals.estimates import EXPECTED_DAYS_AHEAD, estimate_next
 from earnings_signals.evidence import (
     CallTexts,
     evidence_problems,
     with_checked_reader_fields,
     without_added_marks,
 )
-from earnings_signals.groups import group_of
+from earnings_signals.groups import Group, companies, group_of
+from earnings_signals.reading_log import Standing
 from earnings_signals.readings import (
     ReadSignals,
     can_be_validated,
+    chosen_call_readings,
+    chosen_release_readings,
     find_announcements,
     find_release,
     find_transcript,
@@ -51,14 +56,14 @@ from earnings_signals.readings import (
     reading_instructions,
     require_tables,
     stored_calls,
-    stored_readings,
     valid_quarter,
 )
 from earnings_signals.release_instructions import release_instructions, release_instructions_hash
 from earnings_signals.release_reader import ReleaseToRead, read_release
-from earnings_signals.release_reading import FigureName, ReleaseReading, current_reading
+from earnings_signals.release_reading import FigureName, ReleaseReading
 from earnings_signals.settings import ReadingSettings
 from earnings_signals.signals import VALIDATED_FROM, CallReading, Guidance
+from earnings_signals.trading_calendar import is_new_call
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -108,6 +113,10 @@ OUTPUT_TOKENS_PER_CALL = 3_600
 OUTPUT_TOKENS_PER_RELEASE = 350
 # A release that fails this often is left alone until it, the model or the instructions change.
 MAX_RELEASE_TRIES = 2
+# One in this many readings of a run is kept for the releases of Companies expected soon. Without
+# it a backlog of calls would take the whole limit, day after day, until the Companies have
+# announced.
+EXPECTED_SHARE = 3
 
 TICKER = TypeAdapter(Ticker)
 NEVER_ANNOUNCED = datetime.min.replace(tzinfo=UTC)
@@ -508,9 +517,10 @@ def read_stored_calls(
 ) -> int:
     """Read the stored calls that are ready, as the options of `signals-read` say, and print what
     was done, failures under `command`'s name. `estimate_first` prints the estimated cost before
-    the first request. `with_releases` also reads the Earnings Releases of these calls, and of the
-    calls read before whose Release Reading is missing or outdated; `limit` counts a call and its
-    release as one, and calls to read go first. Returns the exit code.
+    the first request. `with_releases` also reads the Earnings Releases of these calls, then the
+    newest one of each Company expected soon, then those of the calls read before, wherever a
+    Release Reading is missing or outdated. `limit` counts a call and its release as one; see
+    `_plan` for who gets how much of it. Returns the exit code.
 
     Tests replace Langfuse: `span_exporter` receives the traces, and is used only when keys are
     set; `sleep`, which waits before a retry; `clock`; and `today`, whose prices the estimates
@@ -529,6 +539,9 @@ def read_stored_calls(
         conn.autocommit = True
         try:
             require_tables(conn)
+            if not dry_run and output is None:
+                # Fails before a reading is paid for that could not be stored.
+                store.apply_schema(conn)
             known = stored_calls(conn, quarter)
             missing = _without_transcript(known, tickers, quarter)
             stored = [
@@ -550,14 +563,25 @@ def read_stored_calls(
             if output is not None:
                 # Stored readings do not matter, so two models are given the same calls.
                 unread, outdated = stored, []
-            waiting &= {_key(call) for call in unread}
-            unread, outdated = (
-                [call for call in calls if _key(call) not in waiting]
-                for calls in (unread, outdated)
-            )
-            chosen = _newest_first([*unread, *outdated] if redo else unread)
-            chosen = chosen[:limit]
-            calls = [_texts(conn, call) for call in chosen]
+            to_read = [*unread, *outdated] if redo else unread
+            waiting &= {_key(call) for call in to_read}
+            ready = _newest_first([call for call in to_read if _key(call) not in waiting])
+            plan = _Plan(ready[:limit])
+            releases_failed = False
+            if with_releases:
+                read_before = _newest_first([call for call in known if call.has_reading])
+                try:
+                    if not dry_run:
+                        # Fails before a reading is paid for that could not be stored.
+                        conn.execute("SELECT FROM earnings.release_reading_log LIMIT 0")
+                        conn.execute("SELECT FROM earnings.release_failures LIMIT 0")
+                    plan = _plan(conn, ready, read_before, settings.signals_model, limit, clock())
+                except (Failure, psycopg.Error) as error:
+                    # The calls are read all the same.
+                    _complain(command, f"the releases could not be listed ({first_line(error)})")
+                    releases_failed = True
+            calls = [_texts(conn, call) for call in plan.calls]
+            releases, given_up = plan.releases, plan.given_up
         except Failure as error:
             _complain(command, str(error))
             return 2 if error.setup else 1
@@ -566,30 +590,15 @@ def read_stored_calls(
                 command, f"the database could not list the stored calls ({first_line(error)})"
             )
             return 1
-        releases: list[ReleaseToRead] = []
-        given_up: list[str] = []
-        releases_failed = False
-        if with_releases:
-            read_before = _newest_first([call for call in known if call.has_reading])
-            try:
-                if not dry_run:
-                    # Fails before a reading is paid for that could not be stored.
-                    conn.execute("SELECT FROM earnings.release_readings LIMIT 0")
-                    conn.execute("SELECT FROM earnings.release_failures LIMIT 0")
-                releases, given_up = _releases_to_read(
-                    conn, chosen, read_before, settings.signals_model, limit
-                )
-            except (Failure, psycopg.Error) as error:
-                # The calls are read all the same.
-                _complain(command, f"the releases could not be listed ({first_line(error)})")
-                releases_failed = True
 
         for problem in missing:
             _complain(command, problem)
         if waiting:
             print(
                 f"{_count(len(waiting), 'call')} {'waits' if len(waiting) == 1 else 'wait'} for "
-                f"the previous quarter's transcript; {option}--quarter reads without it"
+                f"the previous quarter's transcript; {option}--quarter reads without it, and "
+                f"{'the call is' if len(waiting) == 1 else 'the calls are'} read again when the "
+                "transcript is stored"
             )
         if left_out:
             print(
@@ -612,9 +621,7 @@ def read_stored_calls(
         if dry_run:
             print(_estimate(calls, settings.signals_model, today, "Would read"))
             if with_releases:
-                print(
-                    _estimate_releases(calls, releases, settings.signals_model, today, "Would read")
-                )
+                print(_estimate_releases(plan, calls, settings.signals_model, today, "Would read"))
             return 1 if missing or releases_failed else 0
         if not calls:
             print("No calls to read.")
@@ -651,7 +658,7 @@ def read_stored_calls(
                 print(_estimate(calls, settings.signals_model, today, "Reading"), flush=True)
             if releases:
                 print(
-                    _estimate_releases(calls, releases, settings.signals_model, today, "Reading"),
+                    _estimate_releases(plan, calls, settings.signals_model, today, "Reading"),
                     flush=True,
                 )
         shared = (conn, model, settings.signals_model, tracing, sleep, clock, command)
@@ -771,38 +778,21 @@ def incomplete_calls(
 def _to_read(
     conn: psycopg.Connection, stored: Sequence[StoredCall], model_name: str
 ) -> tuple[list[StoredCall], list[StoredCall]]:
-    """The calls to read: without a reading, or whose reading missed a text stored since. And
-    those read already, but with another model, other instructions or another release than the
-    stored one, or in an older format."""
-    readings = stored_readings(conn)
-    current = (model_name, instructions_hash())
+    """The calls to read without being asked, and those only --redo reads again: of the latter no
+    reading counts, as it was made by another model, under other instructions, with a release
+    replaced since, or in an older format.
+
+    To the former belong the calls read without a text that is stored since. That happens once: the
+    next reading is made with every text stored, by the same tests as those of its standing."""
+    chosen = chosen_call_readings(conn, model=model_name)
     unread, outdated = [], []
     for call in stored:
-        reading = readings.get((call.ticker, call.fiscal_quarter))
-        if not call.has_reading or (reading is not None and _missed_a_text(conn, reading)):
+        found = chosen.get(_key(call))
+        if found is None or found.standing is Standing.MISSED_A_TEXT:
             unread.append(call)
-        elif (
-            reading is None
-            or (reading.model, reading.instructions_hash) != current
-            or _release_was_replaced(conn, reading)
-        ):
+        elif not found.counts:
             outdated.append(call)
     return unread, outdated
-
-
-def _release_was_replaced(conn: psycopg.Connection, reading: CallReading) -> bool:
-    release = find_release(conn, reading.ticker, reading.fiscal_quarter)
-    stored = None if release is None else release.accession_number
-    return reading.release_accession != stored
-
-
-def _missed_a_text(conn: psycopg.Connection, reading: CallReading) -> bool:
-    """Whether the release or the previous call the reading was made without is stored now."""
-    ticker, quarter = reading.ticker, reading.fiscal_quarter
-    return (not reading.had_release and find_release(conn, ticker, quarter) is not None) or (
-        not reading.had_previous_call
-        and find_transcript(conn, ticker, previous_quarter(quarter)) is not None
-    )
 
 
 def _is_local(path: Path) -> bool:
@@ -833,44 +823,87 @@ def _texts(conn: psycopg.Connection, call: StoredCall) -> CallTexts:
     )
 
 
-def _releases_to_read(
+@dataclass(frozen=True)
+class _Plan:
+    """What one run reads."""
+
+    calls: list[StoredCall]
+    releases: list[ReleaseToRead] = field(default_factory=list)
+    # How many of the releases are the newest one of a Company expected soon.
+    of_expected: int = 0
+    # The names of the releases that failed too often to be tried again.
+    given_up: list[str] = field(default_factory=list)
+
+
+def _plan(
     conn: psycopg.Connection,
-    chosen: Sequence[StoredCall],
+    ready: Sequence[StoredCall],
     read_before: Sequence[StoredCall],
     model_name: str,
     limit: int | None,
-) -> tuple[list[ReleaseToRead], list[str]]:
-    """The releases of the `chosen` calls, then those of calls `read_before` up to the limit, each
-    without a Release Reading made of it by this model under these instructions; and the names of
-    those that failed too often to be tried again. A call without a stored release has none to
-    read. Raises Failure."""
-    current = (model_name, release_instructions_hash())
-    failures = store.release_failures(conn, *current)
+    now: datetime,
+) -> _Plan:
+    """Which of the `ready` calls to read, and which releases: those of these calls, then the newest
+    of each Company expected soon, then those of calls `read_before`, each without a Release Reading
+    that counts for this model. The calls leave up to one in EXPECTED_SHARE of the `limit` to the
+    expected Companies, except calls that can still be read in time. Raises Failure."""
+    counting = {
+        key for key, c in chosen_release_readings(conn, model=model_name).items() if c.counts
+    }
+    failures = store.release_failures(conn, model_name, release_instructions_hash())
     given_up: list[str] = []
-    to_read: dict[_Key, ReleaseToRead] = {}
-    chosen_keys = {_key(call) for call in chosen}
-    room = None if limit is None else limit - len(chosen)
-    for call in [*chosen, *(call for call in read_before if _key(call) not in chosen_keys)]:
-        is_chosen = _key(call) in chosen_keys
-        if not is_chosen and room is not None and room <= 0:
+
+    def unread(key: _Key) -> ReleaseToRead | None:
+        ticker, quarter = key
+        release = find_release(conn, ticker, quarter)
+        company = db.find_company(conn, ticker)
+        if release is None or company is None or key in counting:
+            return None
+        if failures.get((company.cik, quarter, release.accession_number), 0) >= MAX_RELEASE_TRIES:
+            if (name := f"{ticker} {quarter}") not in given_up:
+                given_up.append(name)
+            return None
+        return ReleaseToRead(company.cik, release)
+
+    expected = {key: release for key in _expected_soon(conn, now) if (release := unread(key))}
+    calls = list(ready[:limit])
+    if limit is not None:
+        share = limit // EXPECTED_SHARE
+        read_with_calls = {_key(call) for call in ready[: limit - share]}
+        kept = min(share, len(expected.keys() - read_with_calls))
+        calls = [
+            call
+            for place, call in enumerate(calls)
+            if place < limit - kept
+            or (call.announced_at is not None and is_new_call(call.announced_at, now))
+        ]
+
+    releases = {key: release for call in calls if (release := unread(key := _key(call)))}
+    room = None if limit is None else limit - len(calls)
+    called = {_key(call) for call in calls}
+    for key in dict.fromkeys([*expected, *map(_key, read_before)]):
+        if room is not None and room <= 0:
             break
-        release = find_release(conn, call.ticker, call.fiscal_quarter)
-        company = db.find_company(conn, call.ticker)
-        if release is None or company is None:
+        if key in called or (release := expected.get(key) or unread(key)) is None:
             continue
-        stored = store.find_release_readings(conn, call.ticker).get(call.fiscal_quarter)
-        reading = current_reading(stored, release.accession_number)
-        if reading is not None and (reading.model, reading.instructions_hash) == current:
-            continue
-        found = ReleaseToRead(company.cik, release)
-        tried = failures.get((company.cik, call.fiscal_quarter, release.accession_number), 0)
-        if tried >= MAX_RELEASE_TRIES:
-            given_up.append(f"{call.ticker} {call.fiscal_quarter}")
-            continue
-        to_read[_key(call)] = found
-        if not is_chosen and room is not None:
+        releases[key] = release
+        if room is not None:
             room -= 1
-    return list(to_read.values()), given_up
+    return _Plan(calls, list(releases.values()), len(releases.keys() & expected.keys()), given_up)
+
+
+def _expected_soon(conn: psycopg.Connection, now: datetime) -> list[_Key]:
+    """The newest announced call of each Company of both groups that is expected to announce its
+    next one soon, the first estimated day first. Raises Failure."""
+    today = eastern_date(now)
+    found: list[tuple[date, _Key]] = []
+    for ticker in (ticker for group in Group for ticker in companies(group)):
+        announcements = find_announcements(conn, ticker)
+        estimate = estimate_next(announcements)
+        if estimate is not None and estimate.is_within(EXPECTED_DAYS_AHEAD, today):
+            newest = max(a.fiscal_quarter for a in announcements)
+            found.append((estimate.expected_on, (ticker, newest)))
+    return [key for _, key in sorted(found, key=lambda each: each[0])]
 
 
 def _estimate(calls: Sequence[CallTexts], model_name: str, today: date, verb: str) -> str:
@@ -892,18 +925,25 @@ def _call_tokens(calls: Sequence[CallTexts]) -> tuple[int, int]:
 
 
 def _estimate_releases(
+    plan: _Plan,
     calls: Sequence[CallTexts],
-    releases: Sequence[ReleaseToRead],
     model_name: str,
     today: date,
     verb: str,
 ) -> str:
     """The cost of the releases, and of the calls and releases together."""
+    releases = plan.releases
+    expected = (
+        f", {plan.of_expected} of {'a Company' if plan.of_expected == 1 else 'Companies'} "
+        "expected to announce soon"
+        if plan.of_expected
+        else ""
+    )
     characters = sum(len(release_instructions()) + len(each.prompt()) for each in releases)
     input_tokens = characters // CHARACTERS_PER_TOKEN
     output_tokens = OUTPUT_TOKENS_PER_RELEASE * len(releases)
     lines = (
-        f"{verb} {_count(len(releases), 'release')}.\n"
+        f"{verb} {_count(len(releases), 'release')}{expected}.\n"
         f"About {input_tokens:,} input tokens and {output_tokens:,} output tokens "
         f"({OUTPUT_TOKENS_PER_RELEASE:,} a release): "
         f"{_cost(model_name, input_tokens, output_tokens, today)}."

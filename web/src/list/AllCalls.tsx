@@ -2,6 +2,7 @@ import { useRef } from "react";
 import type { Group, LatestCalls, ListedCall, Quarters } from "../api/api";
 import type { StoryLinks } from "../CallLink";
 import type { Choices } from "../choices";
+import { csvAddress } from "../csv";
 import type { CallsAnswer } from "../lead/leadCall";
 import { Sentence } from "../Sentence";
 import { useNow } from "../time";
@@ -69,7 +70,7 @@ export function AllCalls({ answer, group, leading, choices, choose, links }: All
           <a
             className="download"
             download={`earnings-signals-${group}${isNewest ? "" : `-${choices.quarters}`}.csv`}
-            href={`data:text/csv;charset=utf-8,${encodeURIComponent(asCsv(calls, positionUsd))}`}
+            href={csvAddress(asCsv(calls, positionUsd))}
           >
             Download this list as CSV
           </a>

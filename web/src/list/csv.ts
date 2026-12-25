@@ -1,54 +1,19 @@
 /** The list as a CSV file, with the same columns as the Streamlit page's (ui/listed_calls.py). */
 
-import type { ListedCall, SignalKind } from "../api/api";
+import type { ListedCall } from "../api/api";
+import {
+  type Column,
+  csvOf,
+  floatOrNull,
+  inNewYork,
+  kinds,
+  known,
+  truth,
+  truthOrNull,
+} from "../csv";
+import { notCompared } from "../lead/releaseWords";
 
-const newYork = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "America/New_York",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-  timeZoneName: "longOffset",
-});
-
-/** "2027-01-27T20:20:00-05:00" for a moment from the API. */
-function inNewYork(moment: string): string {
-  const parts = newYork.formatToParts(new Date(moment));
-  const of = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
-  const offset = of("timeZoneName")?.replace("GMT", "");
-  // A Date has no microseconds. Python writes all six digits, or none for a whole second.
-  const digits = /\.(\d+)/.exec(moment)?.[1]?.padEnd(6, "0") ?? "";
-  const fraction = Number(digits) === 0 ? "" : `.${digits}`;
-  return `${of("year")}-${of("month")}-${of("day")}T${of("hour")}:${of("minute")}:${of("second")}${fraction}${offset}`;
-}
-
-/** A number that is a float in the API, as Python writes it: 1.0, -0.0, 5e-05. JSON.parse keeps
- * none of that. Beyond 1e16 the two differ, which no percent reaches. */
-function float(value: number): string {
-  if (Object.is(value, -0)) return "-0.0";
-  if (Number.isInteger(value)) return `${value}.0`;
-  if (Math.abs(value) >= 1e-4) return String(value);
-  return value.toExponential().replace(/e-(\d)$/, "e-0$1");
-}
-
-const floatOrNull = (value: number | null | undefined) => (value == null ? null : float(value));
-
-function kinds(call: ListedCall, isNew: boolean): string | null {
-  if (call.signals === null) return null;
-  const found = call.signals.filter((signal) => signal.new_in_call === isNew);
-  return [...new Set<SignalKind>(found.map((signal) => signal.kind))].join(" ") || "none";
-}
-
-const truth = (value: boolean) => (value ? "True" : "False");
-const truthOrNull = (value: boolean | null) => (value === null ? null : truth(value));
-const known = (value: string) => (value === "not_known" ? null : value);
-
-type Cell = string | number | null | undefined;
-
-const COLUMNS: [name: string, cell: (call: ListedCall, positionUsd: number) => Cell][] = [
+const columnsFor = (positionUsd: number): Column<ListedCall>[] => [
   ["ticker", (call) => call.ticker],
   ["name", (call) => call.name],
   ["industry", (call) => call.industry],
@@ -69,7 +34,7 @@ const COLUMNS: [name: string, cell: (call: ListedCall, positionUsd: number) => C
   ["reaction_vs_peers_percent", (call) => floatOrNull(call.published.reaction_vs_peers)],
   // Only the EPS result says when the results were reported.
   ["reported_earlier", ({ published }) => published.eps && truth(published.reported_earlier)],
-  ["position_usd", (_, positionUsd) => positionUsd],
+  ["position_usd", () => positionUsd],
   ["cost_percent", (call) => floatOrNull(call.published.trading_cost?.percent)],
   [
     "position_percent_of_volume",
@@ -87,20 +52,19 @@ const COLUMNS: [name: string, cell: (call: ListedCall, positionUsd: number) => C
   ],
   ["outlook", (call) => known(call.release.outlook)],
   ["next_quarter_change_percent", (call) => floatOrNull(call.release.next_quarter_change)],
+  ["next_quarter_not_compared", (call) => notCompared(call.release)],
   ["eps_basis", (call) => known(call.release.eps_basis)],
+  ["read_with_previous_call", (call) => truthOrNull(call.had_previous_call)],
+  ["read_with_release", (call) => truthOrNull(call.had_release)],
+  ["reading_standing", ({ record }) => record?.standing],
+  ["readings_made", ({ record }) => record?.readings_made],
+  ["made_by_a_version_keeping_one_reading", ({ record }) => record && truth(record.migrated)],
+  [
+    "overwrote_an_earlier_reading",
+    ({ record }) => record && truth(record.overwrote_an_earlier_one),
+  ],
 ];
 
-const quoted = (cell: Cell) => {
-  const text = String(cell ?? "");
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-};
-
-/** Every column of every call: ISO dates, numbers without a unit or rounding, and an empty cell
- * for what is not known. */
-export function asCsv(calls: ListedCall[], positionUsd: number): string {
-  const rows = [
-    COLUMNS.map(([name]) => name),
-    ...calls.map((call) => COLUMNS.map(([, cell]) => cell(call, positionUsd))),
-  ];
-  return rows.map((row) => `${row.map(quoted).join(",")}\n`).join("");
-}
+/** Every column of every call. */
+export const asCsv = (calls: ListedCall[], positionUsd: number): string =>
+  csvOf(columnsFor(positionUsd), calls);

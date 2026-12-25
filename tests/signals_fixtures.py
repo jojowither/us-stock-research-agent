@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any, LiteralString
 
 import psycopg
 import pytest
@@ -24,6 +25,37 @@ CHIPCO = Company(cik=1, ticker="NVDA", name="Chipco (made up)")
 
 DELAY_QUOTE = "Two large customers asked us to move their orders into next year."
 OUTLOOK_QUOTE = "We continue to expect revenue of about 100 million dollars next quarter."
+
+
+def change_log(conn: psycopg.Connection, statement: LiteralString, params: Any = None) -> None:
+    """Run a statement that the logs of readings refuse, to stand for readings made otherwise."""
+    conn.execute("SET session_replication_role = replica")
+    conn.execute(statement, params)
+    conn.execute("SET session_replication_role = DEFAULT")
+
+
+def as_before_the_logs(conn: psycopg.Connection) -> None:
+    """Turn the logs back into the two tables that kept only the latest reading of each call."""
+    conn.execute("""
+        CREATE TABLE earnings.readings (
+            cik bigint NOT NULL REFERENCES companies (cik), fiscal_quarter text NOT NULL,
+            reading jsonb NOT NULL, read_at timestamptz NOT NULL,
+            PRIMARY KEY (cik, fiscal_quarter)
+        );
+        CREATE TABLE earnings.release_readings (
+            cik bigint NOT NULL REFERENCES companies (cik), fiscal_quarter text NOT NULL,
+            reading jsonb NOT NULL, PRIMARY KEY (cik, fiscal_quarter)
+        );
+        INSERT INTO earnings.readings SELECT DISTINCT ON (cik, fiscal_quarter)
+            cik, fiscal_quarter, reading, read_at FROM earnings.call_reading_log
+            ORDER BY cik, fiscal_quarter, read_at DESC;
+        INSERT INTO earnings.release_readings SELECT DISTINCT ON (cik, fiscal_quarter)
+            cik, fiscal_quarter, reading FROM earnings.release_reading_log
+            ORDER BY cik, fiscal_quarter, read_at DESC;
+        DROP TABLE earnings.call_reading_log, earnings.release_reading_log;
+        DROP FUNCTION earnings.refuse_change;
+        ALTER TABLE earnings.eps_results DROP COLUMN fetched_at;
+    """)
 
 
 def call(quarter: str, *lines: str, ticker: str = "NVDA") -> Transcript:

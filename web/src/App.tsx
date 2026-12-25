@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { Answered } from "./Answered";
 import type { StoryLinks } from "./CallLink";
 import { addressOf, useChoices } from "./choices";
+import { ComingStrip } from "./coming/ComingStrip";
 import { goTo } from "./goTo";
 import { FlaggedStrip } from "./lead/FlaggedStrip";
 import { LeadStory } from "./lead/LeadStory";
@@ -22,13 +23,12 @@ export function App() {
   const named = group === choices.group ? choices : { company: null, quarter: null };
   const lead = listings && findLead(named, listings);
 
-  const goAfter = useRef<"lead-title" | "list-title" | null>(null);
-  // After each render, since what was chosen is only there then.
+  // Set together with a choice, so that no effect of the render before it sees it.
+  const [goAfter, setGoAfter] = useState<"lead-title" | "list-title" | null>(null);
   useEffect(() => {
-    const heading = goAfter.current;
-    if (heading === null || !lead || (heading === "lead-title" && lead.state === "looking")) return;
-    goAfter.current = null;
-    goTo(heading);
+    if (goAfter === null || !lead || (goAfter === "lead-title" && lead.state === "looking")) return;
+    setGoAfter(null);
+    goTo(goAfter);
   });
   // While another group is on its way, a call chosen from the old lists goes back to its group.
   const of = (company: string, quarter: string) => ({
@@ -39,13 +39,13 @@ export function App() {
   const links: StoryLinks = {
     address: (ticker, quarter) => addressOf({ ...choices, ...of(ticker, quarter) }),
     open: (ticker, quarter) => {
-      goAfter.current = "lead-title";
+      setGoAfter("lead-title");
       choose(of(ticker, quarter));
     },
   };
   return (
     <>
-      <Masthead />
+      <Masthead page="calls" />
       <main>
         {/* The lead story brings the page's heading; without one the page still has its own. */}
         {(!lead || lead.state === "none") && <h1 className="unseen">Earnings signals</h1>}
@@ -53,16 +53,19 @@ export function App() {
         <Answered answer={newest} loading="Loading the calls.">
           {({ data: listing }) => {
             if (!listings || !lead) return null;
-            const strip = (
-              <FlaggedStrip
-                answer={listings.flagged}
-                leading={lead.state === "call" ? lead.call : null}
-                links={links}
-                showAll={() => {
-                  goAfter.current = "list-title";
-                  choose({ ...NO_FILTER, quarters: "flagged" });
-                }}
-              />
+            const strips = (
+              <>
+                <FlaggedStrip
+                  answer={listings.flagged}
+                  leading={lead.state === "call" ? lead.call : null}
+                  links={links}
+                  showAll={() => {
+                    setGoAfter("list-title");
+                    choose({ ...NO_FILTER, quarters: "flagged" });
+                  }}
+                />
+                <ComingStrip group={listing.group} />
+              </>
             );
             return (
               <>
@@ -75,13 +78,13 @@ export function App() {
                     newer={lead.newer}
                     links={links}
                   >
-                    {strip}
+                    {strips}
                   </LeadStory>
                 )}
                 {lead.state !== "call" && lead.state !== "none" && (
                   <NoStory lead={lead} group={listing.group} choices={choices} />
                 )}
-                {lead.state !== "call" && strip}
+                {lead.state !== "call" && strips}
                 <AllCalls
                   answer={listings[choices.quarters]}
                   group={listing.group}

@@ -97,8 +97,12 @@ Said of a Call Signal that neither the Earnings Release nor the previous Earning
 _Avoid_: Surprise, change
 
 **Call Reading**:
-Every Call Signal a model found in one Earnings Call. It holds no price and no opinion on the share.
+Every Call Signal a model found in one Earnings Call. It holds no price and no opinion on the share. A call read again has several, and none is ever changed or removed.
 _Avoid_: Analysis, summary, rating
+
+**Reading That Counts**:
+The one Call Reading or Release Reading of a call that is shown and measured: the earliest made by the validated model, under the current instructions, from the release stored now and with every text stored now. A later one takes its place only when a text it was made without is stored since, or its release is replaced. While a text stays missing, a reading made without it counts, and what was missing is named.
+_Avoid_: Latest reading, current reading, final reading
 
 **Release Reading**:
 The outlook, the revenue and the EPS that a model found in one Earnings Release alone, each with the exact words that give it. A figure whose words are not in the release is not known. What a figure stands for is the model's word unless the text contradicts it. It never changes a Call Signal or the Caution Score.
@@ -132,6 +136,10 @@ _Avoid_: Live, out of sample, real-time
 An Earnings Call whose reading would still be In Time if it were stored now. Its deadline is the close at which the validation enters.
 _Avoid_: Recent call, latest call, last night's call
 
+**Coming Call**:
+An Earnings Call that is not announced yet, listed by a day estimated from the same quarter's announcement a year ago. The day is usually right within a week, and is never an announced date.
+_Avoid_: Scheduled call, upcoming earnings date, New Call (that one is announced)
+
 **Beta**:
 How much a share moved, on average, when its Peers moved by one percent, measured before the announcement.
 _Avoid_: Correlation, market beta, sensitivity
@@ -139,6 +147,22 @@ _Avoid_: Correlation, market beta, sensitivity
 **Check**:
 The Validation Report's main question asked again with one thing changed: a stricter baseline, or another way to compare with the Peers. It stands beside the main result and never replaces it.
 _Avoid_: Robustness test, scenario, variant
+
+**Newly Avoided Call**:
+A call that the published numbers alone would have kept and that is Flagged.
+_Avoid_: Extra call, new signal
+
+**Overlap**:
+The calls that the published numbers avoid and that are Flagged as well. They say nothing about what the signals add.
+_Avoid_: Agreement, confirmation
+
+**Increment**:
+The Check of what the signals add: among the calls the published numbers keep, the mean Peer-Relative Return of those not Flagged minus that of the Flagged ones. Above zero, the signals found laggards the numbers had missed. When every Flagged call is Overlap there is none to measure, which is not an Increment of 0.
+_Avoid_: Improvement (the main result: the change of the whole spread), alpha, uplift
+
+**Stopping Rule**:
+When the validation judges the Caution Score, once, and when it gives up; fixed before the calls that decide it.
+_Avoid_: Target, milestone, review
 
 **Earlier Outlook**:
 The outlook the Company gave before a guidance cut, quoted from the previous Earnings Call or the Earnings Release for the reader to compare. It never decides whether the signal counts.

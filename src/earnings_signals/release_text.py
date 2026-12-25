@@ -152,6 +152,11 @@ PLUS_MINUS = re.compile(
 )
 _TO = re.compile(r"\s*(?:to|through|[-\u2010-\u2014])\s*(?=[($\d.\u2212-])", re.I)
 _AND = re.compile(r"\s*and\s*", re.I)
+# Between a higher and a lower figure an empty cell: "$92.1 - $77.6". Ranges printed from high to
+# low have no spaces around their dash, or are losses.
+_LONE_DASH = re.compile(r"\s[-\u2010-\u2014]\s+$")
+# Not the "(loss)" of "Net income (loss)", under which a figure above zero is no loss.
+_LOSS = re.compile(r"(?<!\()\bloss(?:es)?\b", re.I)
 # A cell without a number. Only a long dash that stands alone: a short one can be a range's.
 _EMPTY = re.compile(r"(?<!\S)\$?\s?(?:\u2014|N/A|NM)(?!\S)(?!\s[A-Za-z])")
 FOOTNOTE = re.compile(r"\(\d{1,2}\)")
@@ -233,7 +238,12 @@ def find_expressions(line: str) -> list[Expression]:
             joined = _TO.match(hidden, end)
         if joined is None and re.search(r"\bbetween\W*$", hidden[: match.start()], re.I):
             joined = _AND.match(hidden, end)
-        if joined and (second := _SECOND.match(hidden, joined.end())):
+        second = _SECOND.match(hidden, joined.end()) if joined else None
+        if second and not (
+            _LONE_DASH.search(hidden, match.start(), joined.end() if joined else end)
+            and _falls(match, second)
+            and not _LOSS.search(hidden)
+        ):
             parts, end = [*parts, _part(second)], second.end()
         else:
             is_plus_minus = False
@@ -242,6 +252,13 @@ def find_expressions(line: str) -> list[Expression]:
             start = match.start() + len(match.group()) - len(match.group().lstrip())
             found.append(Expression(start, end, tuple(parts), is_plus_minus))
     return sorted(found, key=lambda expression: expression.start)
+
+
+def _falls(first: re.Match[str], second: re.Match[str]) -> bool:
+    """Whether two figures above zero go from high to low."""
+    low, high = _part(second), _part(first)
+    unit = low.unit or high.unit or Unit.DOLLARS
+    return low.value > 0 and high.dollars(unit) > low.dollars(unit)
 
 
 def _part(match: re.Match[str]) -> _Part:

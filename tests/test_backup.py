@@ -17,6 +17,7 @@ import pytest
 from conftest import TEST_DATABASE_URL
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+from signals_fixtures import as_before_the_logs, change_log
 
 from earnings_signals import store
 from stock_agent import backup, db
@@ -49,7 +50,7 @@ def filled(earnings_database, transcript, announcement, eps_result, reading) -> 
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 1, transcript, NOW)
         store.save_announcement(conn, 1, announcement)
-        store.save_eps_results(conn, 1, [eps_result])
+        store.save_eps_results(conn, 1, [eps_result], NOW)
         store.save_reading(conn, 1, reading, NOW)
         store.log_request(conn, 1, "2027Q3", NOW, answered=True)
         passage = db.StoredPassage("1A", 0, "Chipco faces risks.", "key", [0.5] * 768)
@@ -178,8 +179,42 @@ def test_a_backup_restores_every_table_and_the_labels(filled, folder, restored, 
     assert Path("local/labels.yaml").read_text() == "changed since\n"
     lines = capsys.readouterr().out.splitlines()
     assert "  companies: 1" in lines
-    assert "  earnings.readings: 1" in lines
+    assert "  earnings.call_reading_log: 1" in lines
     assert "  share_prices: 0" in lines
+
+
+def test_a_backup_from_before_the_logs_restores_and_its_readings_move_over(
+    filled, reading, folder, restored, capsys
+):
+    with psycopg.connect(filled) as conn:
+        as_before_the_logs(conn)
+    before = contents(filled)
+    assert run() == 0
+    with psycopg.connect(filled) as conn:
+        store.apply_schema(conn)
+    capsys.readouterr()
+
+    # Moving them is no loss, so nothing is held.
+    assert run(now=NOW + timedelta(days=1)) == 0
+    assert capsys.readouterr().err == ""
+
+    assert run("restore", NAME) == 0
+    assert contents(restored) == before
+    with psycopg.connect(restored) as conn:
+        store.apply_schema(conn)
+        [[moved]] = store.call_reading_log(conn).values()
+    assert (moved.reading, moved.read_at, moved.migrated) == (reading, NOW, True)
+
+
+def test_a_backup_of_the_logs_restores_them_as_protected_as_before(filled, folder, restored):
+    assert run() == 0
+    assert run("restore", NAME) == 0
+
+    with (
+        psycopg.connect(restored) as conn,
+        pytest.raises(psycopg.errors.RaiseException, match="never changed or deleted"),
+    ):
+        conn.execute("DELETE FROM earnings.call_reading_log")
 
 
 def test_without_labels_a_backup_restores_none(filled, folder, restored):
@@ -211,7 +246,7 @@ def test_an_empty_existing_database_can_be_restored_into(filled, folder, restore
 def test_a_database_with_tables_is_refused_and_unchanged(filled, folder, capsys):
     assert run() == 0
     with psycopg.connect(filled) as conn:
-        conn.execute("DELETE FROM earnings.readings")
+        change_log(conn, "DELETE FROM earnings.call_reading_log")
     before = contents(filled)
     capsys.readouterr()
 
@@ -502,7 +537,7 @@ def every_day(days: int, start: int = 1) -> None:
 
 def delete_readings(database: str) -> None:
     with psycopg.connect(database) as conn:
-        conn.execute("DELETE FROM earnings.readings")
+        change_log(conn, "DELETE FROM earnings.call_reading_log")
 
 
 def test_the_last_backup_before_a_loss_is_held_for_good(filled, reading, folder, restored, capsys):
@@ -515,7 +550,7 @@ def test_the_last_backup_before_a_loss_is_held_for_good(filled, reading, folder,
 
     assert one_error(capsys) == (
         f"stock-backup: less than before, so {held(NAME)} is held: "
-        "earnings.readings 0 rather than 1"
+        "earnings.call_reading_log 0 rather than 1"
     )
     every_day(18, start=2)
     # More rows than the held backup has.
@@ -626,7 +661,7 @@ def test_when_a_backup_cannot_be_held_nothing_is_removed(filled, folder, capsys)
 
     assert run(now=NOW + timedelta(days=1)) == 1
 
-    assert f"{NAME} holds more (earnings.readings 0 rather than 1)" in one_error(capsys)
+    assert f"{NAME} holds more (earnings.call_reading_log 0 rather than 1)" in one_error(capsys)
     # Without a new one either, so that the next run notices the same loss.
     assert names(folder) == sorted([NAME, held(NAME), *old])
     (folder / held(NAME) / "x").rmdir()
@@ -685,7 +720,7 @@ def test_restored_rows_that_are_not_those_recorded_are_refused(
         dump, recorded = (tar.extractfile(name) for name in ("stock.dump", "rows.json"))
         assert dump is not None and recorded is not None
         rows = json.load(recorded)["rows"]
-        rows["earnings.readings"] = 2
+        rows["earnings.call_reading_log"] = 2
         tar_file(
             folder / "changed", {"stock.dump": dump.read(), "rows.json": json.dumps(rows).encode()}
         )
@@ -696,7 +731,7 @@ def test_restored_rows_that_are_not_those_recorded_are_refused(
 
     assert run("restore", "changed") == 1
 
-    assert one_error(capsys).endswith("not those it was made with, in earnings.readings")
+    assert one_error(capsys).endswith("not those it was made with, in earnings.call_reading_log")
     assert databases(filled) == ({backup.RESTORED} if exists else set())
     if exists:
         assert contents(restored) == {}

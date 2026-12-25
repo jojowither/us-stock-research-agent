@@ -1,9 +1,9 @@
-ticker,name,industry,fiscal_quarter,announced_at,state,caution_score,flagged,previous_score,new_signals,known_signals,reported_eps,estimated_eps,reaction_from,entry_day,deadline,reaction_percent,reaction_vs_peers_percent,reported_earlier,position_usd,cost_percent,position_percent_of_volume,read_at,in_time,model,instructions_hash,reaction_days,opening_gap_percent,reaction_vs_watch_group_percent,outlook,next_quarter_change_percent,eps_basis
-AAA,"Kestrel, ""Air"" Taxi",evtol,2026Q4,2027-01-27T20:20:00-05:00,read,4,True,0,milestone_delay customer_delay,milestone_delay cautious_tone,1.10,1.00,2027-01-27,2027-01-28,2027-01-28T16:00:00-05:00,-10.0,-0.0,False,250000,0.2551957,1.0,2027-02-03T05:00:00-05:00,False,made-up-model,made-up,1,-7.5,,new_period,-4.25,gaap
-BBB,Société Lunaire,space,2026Q4,2026-07-28T16:05:00-04:00,read,0,False,,none,none,-0.05,0,2026-07-28,2026-07-29,2026-07-29T16:00:00-04:00,3.0000000000000004,,True,250000,12.5,123456.0,2026-07-29T15:59:59.123456-04:00,True,made-up-model,made-up,2,-0.0,5e-05,none,,neither
-CCC,=SUM(A1:A2),evtol,2026Q4,2027-01-27T20:20:00-05:00,waiting_for_transcript,,,3,,,,,,2027-01-28,2027-01-28T16:00:00-05:00,,,,250000,,,,,,,,,,,12.0,
-DDD,"+Plus Robotics
-Holding",robotics,2026Q4,2027-01-27T20:20:00-05:00,older_format,,,,,,,,,,,,,,250000,,,,,,,,,,,,
-FFF,晨星機器人股份有限公司,robotics,2026Q4,2027-01-27T20:20:00.012300-05:00,left_out,,,,,,,,,,,,,,250000,,,,,,,,,,,,
-GGG,"CarriageReturn",robotics,2026Q4,2027-01-27T20:20:00-05:00,ready_to_read,,,,,,,,,,,,,,250000,,,,,,,,,,,,
-EEE,"@Quantum, Inc.",quantum,2026Q4,,read,1,False,,cautious_tone,none,,,,,,,,,250000,,,2027-02-03T05:00:00-05:00,,made-up-model,made-up,,,,,,
+ticker,name,industry,fiscal_quarter,announced_at,state,caution_score,flagged,previous_score,new_signals,known_signals,reported_eps,estimated_eps,reaction_from,entry_day,deadline,reaction_percent,reaction_vs_peers_percent,reported_earlier,position_usd,cost_percent,position_percent_of_volume,read_at,in_time,model,instructions_hash,reaction_days,opening_gap_percent,reaction_vs_watch_group_percent,outlook,next_quarter_change_percent,next_quarter_not_compared,eps_basis,read_with_previous_call,read_with_release,reading_standing,readings_made,made_by_a_version_keeping_one_reading,overwrote_an_earlier_reading
+AAA,"Kestrel, ""Air"" Taxi",evtol,2026Q4,2027-01-27T20:20:00-05:00,read,4,True,0,milestone_delay customer_delay,milestone_delay cautious_tone,1.10,1.00,2027-01-27,2027-01-28,2027-01-28T16:00:00-05:00,-10.0,-0.0,False,250000,0.2551957,1.0,2027-02-03T05:00:00-05:00,False,made-up-model,made-up,1,-7.5,,new_period,-4.25,,gaap,True,True,counts,1,False,False
+BBB,Société Lunaire,space,2026Q4,2026-07-28T16:05:00-04:00,read,0,False,,none,none,-0.05,0,2026-07-28,2026-07-29,2026-07-29T16:00:00-04:00,3.0000000000000004,,True,250000,12.5,123456.0,2026-07-29T15:59:59.123456-04:00,True,made-up-model,made-up,2,-0.0,5e-05,none,,,neither,True,False,counts,3,True,True
+CCC,'=SUM(A1:A2),evtol,2026Q4,2027-01-27T20:20:00-05:00,waiting_for_transcript,,,3,,,,,,2027-01-28,2027-01-28T16:00:00-05:00,,,,250000,,,,,,,,,,,,"not compared: it differs by more than 40%, so the scope has probably changed, for example by a merger",,,,,,,
+DDD,"'+Plus Robotics
+Holding",robotics,2026Q4,2027-01-27T20:20:00-05:00,older_format,,,,,,,,,,,,,,250000,,,,,,,,,,,,,,,,,,,
+FFF,晨星機器人股份有限公司,robotics,2026Q4,2027-01-27T20:20:00.012300-05:00,left_out,,,,,,,,,,,,,,250000,,,,,,,,,,,,,,,,,,,
+GGG,"CarriageReturn",robotics,2026Q4,2027-01-27T20:20:00-05:00,ready_to_read,,,,,,,,,,,,,,250000,,,,,,,,,,,,,,,,,,,
+EEE,"'@Quantum, Inc.",quantum,2026Q4,,read,1,False,,cautious_tone,none,,,,,,,,,250000,,,2027-02-03T05:00:00-05:00,,made-up-model,made-up,,,,,,,,False,True,other_instructions,1,True,False

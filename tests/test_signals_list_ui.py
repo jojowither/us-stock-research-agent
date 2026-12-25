@@ -14,6 +14,7 @@ from ui_fixtures import APP, SIGNALS, open_page, words
 def unread(ticker="AMD", quarter="2026Q3", state="waiting_for_transcript", **changes) -> dict:
     nothing = dict.fromkeys(
         ("caution_score", "flagged", "signals", "read_at", "in_time", "model", "instructions_hash")
+        + ("had_previous_call", "had_release", "record")
     )
     return call(ticker, quarter) | nothing | {"state": state, "previous_score": 2} | changes
 
@@ -201,7 +202,14 @@ def test_the_csv_has_plain_values_and_empty_cells(monkeypatch):
         "reaction_vs_watch_group_percent": "",
         "outlook": "new_period",
         "next_quarter_change_percent": "-4.25",
+        "next_quarter_not_compared": "",
         "eps_basis": "neither",
+        "read_with_previous_call": "True",
+        "read_with_release": "True",
+        "reading_standing": "counts",
+        "readings_made": "1",
+        "made_by_a_version_keeping_one_reading": "False",
+        "overwrote_an_earlier_reading": "False",
     }
     # A read call without a signal is not one whose signals are not known.
     assert (txn["caution_score"], txn["new_signals"], txn["previous_score"]) == ("0", "none", "1")

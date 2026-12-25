@@ -10,7 +10,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic_ai.exceptions import ModelAPIError, ModelConnectionError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, call
+from signals_fixtures import DELAY_QUOTE, OUTLOOK_QUOTE, as_before_the_logs, call, change_log
 from test_release_reader import figures, money, outlook
 
 from earnings_signals import reading as reading_module
@@ -27,6 +27,7 @@ from earnings_signals.reading import (
     reader,
     reading_instructions,
 )
+from earnings_signals.readings import chosen_call_readings, chosen_release_readings
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_reader import release_reader
 from earnings_signals.release_reading import ReleaseReading
@@ -169,7 +170,8 @@ def made_reading(
 
 def readings(database: str) -> dict[str, CallReading]:
     with psycopg.connect(database) as conn:
-        return {r.fiscal_quarter: r for r in store.find_readings(conn, "NVDA")}
+        chosen = chosen_call_readings(conn, ["NVDA"])
+    return {quarter: c.reading for (_, quarter), c in chosen.items() if c.reading}
 
 
 def error_lines(capfd) -> list[str]:
@@ -340,7 +342,7 @@ def test_a_missing_or_wrong_reader_field_costs_no_signal_no_score_and_no_correct
     with_both = readings(stored_call)["2027Q3"]
     assert with_both.signals[0].earlier_outlook is not None
     with psycopg.connect(stored_call) as conn:
-        conn.execute("DELETE FROM earnings.readings WHERE fiscal_quarter = '2027Q3'")
+        change_log(conn, "DELETE FROM earnings.call_reading_log WHERE fiscal_quarter = '2027Q3'")
     assert "dropped" not in capfd.readouterr().out
     gemini = FakeGemini(found(cut(**extra), signal()))
 
@@ -533,7 +535,8 @@ def test_a_call_waits_until_its_previous_call_has_been_asked_for(
 
     assert gemini.requests == []
     assert capfd.readouterr().out.splitlines() == [
-        "1 call waits for the previous quarter's transcript; --quarter reads without it",
+        "1 call waits for the previous quarter's transcript; --quarter reads without it, and "
+        "the call is read again when the transcript is stored",
         "No calls to read.",
     ]
 
@@ -543,6 +546,25 @@ def test_a_call_waits_until_its_previous_call_has_been_asked_for(
     assert read(gemini) == 0
     assert "2027Q3" in readings(earnings_database)
     assert "waits for" not in capfd.readouterr().out
+
+
+def test_redo_leaves_an_outdated_call_that_waits_for_its_previous_one(
+    earnings_database, transcript, announcement, capfd
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_announcement(conn, 1, announcement)
+        store.save_announcement(conn, 1, announced("2027Q2", datetime(2026, 8, 20, 21)))
+        store.save_reading(conn, 1, made_reading("2027Q3", model="other-model"), NOW)
+    gemini = FakeGemini(found())
+
+    assert read(gemini, "--redo") == 0
+
+    assert gemini.requests == []
+    assert "1 call waits for the previous quarter's transcript" in capfd.readouterr().out
+
+    assert read(gemini, "--redo", "--quarter", "2027Q3") == 0
+    assert len(gemini.requests) == 1
 
 
 def test_a_call_waits_while_the_announcement_before_it_is_missing_between_stored_ones(
@@ -622,9 +644,10 @@ def test_an_outdated_reading_is_replaced_only_with_redo(outdated, stored_call, c
 def test_a_stored_reading_of_an_older_shape_counts_as_outdated(stored_call, capfd):
     with psycopg.connect(stored_call) as conn:
         store.save_reading(conn, 1, made_reading("2027Q3"), NOW)
-        conn.execute(
-            "UPDATE earnings.readings SET reading = reading - 'signals' "
-            "WHERE fiscal_quarter = '2027Q3'"
+        change_log(
+            conn,
+            "UPDATE earnings.call_reading_log SET reading = reading - 'signals' "
+            "WHERE fiscal_quarter = '2027Q3'",
         )
     gemini = FakeGemini(found())
 
@@ -659,28 +682,143 @@ def test_a_reading_of_a_release_that_was_replaced_is_outdated(stored_call, annou
     assert readings(stored_call)["2027Q3"].release_accession == "0000000001-26-000002"
 
 
-def test_a_reading_that_missed_a_text_is_made_again_once_it_is_stored(
-    earnings_database, transcript, previous_transcript, announcement
+@pytest.mark.parametrize("read_since", [None, "other-model"])
+@pytest.mark.parametrize("arrives", ["release", "previous-call"])
+def test_a_call_read_without_a_text_is_read_again_once_when_that_text_arrives(
+    arrives, read_since, earnings_database, transcript, previous_transcript, announcement, capfd
 ):
-    gemini = FakeGemini(found())
+    unpublished = announcement.model_copy(update={"release_text": ""})
+    early = previous_transcript.model_copy(update={"fiscal_quarter": "2027Q1"})
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 1, transcript, NOW)
         store.save_transcript(conn, 1, no_transcript("2027Q2"), NOW)
-    assert read(gemini, "--quarter", "2027Q3") == 0
+        # Of another quarter, so it is not the text that is missing.
+        store.save_transcript(conn, 1, early, NOW)
+        store.save_announcement(conn, 1, unpublished)
+    gemini = FakeGemini(found())
+
+    def runs_read() -> int:
+        before = len(gemini.requests)
+        # The other calls have nothing to do with it.
+        assert read(gemini, "--quarter", "2027Q3") == 0
+        return len(gemini.requests) - before
+
+    assert (runs_read(), runs_read()) == (1, 0)
 
     with psycopg.connect(earnings_database) as conn:
+        if arrives == "release":
+            store.save_announcement(conn, 1, announcement)
+        else:
+            store.save_transcript(conn, 1, previous_transcript, NOW)
+        if read_since is not None:
+            other = made_reading("2027Q3", model=read_since)
+            store.save_reading(conn, 1, other, datetime.now(UTC))
+
+    # The other text stays missing, which is no reason to read the call a third time.
+    assert (runs_read(), runs_read()) == (1, 0)
+    kept = readings(earnings_database)["2027Q3"]
+    assert (kept.had_release, kept.had_previous_call) == (
+        arrives == "release",
+        arrives == "previous-call",
+    )
+    assert "outdated" not in capfd.readouterr().out
+
+
+def test_a_call_is_read_again_without_being_named_when_its_missing_text_arrives(
+    earnings_database, transcript, previous_transcript, announcement
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
         store.save_announcement(conn, 1, announcement)
+        store.save_announcement(conn, 1, announced("2027Q2", datetime(2026, 8, 20, 21)))
+    gemini = FakeGemini(found())
+    assert read(gemini, "--quarter", "2027Q3") == 0
+    # Its previous transcript is still asked for.
     assert read(gemini) == 0
-    assert readings(earnings_database)["2027Q3"].had_release
+    assert len(gemini.requests) == 1
 
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 1, previous_transcript, NOW)
         store.save_transcript(conn, 1, no_transcript("2027Q1"), NOW)
-    assert read(gemini) == 0
+        store.save_reading(conn, 1, made_reading("2027Q2"), NOW)
+
+    assert read(gemini) == read(gemini) == 0
+    assert len(gemini.requests) == 2
     assert readings(earnings_database)["2027Q3"].had_previous_call
 
+
+@pytest.mark.parametrize("blank", ["", " \n", "\u00a0", "\u2003\n", "\x1f", "\u200b", "\ufeff"])
+def test_a_release_without_text_never_causes_reading_again_and_again(
+    blank, earnings_database, transcript, announcement
+):
+    """Whatever counts as blank, choosing the reading and making it must agree on it."""
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, NOW)
+        store.save_announcement(conn, 1, announcement.model_copy(update={"release_text": blank}))
+    gemini = FakeGemini(found())
+
+    for _ in range(3):
+        assert read(gemini, "--quarter", "2027Q3") == 0
+
+    assert len(gemini.requests) == 1
+    if blank in ("", " \n"):
+        assert not readings(earnings_database)["2027Q3"].had_release
+
+
+def test_a_call_read_again_keeps_every_reading(stored_call):
+    other = made_reading("2027Q3", model="other-model")
+    with psycopg.connect(stored_call) as conn:
+        store.save_reading(conn, 1, other, NOW)
+
+    assert read(FakeGemini(found()), "--redo") == 0
+
+    with psycopg.connect(stored_call) as conn:
+        made = store.call_reading_log(conn)["NVDA", "2027Q3"]
+    assert [each.reading and each.reading.model for each in made] == ["other-model", DEFAULT_MODEL]
+
+
+def test_a_database_from_before_the_log_is_brought_up_to_date_before_anything_is_paid(
+    read_before, capfd
+):
+    with psycopg.connect(read_before) as conn:
+        as_before_the_logs(conn)
+        conn.execute("DELETE FROM earnings.readings WHERE fiscal_quarter = '2027Q3'")
+    gemini = FakeGemini(found())
+
+    assert read(gemini, "--dry-run") == 0
+    assert "Would read 1 call," in capfd.readouterr().out
     assert read(gemini) == 0
-    assert len(gemini.requests) == 3
+
+    assert len(gemini.requests) == 1
+    assert sorted(readings(read_before)) == ["2027Q1", "2027Q2", "2027Q3"]
+
+
+@pytest.mark.parametrize("refused", ["schema", "releases"])
+def test_a_database_that_refuses_is_one_line(refused, three_calls, monkeypatch, capfd):
+    """Without the schema nothing is paid for; without the releases the calls are read all the
+    same."""
+
+    def refuse(*args, **options):
+        raise psycopg.errors.InsufficientPrivilege("permission denied\nDETAIL: more")
+
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+    where, name = {
+        "schema": (store, "apply_schema"),
+        "releases": (reading_module, "chosen_release_readings"),
+    }[refused]
+    with monkeypatch.context() as patched:
+        patched.setattr(where, name, refuse)
+        assert read_with_releases(gemini, releases) == 1
+
+    stops = refused == "schema"
+    what = (
+        "the database could not list the stored calls"
+        if stops
+        else ("the releases could not be listed")
+    )
+    assert error_lines(capfd) == [f"signals-read: {what} (permission denied)"]
+    assert (len(gemini.requests), releases.requests) == (0 if stops else 3, [])
+    assert len(readings(three_calls)) == (0 if stops else 3)
 
 
 # One million input tokens and the 3,600 output tokens measured for a call.
@@ -877,7 +1015,7 @@ def test_calls_that_fail_together_give_one_line(three_calls, capfd):
 
 def test_a_reading_the_database_refuses_stops_the_run(three_calls, capfd):
     with psycopg.connect(three_calls) as conn:
-        conn.execute("ALTER TABLE earnings.readings ADD CHECK (fiscal_quarter <> '2027Q3')")
+        conn.execute("ALTER TABLE earnings.call_reading_log ADD CHECK (fiscal_quarter <> '2027Q3')")
     gemini = FakeGemini(found())
 
     assert read(gemini, "--concurrency", "1") == 1
@@ -1086,7 +1224,7 @@ def test_a_text_stored_in_an_older_shape_is_one_line_before_any_request(
 
 def test_a_database_that_cannot_be_read_is_one_line(earnings_database, capfd):
     with psycopg.connect(earnings_database) as conn:
-        conn.execute("DROP TABLE earnings.transcripts")
+        conn.execute("ALTER TABLE earnings.transcripts RENAME turns TO words")
 
     assert read(FakeGemini(found())) == 1
 
@@ -1221,7 +1359,8 @@ NEXT_QUARTER = outlook(
 
 def release_readings(database: str) -> dict[str, ReleaseReading | None]:
     with psycopg.connect(database) as conn:
-        return dict(store.find_release_readings(conn, "NVDA"))
+        chosen = chosen_release_readings(conn, ["NVDA"])
+    return {quarter: c.reading for (_, quarter), c in chosen.items()}
 
 
 def made_release_reading(quarter: str, **changes) -> ReleaseReading:
@@ -1336,8 +1475,10 @@ def test_a_release_reading_of_an_older_format_is_made_again(read_before):
     with psycopg.connect(read_before) as conn:
         for quarter in ("2027Q1", "2027Q2", "2027Q3"):
             store.save_release_reading(conn, 1, made_release_reading(quarter))
-        conn.execute(
-            "UPDATE earnings.release_readings SET reading = '{}' WHERE fiscal_quarter = '2027Q1'"
+        change_log(
+            conn,
+            "UPDATE earnings.release_reading_log SET reading = '{}'"
+            " WHERE fiscal_quarter = '2027Q1'",
         )
     releases = FakeGemini(figures())
 
@@ -1409,26 +1550,13 @@ def test_the_cost_of_releases_is_known_before_the_first_one_is_read(read_before,
 
 def test_a_dry_run_without_the_table_of_release_readings_still_estimates(three_calls, capfd):
     with psycopg.connect(three_calls) as conn:
-        conn.execute("DROP TABLE earnings.release_readings")
+        conn.execute("DROP TABLE earnings.release_reading_log")
     gemini, releases = FakeGemini(found()), FakeGemini(figures())
 
     assert read_with_releases(gemini, releases, dry_run=True) in (0, 1)
 
     assert gemini.requests == releases.requests == []
     assert "Would read 3 calls" in capfd.readouterr().out
-
-
-def test_without_the_table_no_release_is_paid_for_and_the_calls_are_read(three_calls, capfd):
-    with psycopg.connect(three_calls) as conn:
-        conn.execute("DROP TABLE earnings.release_readings")
-    gemini, releases = FakeGemini(found()), FakeGemini(figures())
-
-    assert read_with_releases(gemini, releases) == 1
-
-    assert releases.requests == []
-    assert len(readings(three_calls)) == 3
-    [line] = error_lines(capfd)
-    assert line.startswith("signals-read: the releases could not be listed (")
 
 
 @pytest.mark.parametrize(
@@ -1467,6 +1595,188 @@ def test_failing_calls_cost_no_release_reading(three_calls, capfd, error):
     releases.requests.clear()
     assert read_with_releases(FakeGemini(found()), releases) == 0
     assert (len(readings(three_calls)), releases.requests) == (3, [])
+
+
+# The newest releases of Companies expected to announce soon, whose calls may be unread
+
+
+def announce_a_year(
+    database: str, ticker: str, cik: int, days_until: int, *, newest: str = "Made up."
+) -> None:
+    """Four quarters of a Company, 2025Q4 to 2026Q3 without a transcript, that put its next
+    announcement `days_until` days after NOW; `newest` is the text of the last release."""
+    first = NOW + timedelta(days=days_until - 364)
+    with psycopg.connect(database) as conn:
+        store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
+        for number, quarter in enumerate(["2025Q4", "2026Q1", "2026Q2", "2026Q3"]):
+            update = {
+                "ticker": ticker,
+                "accession_number": f"{cik}-{quarter}",
+                "release_text": newest if quarter == "2026Q3" else "Made up.",
+            }
+            release = announced(quarter, first + timedelta(weeks=13 * number))
+            store.save_announcement(conn, cik, release.model_copy(update=update))
+
+
+def releases_asked(gemini: FakeGemini) -> list[str]:
+    """The Company and quarter of each release asked for, in order."""
+    companies = [prompt.split("Company: ")[1].split(".")[0] for prompt in gemini.requests]
+    return [f"{c} {q}" for c, q in zip(companies, quarters_asked(gemini), strict=True)]
+
+
+def test_the_newest_releases_of_expected_companies_are_read_the_soonest_first(read_before, capfd):
+    for cik, (ticker, days_until) in enumerate(
+        {"INTC": 22, "MU": 21, "OKLO": 3, "AMD": -14, "TXN": -15}.items(), start=2
+    ):
+        announce_a_year(read_before, ticker, cik, days_until)
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, concurrency=1) == 0
+
+    assert gemini.requests == []
+    assert releases_asked(releases) == [
+        "AMD 2026Q3",
+        "OKLO 2026Q3",
+        "MU 2026Q3",
+        "NVDA 2027Q3",
+        "NVDA 2027Q2",
+        "NVDA 2027Q1",
+    ]
+    releases.requests.clear()
+
+    assert read_with_releases(gemini, releases) == 0
+    assert releases.requests == []
+
+
+def test_the_release_of_a_chosen_call_comes_before_those_of_expected_companies(three_calls):
+    announce_a_year(three_calls, "AMD", 2, 1)
+    releases = FakeGemini(figures())
+
+    assert read_with_releases(FakeGemini(found()), releases, concurrency=1) == 0
+
+    assert releases_asked(releases)[-1] == "AMD 2026Q3"
+    assert len(releases.requests) == 4
+
+
+def test_an_expected_company_whose_newest_quarter_has_no_release_has_none_to_read(three_calls):
+    announce_a_year(three_calls, "AMD", 2, 1, newest=" ")
+    releases = FakeGemini(figures())
+
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    assert "AMD" not in " ".join(releases_asked(releases))
+
+
+def store_calls(database: str, number: int, announced_at: datetime) -> None:
+    """Complete calls of NVDA from 2027Q1 on, each announced an hour after the one before."""
+    quarters = [f"{2027 + n // 4}Q{n % 4 + 1}" for n in range(number)]
+    with psycopg.connect(database) as conn:
+        store.save_transcript(conn, 1, no_transcript("2026Q4"), NOW)
+        for hours, quarter in enumerate(quarters):
+            store.save_transcript(conn, 1, call(quarter, f"Call of {quarter}."), NOW)
+            at = announced_at + timedelta(hours=hours)
+            store.save_announcement(conn, 1, announced(quarter, at))
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected", "calls_read", "expected_read"),
+    [
+        (6, 4, 4, 2),  # a third is kept for them, the first two
+        (6, 1, 5, 1),  # no more is kept than there are
+        (6, 0, 6, 0),
+        (2, 4, 2, 0),
+        (None, 4, 8, 4),
+    ],
+)
+def test_calls_that_are_too_late_leave_a_third_of_the_limit_to_expected_companies(
+    earnings_database, limit, expected, calls_read, expected_read
+):
+    store_calls(earnings_database, 8, NOW - timedelta(days=40))
+    for cik, ticker in enumerate(["AMD", "INTC", "MU", "TXN"][:expected], start=2):
+        announce_a_year(earnings_database, ticker, cik, cik)
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, limit=limit) == 0
+
+    assert len(gemini.requests) == calls_read
+    others = [name for name in releases_asked(releases) if not name.startswith("NVDA")]
+    assert (
+        sorted(others) == ["AMD 2026Q3", "INTC 2026Q3", "MU 2026Q3", "TXN 2026Q3"][:expected_read]
+    )
+    assert len(releases.requests) == calls_read + expected_read
+
+
+def test_a_call_that_can_still_be_read_in_time_leaves_its_place_to_no_release(earnings_database):
+    store_calls(earnings_database, 4, NOW - timedelta(hours=10))
+    announce_a_year(earnings_database, "AMD", 2, 1)
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, limit=3) == 0
+
+    assert len(gemini.requests) == 3
+    assert "AMD 2026Q3" not in releases_asked(releases)
+
+
+def test_an_expected_companys_own_call_leaves_its_place_to_no_release(earnings_database):
+    """Its release is read with it, so nothing has to be kept for it."""
+    announce_a_year(earnings_database, "AMD", 2, 1)
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 2, call("2026Q3", "A call.", ticker="AMD"), NOW)
+        store.save_transcript(
+            conn, 2, Transcript(ticker="AMD", fiscal_quarter="2026Q2", turns=[]), NOW
+        )
+    store_calls(earnings_database, 3, NOW - timedelta(days=100))
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, limit=3) == 0
+
+    assert len(gemini.requests) == len(releases.requests) == 3
+    assert "AMD 2026Q3" in releases_asked(releases)
+
+
+def test_a_release_read_with_its_call_is_counted_once(earnings_database):
+    for cik, ticker in enumerate(["AMD", "INTC", "MU"], start=2):
+        announce_a_year(earnings_database, ticker, cik, cik)
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 2, call("2026Q3", "A call.", ticker="AMD"), NOW)
+        none = Transcript(ticker="AMD", fiscal_quarter="2026Q2", turns=[])
+        store.save_transcript(conn, 2, none, NOW)
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, limit=3) == 0
+
+    assert len(gemini.requests) == 1
+    assert sorted(releases_asked(releases)) == ["AMD 2026Q3", "INTC 2026Q3", "MU 2026Q3"]
+
+
+def test_a_dry_run_says_how_many_releases_are_of_expected_companies(read_before, capfd):
+    announce_a_year(read_before, "AMD", 2, 1)
+    announce_a_year(read_before, "OKLO", 3, 30)
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, dry_run=True) == 0
+
+    assert releases.requests == []
+    out = capfd.readouterr().out
+    assert "Would read 4 releases, 1 of a Company expected to announce soon.\n" in out
+    assert out.count("about USD") == 2
+
+    announce_a_year(read_before, "INTC", 4, 2)
+    assert read_with_releases(gemini, releases, dry_run=True, limit=1) == 0
+    assert "Would read 1 release, 1 of a Company expected" in capfd.readouterr().out
+
+
+def test_an_expected_companys_release_that_failed_twice_is_left_alone(earnings_database, capfd):
+    announce_a_year(earnings_database, "AMD", 2, 1)
+    releases = FakeGemini(CUT_OFF)
+
+    for code in (1, 1, 0):
+        assert read_with_releases(FakeGemini(found()), releases) == code
+
+    assert len(releases.requests) == 2
+    assert "failures, until the release, the model or the instructions change: AMD 2026Q3" in (
+        capfd.readouterr().out
+    )
 
 
 # What Gemini sends when an answer reached the limit while the model was still thinking.

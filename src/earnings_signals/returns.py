@@ -298,6 +298,21 @@ def spread_change_interval(
     return _middle_95_percent(_resample(weeks, change))
 
 
+def increment_interval(kept: Collection[Outcome]) -> tuple[float, float] | None:
+    """The interval of the spread between the calls the baseline keeps, `avoided` telling those
+    the signals flag. The flagged ones are the newly avoided calls, so it needs as many of them
+    as the spread change does."""
+    flagged = [outcome for outcome in kept if outcome.avoided]
+    if len(flagged) < MIN_NEWLY_AVOIDED or announcement_weeks(flagged) < MIN_NEWLY_AVOIDED_WEEKS:
+        return None
+    return spread_interval(kept)
+
+
+def announcement_weeks(outcomes: Collection[Outcome]) -> int:
+    """In how many different weeks the calls were announced."""
+    return len(_by_week(outcomes, lambda outcome: outcome.announced_on))
+
+
 def _enough_calls(outcomes: Collection[Outcome]) -> bool:
     avoided = sum(outcome.avoided for outcome in outcomes)
     return min(avoided, len(outcomes) - avoided) >= MIN_CALLS_PER_SIDE

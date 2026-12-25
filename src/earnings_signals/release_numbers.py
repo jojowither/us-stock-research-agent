@@ -19,6 +19,10 @@ from earnings_signals.signals import Guidance
 # The EPS source gives up to four decimals and a Company gives cents, so half a cent apart is the
 # same figure rounded.
 EPS_ROUNDING = Decimal("0.005")
+# Further from the quarter just reported, in percent, an outlook is probably for another scope, for
+# example after a merger. Set on 2026-12-25 after one such case. The Check that uses the
+# difference had been run once by then, on calls this limit leaves as they were (ADR 0008).
+COMPARED_WITHIN = 40
 
 
 class OutlookState(StrEnum):
@@ -32,6 +36,13 @@ class OutlookState(StrEnum):
     # It gives none at all.
     NONE = "none"
     NOT_KNOWN = "not_known"
+
+
+class NotCompared(StrEnum):
+    """Why an outlook with known figures is not compared with the quarter just reported."""
+
+    # More than COMPARED_WITHIN percent apart.
+    SCOPE_CHANGED = "scope_changed"
 
 
 class EpsBasis(StrEnum):
@@ -62,7 +73,13 @@ class ReleaseNumbers(BaseModel):
     next_quarter_change: float | None = Field(
         default=None,
         description="From the reported quarter's revenue to the midpoint of the next quarter's "
-        "outlook, in percent. It includes the season.",
+        "outlook, in percent. It includes the season. Null when a figure is not known, and for the "
+        "reason in `next_quarter_not_compared`.",
+    )
+    next_quarter_not_compared: NotCompared | None = Field(
+        default=None,
+        description="`scope_changed`: the outlook is more than 40% above or below the reported "
+        "quarter, so the scope has probably changed, for example by a merger.",
     )
     revenue: RevenueAmount | None = Field(
         default=None, description="Of the reported quarter, in whole US dollars."
@@ -74,6 +91,11 @@ class ReleaseNumbers(BaseModel):
     )
     refused: list[FigureName] = Field(
         default=[], description="Figures the reading gave that did not match their quotes."
+    )
+    gives_outlook: bool | None = Field(
+        default=None,
+        description="Whether the release gives any outlook, also one for something else than "
+        "total revenue or EPS. Null when not known.",
     )
 
 
@@ -91,11 +113,13 @@ def release_numbers(
         next_quarter=reading.next_quarter,
         year=reading.year,
         next_quarter_change=next_quarter_change(reading),
+        next_quarter_not_compared=next_quarter_not_compared(reading),
         revenue=reading.revenue,
         eps_gaap=reading.eps_gaap,
         eps_non_gaap=reading.eps_non_gaap,
         eps_basis=basis,
         refused=reading.refused,
+        gives_outlook=reading.gives_outlook,
     )
 
 
@@ -114,13 +138,26 @@ def outlook_state(guidance: Guidance | None, reading: ReleaseReading | None) -> 
 
 def next_quarter_change(reading: ReleaseReading | None) -> float | None:
     """From the revenue just reported to the midpoint of the next quarter's outlook, in percent;
-    None when either is not known. Below zero is what the New-period outlook Check asks for."""
+    None when either is not known or the two are too far apart to compare. Below
+    zero is what the New-period outlook Check asks for."""
+    change = _exact_change(reading)
+    return None if change is None or abs(change) > COMPARED_WITHIN else float(change)
+
+
+def next_quarter_not_compared(reading: ReleaseReading | None) -> NotCompared | None:
+    """None also when there is nothing to compare."""
+    change = _exact_change(reading)
+    too_far = change is not None and abs(change) > COMPARED_WITHIN
+    return NotCompared.SCOPE_CHANGED if too_far else None
+
+
+def _exact_change(reading: ReleaseReading | None) -> Decimal | None:
     if reading is None or reading.next_quarter is None:
         return None
     reported, expected = reading.revenue, reading.next_quarter.revenue
     if reported is None or expected is None or not reported.value:
         return None
-    return float((expected.midpoint / reported.value - 1) * 100)
+    return (expected.midpoint - reported.value) * 100 / reported.value
 
 
 def eps_basis(source_eps: Decimal | None, reading: ReleaseReading | None) -> EpsBasis:

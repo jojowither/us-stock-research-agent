@@ -64,6 +64,12 @@ export function FlaggedStrip({ answer, leading, links, showAll }: FlaggedStripPr
                         ? "not known"
                         : day(newYorkDate(call.announced_at))}
                     </p>
+                    {call.next_score != null && (
+                      <p>
+                        Next quarter: {call.next_score}
+                        {call.next_flagged && ", flagged"}
+                      </p>
+                    )}
                     <p className="strip-why">
                       <span>{why(call, answer.data.weights)}</span>
                       <TimelinessTag call={call} short />

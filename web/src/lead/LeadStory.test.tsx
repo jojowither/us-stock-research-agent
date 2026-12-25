@@ -1,6 +1,12 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { CallSignal, CompanyCall, ListedCall, PublishedNumbers } from "../api/api";
+import type {
+  CallSignal,
+  CompanyCall,
+  ListedCall,
+  PublishedNumbers,
+  ReadingRecord,
+} from "../api/api";
 import {
   listedCall,
   listing,
@@ -55,8 +61,6 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
     caution_score: 0,
     flagged: false,
     signals: [],
-    had_previous_call: true,
-    had_release: true,
     release_guidance: "maintained",
     earlier_outlook_asked: true,
     ...readBefore,
@@ -201,11 +205,64 @@ test.each([
     false,
     "Read without the previous call or the earnings release, so “new in the call” is less certain.",
   ],
-])("with a previous call: %s, with a release: %s", async (previous, release, words) => {
-  show(listedCall(), {
-    details: [companyCall({ had_previous_call: previous, had_release: release })],
-  });
-  expect(await screen.findByText(words)).toBeTruthy();
+])("with a previous call: %s, with a release: %s", (had_previous_call, had_release, words) => {
+  show(listedCall({ had_previous_call, had_release }), { details: never() });
+  expect(screen.getByText(words)).toBeTruthy();
+});
+
+test("the only reading of a call, made as they are now, has nothing more to tell", () => {
+  show(listedCall());
+  expect(document.querySelectorAll(".read-with")).toHaveLength(2); // the other: what a 0 means
+  expect(document.querySelectorAll(".timely")).toHaveLength(1);
+});
+
+const record = (changes: Partial<ReadingRecord>) => ({ ...readBefore.record, ...changes });
+
+test.each<[string, Partial<ReadingRecord>, RegExp]>([
+  [
+    "one of several",
+    { readings_made: 3 },
+    /^3 readings of this call are stored\. This is the one that counts: the earliest/,
+  ],
+  [
+    "migrated",
+    { migrated: true },
+    /^It was made by a version that kept only one reading of each call\. Whether it replaced an earlier one is not known\.$/,
+  ],
+  [
+    "overwritten",
+    { migrated: true, overwrote_an_earlier_one: true },
+    /^An earlier reading of this call was overwritten before 25 December 2026, and the time it was made is lost\.$/,
+  ],
+  [
+    "a missing text that came",
+    { standing: "missed_a_text" },
+    /^Outdated: a text it was made without is stored by now\. It is shown until the call is read again/,
+  ],
+  ["another model", { standing: "other_model" }, /^Outdated: another model made it/],
+  [
+    "other instructions",
+    { standing: "other_instructions" },
+    /^Outdated: it was made under other instructions/,
+  ],
+  [
+    "a replaced release",
+    { standing: "release_replaced" },
+    /^Outdated: the release it was read with has been replaced/,
+  ],
+])("the record of a reading: %s", (_, changes, words) => {
+  show(listedCall({ record: record(changes) }), { details: never() });
+  expect(screen.getByText(words)).toBeTruthy();
+});
+
+test("an outdated reading is marked beside its score", () => {
+  show(listedCall({ record: record({ standing: "other_instructions" }) }));
+  expect(document.querySelector(".lead-score")?.textContent).toContain("Outdated reading");
+});
+
+test("an unread call has no record", () => {
+  show(listedCall(unread("not_asked_yet")));
+  expect(document.querySelector(".read-with")).toBeNull();
 });
 
 test("a read call without signals says so plainly", () => {
@@ -359,7 +416,6 @@ test("while the waveform and the details load, the whole story stands", () => {
   expect(text()).toContain("Loading the shape of the call.");
   expect(picture().children).toHaveLength(72);
   expect(screen.getByRole("article")).toBeTruthy();
-  expect(text()).toContain("Loading what this call was read with.");
   expect(screen.getByRole("group").textContent).toContain("Earlier fiscal quartersLoading");
 });
 
@@ -372,10 +428,7 @@ test("when the details fail the story stands and the page says why", async () =>
   expect(await screen.findByText("The database cannot be reached.")).toBeTruthy();
   expect(screen.getByRole("article")).toBeTruthy();
   const story = screen.getByRole("region");
-  expect(story.textContent).toContain(
-    "What this call was read with could not be loaded. Start it with docker compose up -d.",
-  );
-  expect(story.querySelector("code")?.textContent).toBe("docker compose up -d");
+  expect(story.textContent).toContain("Read with the earnings release and the previous call.");
 });
 
 test("the earlier fiscal quarters are closed at first and hold everything about their call", async () => {
@@ -653,4 +706,10 @@ test("an earlier quarter says so and links to the newest one", async () => {
   expect(newest.getAttribute("href")).toBe("/?company=KAT&quarter=2026Q4");
   expect(screen.getByRole("heading", { name: "Other fiscal quarters" })).toBeTruthy();
   expect(await screen.findByText("1 read")).toBeTruthy();
+});
+
+test("a quote from a list is shown without its bullet", () => {
+  const evidence = [{ source: "release" as const, quote: "•\u00a0 Revenue of $2 billion" }];
+  show(listedCall({ signals: [{ ...milestoneDelay, evidence }] }));
+  expect(screen.getByText("“Revenue of $2 billion”")).toBeTruthy();
 });

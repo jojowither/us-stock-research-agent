@@ -65,6 +65,7 @@ def test_every_caveat_is_shown_as_written_and_outside_an_expander(api):
     assert not [text for expander in page.expander for text in expander.text]
     assert [subheader.value for subheader in page.subheader] == [
         "Do the signals improve on the published numbers?",
+        "When the signals are judged",
         "The calls behind the result",
         "Kept calls after trading costs",
         "Keep in mind",
@@ -138,6 +139,7 @@ def test_too_small_a_sample_shows_its_calls_and_no_average_anywhere(api):
     assert "Calls avoided: 12, kept: 34" in shown
     assert "7.77" not in shown
     assert "55%" not in shown
+    assert "7 of 12" in shown
     assert not page.metric
 
 
@@ -260,12 +262,19 @@ def test_a_chosen_call_shows_its_peers_and_who_announced_meanwhile(api):
     assert list(peers["Announced meanwhile"]) == ["Yes", "No"]
 
 
+NOT_COMPARED = (
+    "not compared: it differs by more than 40%, so the scope has probably changed, for example by "
+    "a merger"
+)
+
+
 def test_the_csv_has_every_column_with_plain_values(monkeypatch):
     monkeypatch.syspath_prepend(APP.parent)
     measured_calls = importlib.import_module("measured_calls")
     from_release = {
         "outlook": "new_period",
-        "next_quarter_change": -2.5,
+        "next_quarter_change": None,
+        "next_quarter_not_compared": "scope_changed",
         "release_eps": "0.90",
         "release_eps_basis": "gaap",
         "avoided_with_new_period_outlook": True,
@@ -303,7 +312,8 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "eps_from_release_basis": "gaap",
         "release_guidance": "maintained",
         "outlook": "new_period",
-        "next_quarter_change_percent": "-2.5",
+        "next_quarter_change_percent": "",
+        "next_quarter_not_compared": NOT_COMPARED,
         "reaction_percent": "1.5",
         "reaction_vs_peers_percent": "0.5",
         "signal_guidance_cut": "True",

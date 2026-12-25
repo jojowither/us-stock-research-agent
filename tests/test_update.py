@@ -13,6 +13,7 @@ import pytest
 from conftest import TEST_DATABASE_URL
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import FunctionModel
+from signals_fixtures import as_before_the_logs, change_log
 from test_announcement_ingestion import AMD, NVDA, FakeSec, sec
 from test_call_ingestion import (
     KEY,
@@ -27,6 +28,7 @@ from test_release_reader import figures
 from earnings_signals import store, update
 from earnings_signals.calls import Announcement
 from earnings_signals.reading import reader
+from earnings_signals.readings import chosen_call_readings, chosen_release_readings
 from earnings_signals.release_reader import release_reader
 from earnings_signals.release_reading import ReleaseReading
 from stock_agent.db import Company
@@ -101,7 +103,8 @@ def run(empty_database, sec, source, gemini, release_gemini, backups, monkeypatc
 
 def reading_times(database: str) -> dict[str, datetime]:
     with psycopg.connect(database) as conn:
-        return store.reading_times(conn, "NVDA")
+        chosen = chosen_call_readings(conn, ["NVDA"])
+    return {quarter: c.read_at for (_, quarter), c in chosen.items()}
 
 
 def asked_nothing(sec: FakeSec, source: FakeAlphaVantage, gemini: FakeGemini) -> bool:
@@ -110,7 +113,8 @@ def asked_nothing(sec: FakeSec, source: FakeAlphaVantage, gemini: FakeGemini) ->
 
 def release_readings(database: str) -> dict[str, ReleaseReading | None]:
     with psycopg.connect(database) as conn:
-        return dict(store.find_release_readings(conn, "NVDA"))
+        chosen = chosen_release_readings(conn, ["NVDA"])
+    return {quarter: c.reading for (_, quarter), c in chosen.items()}
 
 
 def test_a_run_reads_the_releases_too_and_no_release_twice(
@@ -134,12 +138,25 @@ def test_calls_read_before_release_readings_existed_get_theirs(
     assert run() == 0
     # As a database looks that was made by an older version.
     with psycopg.connect(empty_database) as conn:
-        conn.execute("DROP TABLE earnings.release_readings")
+        conn.execute("DROP TABLE earnings.release_reading_log")
 
     assert run("--limit", "1", now=NOW + timedelta(hours=1)) == 0
 
     assert gemini.requests == []
     assert list(release_readings(empty_database)) == ["2027Q3"]
+
+
+def test_a_reading_from_the_old_tables_is_not_called_in_time(run, empty_database, capsys):
+    assert run() == 0
+    with psycopg.connect(empty_database) as conn:
+        as_before_the_logs(conn)
+        store.apply_schema(conn)
+    capsys.readouterr()
+
+    assert run(now=NOW + timedelta(hours=1)) == 0
+
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("NVDA 2027Q3: read, but not in time; ")
 
 
 def test_a_failed_release_fails_the_run_and_costs_no_call_reading(
@@ -206,6 +223,36 @@ def test_a_call_is_not_read_while_its_previous_one_has_to_be_asked_for(run, sour
     assert captured.err == (
         "signals-update: NVDA: 2027Q2 transcript: Alpha Vantage refused the request "
         "(Invalid API call.)\n"
+    )
+
+
+def test_a_new_call_whose_release_was_replaced_says_its_reading_does_not_count(
+    run, empty_database, capsys
+):
+    assert run() == 0
+    with psycopg.connect(empty_database) as conn:
+        conn.execute("UPDATE earnings.announcements SET accession_number = '0000000001-26-000099'")
+        [line] = update._new_calls(conn, NOW, NOW)
+
+    assert line.startswith(
+        "NVDA 2027Q3: its reading does not count (release replaced); `signals-read --redo` reads "
+        f"it again, in time until {UNTIL}"
+    )
+
+
+def test_a_new_call_read_without_a_text_stored_since_is_said_to_be_read_again(run, empty_database):
+    assert run() == 0
+    with psycopg.connect(empty_database) as conn:
+        change_log(
+            conn,
+            "UPDATE earnings.call_reading_log "
+            """SET reading = reading || '{"had_previous_call": false}'""",
+        )
+        [line] = update._new_calls(conn, NOW, NOW)
+
+    assert line.startswith(
+        "NVDA 2027Q3: read without a text that is stored now, so it is read again; "
+        f"in time until {UNTIL}"
     )
 
 
@@ -287,8 +334,8 @@ def _rows(database: str) -> dict[str, list]:
                 "announcements",
                 "transcripts",
                 "source_requests",
-                "readings",
-                "release_readings",
+                "call_reading_log",
+                "release_reading_log",
             )
         }
 

@@ -8,7 +8,11 @@ from earnings_signals.calls import eastern_date
 from earnings_signals.release_numbers import OutlookState
 from earnings_signals.returns import (
     Outcome,
+    announcement_weeks,
+    increment_interval,
+    mean,
     newly_avoided,
+    spread,
     spread_change,
     spread_change_interval,
 )
@@ -17,6 +21,7 @@ from earnings_signals.validation_report import (
     Check,
     CheckResult,
     Improvement,
+    Increment,
     Rule,
     Weeks,
 )
@@ -59,7 +64,7 @@ def _check_result(check: Check, calls: Sequence[CallResult], horizon: int) -> Ch
             continue
         used += _uses_its_change(check, call)
         announced_on = eastern_date(call.announced_at)
-        flagged = Rule.SIGNALS_ONLY in call.avoided_by
+        flagged = _is_flagged(call)
         baseline.append(Outcome(announced_on, avoids, value))
         combined.append(Outcome(announced_on, avoids or flagged, value))
     return CheckResult(
@@ -104,3 +109,35 @@ def _baseline_avoids(check: Check, call: CallResult) -> bool | None:
             return call.avoided_with_release_eps
         case Check.WITHOUT_ANNOUNCING_PEERS | Check.BETA_ADJUSTED:
             return Rule.BASELINE in call.avoided_by
+
+
+def increment_of(calls: Sequence[CallResult]) -> Increment:
+    """What the signals add to the published numbers, on the calls measured at the main horizon.
+    The other Checks compare two spreads, and calls the signals add dilute the avoided group even
+    when they lag; this one looks only at the calls the baseline keeps."""
+    kept = [call for call in calls if Rule.BASELINE not in call.avoided_by]
+    # `avoided` is here what the signals alone do.
+    outcomes = [
+        Outcome(eastern_date(call.announced_at), _is_flagged(call), call.main.relative)
+        for call in kept
+    ]
+    flagged = [outcome for outcome in outcomes if outcome.avoided]
+    unflagged = [outcome for outcome in outcomes if not outcome.avoided]
+    interval = increment_interval(outcomes)
+    low, high = interval or (None, None)
+    return Increment(
+        flagged=len(flagged),
+        flagged_weeks=announcement_weeks(flagged),
+        flagged_not_in_time=sum(_is_flagged(call) and not call.in_time for call in kept),
+        unflagged=len(unflagged),
+        overlap=sum(_is_flagged(call) for call in calls) - len(flagged),
+        flagged_mean=mean([outcome.peer_relative for outcome in flagged]) if interval else None,
+        unflagged_mean=mean([outcome.peer_relative for outcome in unflagged]) if interval else None,
+        value=spread(outcomes) if interval else None,
+        low=low,
+        high=high,
+    )
+
+
+def _is_flagged(call: CallResult) -> bool:
+    return Rule.SIGNALS_ONLY in call.avoided_by

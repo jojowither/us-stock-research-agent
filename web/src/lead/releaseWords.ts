@@ -19,9 +19,9 @@ type Refused = ReleaseNumbers["refused"][number];
 
 const list = new Intl.ListFormat("en-GB");
 
-/** "2027Q1: revenue USD 38 to 42 million; EPS -0.12 to -0.10 GAAP". What was refused is named as
- * not known; what the release does not give is left out. */
-function expected(
+/** "revenue USD 38 to 42 million" and "EPS -0.12 to -0.10 GAAP". What was refused is named as not
+ * known; what the release does not give is left out. */
+export function expectedFigures(
   outlook: Outlook | null | undefined,
   prefix: "next_quarter" | "year",
   refused: Refused[],
@@ -35,28 +35,64 @@ function expected(
     ...(eps_non_gaap ? [`${epsRange(eps_non_gaap)} non-GAAP`] : []),
     ...(isRefused("eps_non_gaap") ? ["non-GAAP not known"] : []),
   ];
-  const parts = [
+  return [
     ...(revenue ? [`revenue ${usdRange(revenue)}`] : []),
     ...(isRefused("revenue") ? ["revenue not known"] : []),
     ...(eps.length > 0 ? [`EPS ${eps.join(", ")}`] : []),
   ];
-  const period = outlook?.period ?? (prefix === "year" ? "The year" : "Next quarter");
-  return parts.length > 0 ? [`${period}: ${parts.join("; ")}`] : [];
 }
 
-function difference({ next_quarter_change, next_quarter, revenue }: ReleaseNumbers): Line[] {
+/** "2027Q1: revenue USD 38 to 42 million; EPS -0.12 to -0.10 GAAP". */
+export function expected(...given: Parameters<typeof expectedFigures>): string[] {
+  const [outlook, prefix] = given;
+  const figures = expectedFigures(...given);
+  const period = outlook?.period ?? (prefix === "year" ? "The year" : "Next quarter");
+  return figures.length > 0 ? [`${period}: ${figures.join("; ")}`] : [];
+}
+
+/** "-6.98% from the USD 43 million just reported to the middle of that outlook". `reported` names
+ * the quarter the release is of, for a page on which it is not the newest news. */
+export const changeToOutlook = (
+  percent: number,
+  revenue: ReleaseNumbers["revenue"],
+  reported = "just reported",
+) =>
+  `${change(percent)} from the ${revenue ? usd(revenue.value) : "revenue"} ${reported} to the middle of that outlook`;
+
+const NOT_COMPARED: Record<NonNullable<ReleaseNumbers["next_quarter_not_compared"]>, string> = {
+  scope_changed:
+    "it differs by more than 40%, so the scope has probably changed, for example by a merger",
+};
+
+/** Why an outlook with known figures has no difference; undefined when that is not the case. */
+export const notCompared = ({ next_quarter_not_compared: reason }: ReleaseNumbers) =>
+  reason ? `not compared: ${NOT_COMPARED[reason]}` : undefined;
+
+/** The same as a line of a page, which names what it would be compared with. */
+export const notComparedWith = (
+  { next_quarter_not_compared: reason, revenue }: ReleaseNumbers,
+  reported = "just reported",
+): Stressed[] =>
+  reason
+    ? [
+        {
+          stressed: `Not compared with the ${revenue ? usd(revenue.value) : "revenue"} ${reported}: ${NOT_COMPARED[reason]}`,
+        },
+      ]
+    : [];
+
+function difference(release: ReleaseNumbers, reported = "just reported"): Line[] {
+  const { next_quarter_change, next_quarter, revenue } = release;
   if (next_quarter_change == null) {
+    if (release.next_quarter_not_compared) return notComparedWith(release, reported);
     if (!next_quarter?.revenue) return [];
     if (revenue && Number(revenue.value) === 0) {
-      return ["The revenue just reported is zero, so the difference has no percentage."];
+      return [`The revenue ${reported} is zero, so the difference has no percentage.`];
     }
-    return ["Difference to the revenue just reported: not known"];
+    return [`Difference to the revenue ${reported}: not known`];
   }
-  const reported = revenue
-    ? `the ${usd(revenue.value)} just reported`
-    : "the revenue just reported";
   return [
-    { stressed: `${change(next_quarter_change)} from ${reported} to the middle of that outlook` },
+    { stressed: changeToOutlook(next_quarter_change, revenue, reported) },
     "This difference includes the season.",
   ];
 }
@@ -68,32 +104,83 @@ const COMPARED: Partial<Record<ReleaseNumbers["outlook"], string>> = {
   new_period: "New period, not compared with an earlier outlook",
 };
 
-/** The first line is the state; `none` and `not known` are different answers. */
-export function outlookLines(release: ReleaseNumbers): Line[] {
-  const { outlook, next_quarter, year, refused, read_at } = release;
-  if (outlook === "none") return ["none", "No outlook was found in the release."];
-  const figures = [
-    ...expected(next_quarter, "next_quarter", refused),
-    // Beside the quarter it follows from.
-    ...difference(release),
-    ...expected(year, "year", refused),
-  ];
+const DIRECTION_NOT_KNOWN = "Whether it was raised or lowered is not known.";
+const NOT_SETTLED = "Raised or lowered: not settled yet, the call is not read.";
+/** As when it is about subscription revenue or the number of procedures. */
+export const WITHOUT_TOTALS =
+  "The release gives an outlook, but no total revenue or EPS was found in it.";
+
+export interface OutlookSaid {
+  /** `none` and `not_known` are different answers; `given` is one nobody could compare. */
+  state: "none" | "compared" | "given" | "not_known";
+  /** The state in words, and what there is to add to it. */
+  words: [string, ...string[]];
+  /** False when a figure the release may give is not known. */
+  figuresKnown: boolean;
+}
+
+/** The one place that decides what is known of an outlook. Only a read call can tell whether it
+ * was raised or lowered. */
+export function outlookSaid(release: ReleaseNumbers, isCallRead: boolean): OutlookSaid {
+  const { outlook, next_quarter, year, refused, read_at, gives_outlook } = release;
+  if (outlook === "none") {
+    return {
+      state: "none",
+      words: ["none", "No outlook was found in the release."],
+      figuresKnown: true,
+    };
+  }
+  const isRead = read_at != null;
+  const gives = (one: Outlook | null | undefined) =>
+    [one?.revenue, one?.eps_gaap, one?.eps_non_gaap].some((figure) => figure != null);
+  const isRefused = refused.some((name) => /^(next_quarter|year)_/.test(name));
+  const nextRefused = refused.some((name) => name.startsWith("next_quarter_"));
+  const figuresKnown =
+    isRead && (gives(next_quarter) || (gives(year) && !nextRefused) || !isRefused);
   const compared = COMPARED[outlook];
   if (compared) {
-    if (read_at == null) return [compared, "Its figures have not been read."];
-    if (figures.length > 0) return [compared, ...figures];
-    // It is about margins, or in words only.
-    return [compared, "No revenue or EPS figure was found for the next quarter or the year."];
+    const words: OutlookSaid["words"] = [compared];
+    if (!isRead) words.push("Its figures have not been read.");
+    else if (!gives(next_quarter) && !gives(year) && !isRefused) {
+      // It is about margins, or in words only.
+      words.push("No revenue or EPS figure was found for the next quarter or the year.");
+    }
+    return { state: "compared", words, figuresKnown };
   }
   if (next_quarter || year) {
-    return ["given", "Whether it was raised or lowered is not known.", ...figures];
+    return {
+      state: "given",
+      words: ["given", isCallRead ? DIRECTION_NOT_KNOWN : NOT_SETTLED],
+      figuresKnown,
+    };
   }
+  if (gives_outlook && !isRefused) {
+    return {
+      state: "given",
+      words: ["given", WITHOUT_TOTALS, isCallRead ? DIRECTION_NOT_KNOWN : NOT_SETTLED],
+      figuresKnown,
+    };
+  }
+  const why = isRead
+    ? "The reading of the release does not settle it."
+    : "There is no reading of a release for this call.";
+  return { state: "not_known", words: [NOT_KNOWN, why], figuresKnown: false };
+}
+
+/** The first line is the state. */
+export function outlookLines(
+  release: ReleaseNumbers,
+  { isCallRead, reported }: { isCallRead: boolean; reported?: string },
+): Line[] {
+  const { next_quarter, year, refused, read_at } = release;
+  const { state, words } = outlookSaid(release, isCallRead);
+  if (state === "none" || read_at == null) return words;
   return [
-    NOT_KNOWN,
-    read_at == null
-      ? "There is no reading of a release for this call."
-      : "The reading of the release does not settle it.",
-    ...figures,
+    ...words,
+    ...expected(next_quarter, "next_quarter", refused),
+    // Beside the quarter it follows from.
+    ...difference(release, reported),
+    ...expected(year, "year", refused),
   ];
 }
 
