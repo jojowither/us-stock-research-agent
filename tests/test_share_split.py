@@ -40,16 +40,16 @@ def test_a_split_counts_after_the_first_day_and_up_to_the_last(after, until, fou
 
 
 @pytest.mark.parametrize(
-    ("before", "found"),
+    ("before", "since", "found"),
     [
-        (("100", "80"), True),  # 5 for 4, the smallest usual one
-        (("10", "100"), True),  # 1 for 10, a reverse split
-        (("100", "95"), False),  # a large dividend
-        (("100", "100"), False),
+        (("100", "80"), ("80", "80"), True),  # 5 for 4, the smallest usual one
+        (("10", "100"), ("100", "100"), True),  # 1 for 10, a reverse split
+        (("100", "95"), ("100", "100"), False),  # a large dividend
+        (("100", "100"), ("100", "100"), False),
     ],
 )
-def test_a_dividend_is_not_a_split(before, found):
-    assert was_split(prices(before, ("100", "100")), day(0), day(1)) is found
+def test_a_dividend_is_not_a_split(before, since, found):
+    assert was_split(prices(before, since), day(0), day(1)) is found
 
 
 def test_many_dividends_do_not_add_up_to_a_split():
@@ -76,3 +76,48 @@ def test_days_without_trading_are_covered_by_the_prices_around_them():
 
 def test_a_price_of_zero_tells_nothing():
     assert was_split(prices(("100", "0"), ("10", "10")), day(0), day(1)) is None
+
+
+GOOD = ("100", "100")
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        pytest.param([("100", "10"), GOOD, GOOD], id="an Adjusted Close for one day"),
+        pytest.param([("100", "85"), GOOD, GOOD], id="a smaller error of one"),
+        pytest.param([("100", "10"), ("100", "10"), GOOD], id="for two days"),
+        pytest.param([("100", "10")] * 3, id="to the end"),
+        pytest.param([("120", "92")] * 3, id="to the end, too small to be doubtful"),
+        pytest.param([("10", "100"), GOOD, GOOD], id="a Share Price for one day"),
+        pytest.param([("40", "40"), GOOD, GOOD], id="both for one day, without a jump"),
+        pytest.param([("10", "100"), ("10", "100"), GOOD], id="for two days, a Share Price"),
+    ],
+)
+def test_a_wrong_price_is_not_taken_for_a_split(wrong):
+    stored = prices(GOOD, GOOD, *wrong)
+
+    assert was_split(stored, day(0), day(4)) is None
+
+
+def test_an_error_that_ends_after_the_later_day_or_began_before_the_earlier_one_is_no_split():
+    wrong = ("10", "100")
+    stored = prices(GOOD, wrong, wrong, wrong, wrong, GOOD, GOOD)
+
+    # It begins between the two days, and then it ends between them.
+    assert was_split(stored, day(0), day(3)) is None
+    assert was_split(stored, day(3), day(6)) is None
+    # The prices beside it compare with each other.
+    assert was_split(stored, day(5), day(6)) is False
+
+
+def test_a_split_on_a_day_the_share_moves_is_still_one():
+    # 10 for 1, on a day it fell by 20%.
+    assert was_split(prices(("100", "10"), ("8", "8"), ("8", "8")), day(0), day(2)) is True
+
+
+def test_a_split_beside_a_doubtful_price_does_not_tell():
+    stored = prices(("100", "10"), ("100", "30"), ("100", "10"), ("10", "10"), ("10", "10"))
+
+    assert was_split(stored, day(0), day(4)) is None
+    assert was_split(stored, day(2), day(4)) is True
