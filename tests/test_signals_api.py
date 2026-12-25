@@ -1,5 +1,5 @@
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from pydantic_ai.models.function import FunctionModel
 
 from earnings_signals import store
-from earnings_signals.calls import Announcement
+from earnings_signals.calls import Announcement, Transcript, Turn
 from earnings_signals.groups import VALIDATION_GROUP, Group, companies
 from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
 from earnings_signals.validation_report import (
@@ -77,12 +77,15 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
     assert response.status_code == 200
     (call,) = response.json()["calls"]
     assert datetime.fromisoformat(call.pop("announced_at")) == announcement.announced_at
+    # Tested on its own below.
+    del call["published"]
     assert call == {
         "ticker": "NVDA",
         "name": "Chipco (made up)",
         "industry": "semiconductors",
         "group": "validation",
         "fiscal_quarter": "2027Q3",
+        "state": "read",
         "caution_score": 2,
         "flagged": True,
         "signals": [
@@ -101,11 +104,6 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
                 "earlier_outlook": None,
             }
         ],
-        "had_previous_call": True,
-        "had_release": True,
-        "release_guidance": "maintained",
-        "earlier_outlook_asked": True,
-        "newer_unread": None,
         "previous_score": None,
     }
 
@@ -190,10 +188,14 @@ def test_a_companys_call_comes_with_the_published_numbers(announced_call):
         "eps": {"reported": "1.10", "estimated": "1.00"},
         "reaction_from": "2026-11-17",
         "entry_day": "2026-11-18",
+        "deadline": "2026-11-18T16:00:00-05:00",
         "reaction": pytest.approx(-10),
         "reaction_vs_peers": pytest.approx(-12),
         "reported_earlier": False,
+        "trading_cost": None,
     }
+    (listed,) = get("/signals/calls?group=validation").json()["calls"]
+    assert listed["published"] == published()
 
 
 def test_a_release_before_the_open_has_its_reaction_from_the_day_before(announced_call, eps_result):
@@ -243,17 +245,144 @@ def test_numbers_that_are_not_stored_yet_are_null(earnings_database, reading, an
     with psycopg.connect(earnings_database) as conn:
         store.save_reading(conn, 1, reading, READ_AT)
     nothing = dict.fromkeys(
-        ("eps", "reaction_from", "entry_day", "reaction", "reaction_vs_peers"), None
+        (
+            "eps",
+            "reaction_from",
+            "entry_day",
+            "deadline",
+            "reaction",
+            "reaction_vs_peers",
+            "trading_cost",
+        )
     ) | {"reported_earlier": False}
     assert published() == nothing
 
     with psycopg.connect(earnings_database) as conn:
         store.save_announcement(conn, 1, announcement)
-    assert published() == nothing
+    # The entry day comes from the calendar before any price does.
+    ahead = nothing | {"entry_day": "2026-11-18", "deadline": "2026-11-18T16:00:00-05:00"}
+    assert published() == ahead
 
     # The entry day is not over.
     store_prices("NVDA", 1, {MONDAY: "80", TUESDAY: "100"})
-    assert published() == nothing
+    assert published() == ahead
+
+
+def test_the_stored_trading_days_come_before_the_calendar(announced_call):
+    # No price on Wednesday, as on a holiday nobody has listed.
+    store_prices("NVDA", 1, {TUESDAY: "100", date(2026, 11, 19): "90"})
+
+    assert published()["entry_day"] == "2026-11-19"
+    assert published()["deadline"] == "2026-11-19T16:00:00-05:00"
+
+
+def test_an_announcement_before_the_calendar_has_no_entry_day_without_prices(save):
+    save("AMD", 2, "2025Q3", date(2025, 11, 4))
+
+    assert published("AMD")["entry_day"] is None
+    (listed,) = get("/signals/calls?group=validation").json()["calls"]
+    assert listed["published"]["deadline"] is None
+
+
+@pytest.mark.parametrize("path", ["/signals/calls?group=validation", "/signals/calls/AMD"])
+def test_an_announcement_after_the_calendar_is_a_503_naming_the_file(save, path):
+    save("AMD", 2, "2028Q4", date(2028, 12, 29))
+
+    response = get(path)
+
+    assert response.status_code == 503
+    assert "trading_calendar.py" in response.json()["detail"]
+    assert "\n" not in response.json()["detail"]
+
+
+def test_an_announcement_in_an_older_format_is_a_503_naming_the_command(earnings_database):
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute(
+            "INSERT INTO earnings.announcements VALUES (1, 'Q3 2027', now(), now(), 'x', 'x')"
+        )
+
+    response = get("/signals/calls?group=validation")
+
+    assert response.status_code == 503
+    assert "signals-ingest-announcements NVDA" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/signals/calls?group=validation", "/signals/calls/NVDA"])
+def test_an_eps_result_of_an_unexpected_form_is_a_503_naming_the_command(announced_call, path):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("UPDATE earnings.eps_results SET report_time = 'at noon'")
+
+    response = get(path)
+
+    assert response.status_code == 503
+    assert "signals-ingest-calls NVDA" in response.json()["detail"]
+    assert "\n" not in response.json()["detail"]
+
+
+def store_traded_days(ticker: str, cik: int, last: date) -> None:
+    """The 21 weekdays up to `last`: USD 100 million a day, the close up and down 1% in turn."""
+    days = [last - timedelta(days=n) for n in range(40) if (last - timedelta(days=n)).weekday() < 5]
+    prices, close = [], Decimal(100)
+    for n, day in enumerate(reversed(days[:21])):
+        if n:
+            close *= Decimal("1.01") if n % 2 else Decimal("0.99")
+        prices.append(DailyPrice(day, Decimal(50), close, close, 2_000_000))
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        save_share_prices(conn, cik, prices)
+
+
+# As worked out in test_trading_cost.py.
+MILLION = {"percent": pytest.approx(0.2551957), "share_of_volume": pytest.approx(1)}
+
+
+def test_the_trading_cost_is_known_before_the_entry_day_and_follows_the_position(announced_call):
+    store_traded_days("NVDA", 1, last=TUESDAY)
+
+    assert published()["trading_cost"] == MILLION
+    for path in ("/signals/calls/NVDA?", "/signals/calls?group=validation&"):
+        body = get(f"{path}position_usd=4000000").json()
+        (call,) = body if isinstance(body, list) else body["calls"]
+        assert call["published"]["trading_cost"] == {
+            "percent": pytest.approx(0.4603914),
+            "share_of_volume": pytest.approx(4),
+        }
+
+
+def test_the_trading_cost_ends_before_the_news_was_out(announced_call, eps_result):
+    # The window is whole up to Monday only: Tuesday has no volume.
+    store_traded_days("NVDA", 1, last=MONDAY)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("INSERT INTO share_prices VALUES (1, %s, 50, 100)", (TUESDAY,))
+    assert published()["trading_cost"] is None
+
+    early = eps_result.model_copy(update={"report_time": "pre-market"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_eps_results(conn, 1, [early])
+    assert published()["trading_cost"] == MILLION
+
+
+def test_results_reported_on_an_earlier_day_end_the_cost_before_that_day(
+    announced_call, eps_result
+):
+    store_traded_days("NVDA", 1, last=date(2026, 11, 13))
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        for day in (MONDAY, TUESDAY):
+            conn.execute("INSERT INTO share_prices VALUES (1, %s, 50, 100)", (day,))
+        earlier = eps_result.model_copy(update={"reported_on": MONDAY})
+        store.save_eps_results(conn, 1, [earlier])
+
+    assert published()["trading_cost"] == MILLION
+
+
+def test_prices_that_end_too_early_give_no_trading_cost(announced_call):
+    store_traded_days("NVDA", 1, last=MONDAY)
+
+    assert published()["trading_cost"] is None
+
+
+@pytest.mark.parametrize("position", [9_999, 10_000_001])
+def test_a_position_outside_the_range_is_refused(earnings_database, position):
+    assert get(f"/signals/calls?group=watch&position_usd={position}").status_code == 422
 
 
 def test_a_quarter_without_a_release_has_no_reaction(announced_call, announcement):
@@ -279,32 +408,143 @@ def test_a_watch_group_call_has_its_numbers_too(announced_call, save):
     assert (numbers["reaction"], numbers["reaction_vs_peers"]) == (pytest.approx(10), None)
 
 
-def test_a_newer_announced_quarter_without_a_reading_is_named(save, announcement):
-    save("AMD", 2, "2026Q2", date(2026, 8, 4))
-    save("INTC", 3, "2026Q3", date(2026, 10, 22))
-    at = datetime(2026, 11, 3, 21, tzinfo=UTC)
+@pytest.fixture
+def announce(earnings_database, announcement):
+    """Store a Company's announcements, by Fiscal Quarter."""
+
+    def run(ticker: str, cik: int, quarters: dict[str, datetime]):
+        with psycopg.connect(earnings_database) as conn:
+            store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
+            for quarter, at in quarters.items():
+                update = {"ticker": ticker, "fiscal_quarter": quarter, "announced_at": at}
+                store.save_announcement(conn, cik, announcement.model_copy(update=update))
+
+    return run
+
+
+def ask_for(cik: int, quarter: str, *, found: bool) -> None:
+    turns = [Turn(speaker="Pat Example", title="CEO", text="Made up.")] if found else []
+    transcript = Transcript(ticker="AMD", fiscal_quarter=quarter, turns=turns)
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        for quarter in ("2026Q1", "2026Q3"):
-            update = {"ticker": "AMD", "fiscal_quarter": quarter, "announced_at": at}
-            store.save_announcement(conn, 2, announcement.model_copy(update=update))
+        store.save_transcript(conn, cik, transcript, READ_AT)
 
-    calls = get("/signals/calls?group=validation").json()["calls"]
 
-    amd, intc = sorted(calls, key=lambda call: call["ticker"])
-    assert amd["fiscal_quarter"] == "2026Q2"
-    assert amd["newer_unread"]["fiscal_quarter"] == "2026Q3"
-    assert datetime.fromisoformat(amd["newer_unread"]["announced_at"]) == at
-    assert intc["newer_unread"] is None
+def test_an_unread_call_is_listed_with_what_is_known_and_no_score(save, announce):
+    save("AMD", 2, "2026Q2", date(2026, 8, 4), SignalKind.CUSTOMER_DELAY)
+    save("INTC", 3, "2026Q3", date(2026, 10, 22))
+    at = datetime(2026, 11, 17, 21, 20, tzinfo=UTC)
+    announce("AMD", 2, {"2026Q3": at})
+    store_prices("AMD", 2, {MONDAY: "80", TUESDAY: "100", WEDNESDAY: "90"})
+
+    amd, intc = get("/signals/calls?group=validation").json()["calls"]
+
+    assert (amd["ticker"], amd["fiscal_quarter"], amd["state"]) == (
+        "AMD",
+        "2026Q3",
+        "waiting_for_transcript",
+    )
+    assert (amd["caution_score"], amd["flagged"], amd["signals"]) == (None, None, None)
+    assert amd["previous_score"] == 2
+    assert amd["published"]["reaction"] == pytest.approx(-10)
+    assert amd["published"]["entry_day"] == "2026-11-18"
+    assert (intc["ticker"], intc["state"], intc["caution_score"]) == ("INTC", "read", 0)
+    # A Company's own calls are the read ones.
     assert [c["fiscal_quarter"] for c in get("/signals/calls/AMD").json()] == ["2026Q2"]
 
 
-def test_companies_without_a_reading_are_counted_by_industry(save):
+def state_of(ticker: str) -> str:
+    group = "watch" if ticker == "OKLO" else "validation"
+    calls = get(f"/signals/calls?group={group}").json()["calls"]
+    return next(c["state"] for c in calls if c["ticker"] == ticker)
+
+
+def test_an_unread_call_waits_for_the_transcripts_it_needs(announce):
+    now = datetime.now(UTC)
+    announce(
+        "AMD",
+        2,
+        {"2026Q2": now - timedelta(days=95), "2026Q3": now - timedelta(days=2)},
+    )
+    assert state_of("AMD") == "waiting_for_transcript"
+    ask_for(2, "2026Q3", found=False)
+    assert state_of("AMD") == "waiting_for_transcript"
+    ask_for(2, "2026Q3", found=True)
+    assert state_of("AMD") == "waiting_for_previous_transcript"
+    # The source has none, so nothing more will come.
+    ask_for(2, "2026Q2", found=False)
+    assert state_of("AMD") == "ready_to_read"
+
+
+def test_a_call_whose_previous_one_was_never_announced_does_not_wait_for_it(announce):
+    announce("AMD", 2, {"2026Q1": datetime(2026, 5, 5, tzinfo=UTC), "2026Q3": READ_AT})
+    ask_for(2, "2026Q3", found=True)
+
+    assert state_of("AMD") == "ready_to_read"
+
+
+def test_no_transcript_is_expected_a_month_after_the_announcement(announce):
+    month_ago = datetime.now(UTC) - timedelta(days=30)
+    announce("AMD", 2, {"2026Q3": month_ago + timedelta(minutes=5)})
+    announce("INTC", 3, {"2026Q3": month_ago})
+    # Ingestion still asks for one it never asked for.
+    announce("TXN", 4, {"2026Q3": month_ago})
+    ask_for(2, "2026Q3", found=False)
+    ask_for(3, "2026Q3", found=False)
+
+    assert state_of("AMD") == "waiting_for_transcript"
+    assert state_of("INTC") == "no_transcript_expected"
+    assert state_of("TXN") == "waiting_for_transcript"
+
+
+def test_a_call_signals_read_leaves_out_is_not_ready(announce):
+    # Announced before 2026-04-01 in New York, though not in UTC.
+    announce("AMD", 2, {"2026Q1": datetime(2026, 4, 1, 1, tzinfo=UTC)})
+    ask_for(2, "2026Q1", found=True)
+    # Two quarters are fetched for the Watch Group, by announcement: here not the previous one.
+    announce(
+        "OKLO",
+        5,
+        {
+            "2026Q2": datetime(2026, 8, 4, tzinfo=UTC),
+            "2026Q1": datetime(2026, 8, 5, tzinfo=UTC),
+            "2026Q3": datetime(2026, 11, 4, tzinfo=UTC),
+        },
+    )
+    ask_for(5, "2026Q3", found=True)
+
+    assert state_of("AMD") == "left_out"
+    assert state_of("OKLO") == "left_out"
+
+
+def test_companies_without_an_announcement_are_named(save):
     save("AMD", 2, "2026Q3", date(2026, 11, 3))
+    # Read with --quarter: listed, but without a date.
+    save("INTC", 3, "2026Q3", None)
+    # Its newest call has no date, but an older one has.
+    save("TXN", 4, "2026Q3", None)
+    save("TXN", 4, "2026Q2", date(2026, 8, 4))
+
+    body = get("/signals/calls?group=validation").json()
+
+    others = [t for t in companies(Group.VALIDATION) if t not in ("AMD", "TXN")]
+    assert [t for i in body["industries"] for t in i["unannounced"]] == others
+    assert [(c["ticker"], c["fiscal_quarter"]) for c in body["calls"]] == [
+        ("AMD", "2026Q3"),
+        ("INTC", "2026Q3"),
+        ("TXN", "2026Q3"),
+    ]
+
+
+def test_companies_without_their_newest_call_read_are_counted_by_industry(save, announce):
+    save("AMD", 2, "2026Q3", date(2026, 11, 3))
+    save("INTC", 3, "2026Q2", date(2026, 8, 4))
+    announce("INTC", 3, {"2026Q3": READ_AT})
 
     body = get("/signals/calls?group=validation").json()
 
     chips, software = (len(VALIDATION_GROUP[name]) for name in ("semiconductors", "software"))
-    assert body["industries"] == [
+    counts = [{k: v for k, v in i.items() if k != "unannounced"} for i in body["industries"]]
+    assert counts == [
         {"industry": "semiconductors", "companies": chips, "unread": chips - 1},
         {"industry": "software", "companies": software, "unread": software},
     ]
@@ -457,9 +697,10 @@ def test_a_reading_stored_under_an_old_ticker_is_listed_under_the_current_one(sa
     (listed,) = get("/signals/calls?group=validation").json()["calls"]
     (own,) = get("/signals/calls/NVDA").json()
 
-    own_only = own.pop("published")
-    assert own_only["eps"] is None
-    assert listed == {**own, "newer_unread": None, "previous_score": None}
+    assert listed["state"] == "read"
+    assert {key: listed[key] for key in own if key in listed} == {
+        key: value for key, value in own.items() if key in listed
+    }
     assert (own["ticker"], own["name"], own["industry"], own["group"]) == (
         "NVDA",
         "Renamed (made up)",
@@ -500,11 +741,15 @@ def test_a_reading_in_an_older_format_is_skipped_and_counted(save):
 
     body = get("/signals/calls?group=validation").json()
 
-    assert [c["ticker"] for c in body["calls"]] == ["AMD", "INTC"]
     assert body["unreadable"] == 3
-    # INTC's listed quarter is not its latest; AMD's is.
-    assert body["newest_unreadable"] == ["INTC", "NVDA"]
-    assert [c["newer_unread"] for c in body["calls"]] == [None, None]
+    # INTC's older reading never passes for its newest quarter's.
+    assert [
+        (c["ticker"], c["fiscal_quarter"], c["state"], c["caution_score"]) for c in body["calls"]
+    ] == [
+        ("AMD", "2026Q3", "read", 0),
+        ("INTC", "2026Q3", "older_format", None),
+        ("NVDA", "2027Q3", "older_format", None),
+    ]
     # NVDA was read, so its call needs another reading, not another Ingestion.
     chips = body["industries"][0]
     assert chips["companies"] - chips["unread"] == 3

@@ -1,0 +1,234 @@
+"""The list of the signals page: each company's newest call, read or not, as a table and as a
+CSV file."""
+
+import csv
+import io
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import streamlit as st
+
+EASTERN = ZoneInfo("America/New_York")
+TAIWAN = ZoneInfo("Asia/Taipei")
+INDUSTRIES = {"evtol": "eVTOL"}
+UNKNOWN = "Unknown"
+NOT_THERE = "–"
+
+READ, OLDER_FORMAT = "read", "older_format"
+STATES = {
+    READ: "Read",
+    "ready_to_read": "Ready to read",
+    "waiting_for_previous_transcript": "Waits for the previous transcript",
+    "waiting_for_transcript": "Waits for its transcript",
+    "no_transcript_expected": "No transcript expected",
+    "left_out": "Left out",
+    OLDER_FORMAT: "Older format",
+}
+
+
+@dataclass(frozen=True)
+class TradingCost:
+    percent: float
+    share_of_volume: float
+
+
+@dataclass(frozen=True)
+class Published:
+    """The numbers around a call; None where the API has none."""
+
+    eps: tuple[Decimal, Decimal] | None
+    reaction_from: str | None
+    entry_day: str | None
+    deadline: datetime | None
+    reaction: float | None
+    against_peers: float | None
+    reported_earlier: bool
+    trading_cost: TradingCost | None
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What the list shows of a read call."""
+
+    score: int
+    flagged: bool
+    new_kinds: list[str]
+    known_kinds: list[str]
+
+
+@dataclass(frozen=True)
+class ListedCall:
+    ticker: str
+    name: str
+    industry: str
+    fiscal_quarter: str
+    # Where the shares trade; None for a read call without a stored announcement.
+    announced_at: datetime | None
+    state: str
+    # None unless the state is READ.
+    reading: Reading | None
+    # None when the previous fiscal quarter is not read.
+    previous_score: int | None
+    published: Published
+
+    @property
+    def is_unread(self) -> bool:
+        return self.state not in (READ, OLDER_FORMAT)
+
+
+def readable(name: str) -> str:
+    return INDUSTRIES.get(name) or name.replace("_", " ").capitalize()
+
+
+def in_new_york(moment: str | None) -> datetime | None:
+    return None if moment is None else datetime.fromisoformat(moment).astimezone(EASTERN)
+
+
+def day_of(announced_at: datetime | None) -> str:
+    """The announcement's date where the shares trade; a UTC date can be a day later."""
+    return UNKNOWN if announced_at is None else f"{announced_at:%F}"
+
+
+def parse_published(body: dict[str, Any]) -> Published:
+    eps, cost = body["eps"], body["trading_cost"]
+    return Published(
+        eps=None if eps is None else (Decimal(eps["reported"]), Decimal(eps["estimated"])),
+        reaction_from=body["reaction_from"],
+        entry_day=body["entry_day"],
+        deadline=in_new_york(body["deadline"]),
+        reaction=body["reaction"],
+        against_peers=body["reaction_vs_peers"],
+        reported_earlier=bool(body["reported_earlier"]),
+        trading_cost=None
+        if cost is None
+        else TradingCost(float(cost["percent"]), float(cost["share_of_volume"])),
+    )
+
+
+def parse_reading(body: dict[str, Any]) -> Reading:
+    def kinds(*, new: bool) -> list[str]:
+        found = (str(s["kind"]) for s in body["signals"] if s["new_in_call"] is new)
+        return list(dict.fromkeys(found))
+
+    return Reading(
+        score=int(body["caution_score"]),
+        flagged=bool(body["flagged"]),
+        new_kinds=kinds(new=True),
+        known_kinds=kinds(new=False),
+    )
+
+
+def parse_listed_call(body: dict[str, Any]) -> ListedCall:
+    return ListedCall(
+        ticker=str(body["ticker"]),
+        name=str(body["name"]),
+        industry=str(body["industry"]),
+        fiscal_quarter=str(body["fiscal_quarter"]),
+        announced_at=in_new_york(body["announced_at"]),
+        state=str(body["state"]),
+        reading=parse_reading(body) if body["state"] == READ else None,
+        previous_score=body["previous_score"],
+        published=parse_published(body["published"]),
+    )
+
+
+def csv_row(call: ListedCall, position_usd: int) -> dict[str, object]:
+    reading, numbers = call.reading, call.published
+    reported, estimated = numbers.eps or (None, None)
+    cost = numbers.trading_cost
+    return {
+        "ticker": call.ticker,
+        "name": call.name,
+        "industry": call.industry,
+        "fiscal_quarter": call.fiscal_quarter,
+        "announced_at": call.announced_at and call.announced_at.isoformat(),
+        "state": call.state,
+        "caution_score": None if reading is None else reading.score,
+        "flagged": None if reading is None else reading.flagged,
+        "previous_score": call.previous_score,
+        "new_signals": None if reading is None else " ".join(reading.new_kinds) or "none",
+        "known_signals": None if reading is None else " ".join(reading.known_kinds) or "none",
+        "reported_eps": reported,
+        "estimated_eps": estimated,
+        "reaction_from": numbers.reaction_from,
+        "entry_day": numbers.entry_day,
+        "deadline": numbers.deadline and numbers.deadline.isoformat(),
+        "reaction_percent": numbers.reaction,
+        "reaction_vs_peers_percent": numbers.against_peers,
+        # Only the EPS result says when the results were reported.
+        "reported_earlier": None if numbers.eps is None else numbers.reported_earlier,
+        "position_usd": position_usd,
+        "cost_percent": None if cost is None else cost.percent,
+        "position_percent_of_volume": None if cost is None else cost.share_of_volume,
+    }
+
+
+def as_csv(calls: list[ListedCall], position_usd: int) -> str:
+    """Every column of every call: ISO dates, numbers without a unit or rounding, and an empty
+    cell for what is not known."""
+    rows = [csv_row(call, position_usd) for call in calls]
+    text = io.StringIO()
+    writer = csv.DictWriter(text, fieldnames=list(rows[0]) if rows else [], lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return text.getvalue()
+
+
+def in_words(kinds: Iterable[str]) -> str:
+    return ", ".join(readable(kind) for kind in kinds) or "None"
+
+
+def table_row(call: ListedCall) -> dict[str, object]:
+    reading, numbers = call.reading, call.published
+    return {
+        "Company": f"{call.ticker} · {call.name}",
+        "Announced": day_of(call.announced_at),
+        "State": STATES.get(call.state, readable(call.state)),
+        "Score": None if reading is None else reading.score,
+        "Previous score": NOT_THERE if call.previous_score is None else str(call.previous_score),
+        "Flagged": NOT_THERE if reading is None else "Yes" if reading.flagged else "No",
+        "New signals": NOT_THERE if reading is None else in_words(reading.new_kinds),
+        "Known, not counted": NOT_THERE if reading is None else in_words(reading.known_kinds),
+        "Reaction": numbers.reaction,
+        "Against peers": numbers.against_peers,
+        "Entry day": numbers.entry_day or NOT_THERE,
+        "Cost": None if numbers.trading_cost is None else numbers.trading_cost.percent,
+        "Fiscal quarter": call.fiscal_quarter,
+    }
+
+
+def show_list(calls: list[ListedCall], group: str, position_usd: int) -> None:
+    st.caption(
+        "Score “None”: the call has no reading to show yet, which does not mean that it is without "
+        "warnings. “None” in another column of numbers: the entry day is not over, the "
+        "industry has fewer than 5 peers with prices, or a price or volume is not stored. "
+        "A reading is in time until the close of the entry day. The reaction and the trading "
+        f"cost are in percent, the cost for buying and later selling USD {position_usd:,}. It is "
+        "an estimate from the share's volatility and volume, and means little when the position "
+        "is a large part of a day's volume."
+    )
+    percent = st.column_config.NumberColumn(format="%+.2f")
+    st.dataframe(
+        [table_row(call) for call in calls],
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Company": st.column_config.Column(pinned=True),
+            "Score": st.column_config.NumberColumn(format="%d"),
+            "Reaction": percent,
+            "Against peers": percent,
+            "Cost": st.column_config.NumberColumn(format="%.2f"),
+        },
+    )
+    st.download_button(
+        "Download this list as CSV",
+        as_csv(calls, position_usd),
+        file_name=f"earnings-signals-{group}.csv",
+        mime="text/csv",
+        icon=":material/download:",
+        on_click="ignore",
+    )
