@@ -20,11 +20,16 @@ const partsIn = (timeZone: string) => {
 };
 const inTaiwan = partsIn("Asia/Taipei");
 const inUtc = partsIn("UTC");
-// The one common locale that writes a date as YYYY-MM-DD.
-const newYork = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" });
+
+/** Writes a moment's date in a time zone as YYYY-MM-DD, as this one common locale does. */
+export function isoDateIn(timeZone: string): (moment: Date) => string {
+  const format = new Intl.DateTimeFormat("en-CA", { timeZone });
+  return (moment) => format.format(moment);
+}
+const inNewYork = isoDateIn("America/New_York");
 
 /** The YYYY-MM-DD in New York of a moment from the API; a UTC date can be a day later. */
-export const newYorkDate = (moment: string) => newYork.format(new Date(moment));
+export const newYorkDate = (moment: string) => inNewYork(new Date(moment));
 
 /** "Wed 27 Jan 2027" for a YYYY-MM-DD. */
 export function day(date: string): string {

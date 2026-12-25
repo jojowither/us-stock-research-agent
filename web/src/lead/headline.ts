@@ -14,7 +14,7 @@ export const heaviestFirst = (signals: CallSignal[], weights: Weights): CallSign
 /** A call in a few words, by fixed rules: its heaviest new signal, else its heaviest known one,
  * else that there is none. An unread call says what it waits for. */
 export function headline(call: ListedCall, weights: Weights): string {
-  if (call.signals === null) return STATES[call.state];
+  if (call.signals === null) return STATES[call.state] ?? "State not known";
   const heaviest = heaviestFirst(call.signals, weights)[0];
   if (heaviest === undefined) return "No warning in this call";
   return `${readable(heaviest.kind)}, ${heaviest.new_in_call ? "new in this call" : "already known"}`;

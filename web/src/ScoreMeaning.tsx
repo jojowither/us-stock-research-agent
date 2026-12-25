@@ -25,6 +25,10 @@ export function ScoreMeaning({ weights, flag_score }: Pick<LatestCalls, "weights
           A model reads each call and quotes the words behind every signal. It never sees a price
           and never gives a score. The score is not a price forecast and not investment advice.
         </p>
+        <p>
+          As long as few calls have been measured, the validation page cannot tell whether the score
+          helps.
+        </p>
       </div>
     </section>
   );

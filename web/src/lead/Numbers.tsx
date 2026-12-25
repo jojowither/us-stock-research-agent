@@ -1,5 +1,6 @@
 import type { CompanyCall, PublishedNumbers } from "../api/api";
-import { day, newYorkDate, timeLeft, useNow } from "../time";
+import { day, isoDateIn, newYorkDate, timeLeft, useNow } from "../time";
+import { change } from "../words";
 import type { Details } from "./details";
 
 const NOT_KNOWN = "not known";
@@ -73,15 +74,14 @@ function outlookInWords(details: Details): string[] {
 
 /** "Wed 27 Jan 2027, 16:00", in the style of the other dates here. */
 function momentIn(timeZone: string): (moment: Date) => string {
-  // The one common locale that writes a date as YYYY-MM-DD.
-  const date = new Intl.DateTimeFormat("en-CA", { timeZone });
+  const date = isoDateIn(timeZone);
   const time = new Intl.DateTimeFormat("en-GB", {
     timeZone,
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
   });
-  return (moment) => `${day(date.format(moment))}, ${time.format(moment)}`;
+  return (moment) => `${day(date(moment))}, ${time.format(moment)}`;
 }
 const inTaiwan = momentIn("Asia/Taipei");
 const inNewYork = momentIn("America/New_York");
@@ -105,8 +105,6 @@ function earnings({ eps }: PublishedNumbers): string[] {
   return [reported, `${difference > 0 ? "above" : "below"} the estimate of ${estimated}`];
 }
 
-const signed = (percent: number) => `${percent < 0 ? "" : "+"}${percent.toFixed(2)}%`;
-
 function reaction(published: PublishedNumbers): string[] {
   const { reaction: own, reaction_vs_peers, reaction_from, entry_day } = published;
   if (own == null) {
@@ -114,10 +112,10 @@ function reaction(published: PublishedNumbers): string[] {
     return [entry_day ? "not known until the entry day’s close is stored" : NOT_KNOWN];
   }
   return [
-    signed(own),
+    change(own),
     reaction_vs_peers == null
       ? "not known against its peers, fewer than 5 peers with prices"
-      : `${signed(reaction_vs_peers)} against its peers`,
+      : `${change(reaction_vs_peers)} against its peers`,
     ...(reaction_from && entry_day
       ? [`From the close of ${day(reaction_from)} to the close of ${day(entry_day)}`]
       : []),

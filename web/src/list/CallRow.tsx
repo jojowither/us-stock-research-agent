@@ -2,13 +2,7 @@ import type { MouseEvent } from "react";
 import type { LatestCalls, ListedCall } from "../api/api";
 import { headline } from "../lead/headline";
 import { day, newYorkDate, timeLeft } from "../time";
-import { readable } from "../words";
-
-const percent = new Intl.NumberFormat("en", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-  signDisplay: "exceptZero",
-});
+import { change, readable } from "../words";
 
 export interface CallRowProps {
   call: ListedCall;
@@ -62,7 +56,7 @@ export function CallRow({ call, weights, leads, address, now, lead }: CallRowPro
         {left ?? (deadline ? "Passed" : <Missing words="Not known" />)}
       </td>
       <td className="peers">
-        {againstPeers == null ? <Missing words="Not known" /> : `${percent.format(againstPeers)}%`}
+        {againstPeers == null ? <Missing words="Not known" /> : change(againstPeers)}
       </td>
     </tr>
   );

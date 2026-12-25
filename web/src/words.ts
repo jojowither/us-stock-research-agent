@@ -24,6 +24,15 @@ export function readable(name: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+const signed = new Intl.NumberFormat("en", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+  signDisplay: "exceptZero",
+});
+
+/** "+1.20%" for a change in percent. */
+export const change = (percent: number) => `${signed.format(percent)}%`;
+
 /** What a call without a readable reading waits for and what to run, for `Sentence`; null for
  * a read one. */
 export function nextStep(call: ListedCall): string | null {
@@ -42,5 +51,7 @@ export function nextStep(call: ListedCall): string | null {
       return `It is left out of the usual reading, because it is too old for the validation or its previous call is no longer fetched. \`uv run signals-read ${call.ticker} --quarter ${call.fiscal_quarter}\` reads it.`;
     case "older_format":
       return "It was read, but the reading is stored in an older format. `uv run signals-read --redo` reads it again.";
+    default:
+      return "This page does not know the state the API gives for this call. Reload the page.";
   }
 }
