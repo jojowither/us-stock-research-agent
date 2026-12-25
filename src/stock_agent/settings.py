@@ -258,6 +258,25 @@ class Settings(DatabaseSettings, LangfuseKeys, ModelSettings):
         return missing[0] if len(missing) == 1 else None
 
 
+class ApiSettings(Settings):
+    """What the API needs: the CLI's settings, and the web page to serve, if any."""
+
+    web_dir: Path | None = None
+
+    @field_validator("web_dir", mode="before")
+    @classmethod
+    def blank_is_no_page(cls, value: object) -> object:
+        # Path("") is the current folder, which must not be served.
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("web_dir")
+    @classmethod
+    def must_hold_the_built_page(cls, value: Path | None) -> Path | None:
+        if value is not None and not (value / "index.html").is_file():
+            raise ValueError(f"no built page (index.html) in {value}")
+        return value
+
+
 def explain(problem: ErrorDetails) -> str:
     """One readable line for a settings validation problem."""
     message = problem["msg"].removeprefix("Value error, ")

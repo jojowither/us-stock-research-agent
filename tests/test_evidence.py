@@ -6,6 +6,7 @@ from earnings_signals.calls import Transcript, Turn
 from earnings_signals.evidence import (
     CallTexts,
     evidence_problems,
+    find_quote,
     with_checked_reader_fields,
     without_added_marks,
 )
@@ -66,6 +67,7 @@ def problems(*evidence: tuple[str, str], new: bool = True, texts: CallTexts = TE
 )
 def test_a_quote_may_differ_in_spaces_and_in_the_form_of_its_marks(quote):
     assert problems(("call", quote)) == []
+    assert find_quote(quote, CALL.turns) is not None
 
 
 @pytest.mark.parametrize(
@@ -132,7 +134,9 @@ def test_a_speaker_titled_elsewhere_in_the_call_needs_no_title_again():
     ids=["unseen-in-text", "unseen-in-quote", "lost-space-after-a-number"],
 )
 def test_unseen_characters_and_a_lost_space_do_not_matter(said, quote):
-    assert problems(("call", quote), texts=with_turns(turn("Pat", "CEO", said))) == []
+    texts = with_turns(turn("Pat", "CEO", said))
+    assert problems(("call", quote), texts=texts) == []
+    assert find_quote(quote, texts.call.turns) is not None
 
 
 def test_a_quote_never_starts_inside_a_number():
@@ -229,3 +233,34 @@ def test_an_earlier_outlook_is_the_companys_own_words(source, quote, kept):
 
     assert checked.earlier_outlook == (earlier if kept else None)
     assert refused == (0 if kept else 1)
+
+
+@pytest.mark.parametrize(
+    ("said", "quote", "words"),
+    [
+        (SAID, PLAIN, range(0, 10)),
+        (SAID, "two large customers moved 10,000 units...", range(4, 10)),
+        # Marks that stand alone, or that nobody sees, move no word.
+        (
+            "So - \u2014 yes. Cus\u00adtomers \u200b are leaving us now.",
+            "are leaving us",
+            range(6, 9),
+        ),
+        ("We lost 1.5 million units. Then 5 million units.", "5 million units.", range(6, 9)),
+    ],
+)
+def test_a_quote_is_placed_by_the_words_of_the_text_as_stored(said, quote, words):
+    place = find_quote(quote, [turn("Pat", "CEO", "Welcome."), turn("Pat", "CEO", said)])
+
+    assert place is not None
+    assert (place.turn, place.words) == (1, words)
+
+
+def test_a_quote_is_placed_where_management_says_it_not_an_analyst():
+    turns = [turn("Kim", "Equity Analyst", STATEMENT), turn("Pat", "CEO", f"Yes. {STATEMENT}")]
+
+    place = find_quote(STATEMENT, turns)
+
+    assert place is not None
+    assert (place.turn, place.words) == (1, range(1, 7))
+    assert find_quote(STATEMENT, turns[:1]) is None
