@@ -651,7 +651,7 @@ export interface components {
         HandCheck: {
             /**
              * Calls
-             * @description Calls a person judged before seeing the model's signals. They were not chosen at random: every flagged call is sought out.
+             * @description Calls a person judged before seeing the model's signals. They were not chosen at random: the first ones hold every call that was flagged then.
              */
             calls: number;
             /**
