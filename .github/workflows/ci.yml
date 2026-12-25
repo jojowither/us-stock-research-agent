@@ -143,6 +143,7 @@ jobs:
           docker run -d --name ui -p 8501:8501 stock-agent-ui
           retry=(--silent --show-error --retry 30 --retry-delay 1 --retry-all-errors)
           curl "${retry[@]}" --fail http://localhost:8000/openapi.json > /dev/null
+          curl --silent --show-error --fail http://localhost:8000/ | grep --quiet '<div id="root">'
           curl "${retry[@]}" --fail http://localhost:8501/_stcore/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/health)" = 503
 
