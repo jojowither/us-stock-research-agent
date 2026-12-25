@@ -1,0 +1,265 @@
+"""Which calls the API lists, when and with what each was read, and what its release says."""
+
+import os
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import psycopg
+import pytest
+from signals_api_fixtures import READ_AT, get
+
+from earnings_signals import store
+from earnings_signals.readings import instructions_hash
+from earnings_signals.release_reading import Amount, Outlook, RevenueAmount, RevenueRange
+from earnings_signals.signals import VALIDATED_MODEL, Guidance, SignalKind
+from stock_agent.db import Company
+
+DELAY, TONE = SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE
+
+
+def listed(quarters: str) -> dict:
+    return get(f"/signals/calls?group=validation&quarters={quarters}").json()
+
+
+def names(quarters: str) -> list[tuple[str, str]]:
+    return [(c["ticker"], c["fiscal_quarter"]) for c in listed(quarters)["calls"]]
+
+
+@pytest.fixture
+def quarters(save, announce):
+    """AMD flagged two quarters ago, and its newest call not read; INTC never flagged."""
+    save("AMD", 2, "2026Q1", date(2026, 5, 5), DELAY)
+    save("AMD", 2, "2026Q2", date(2026, 8, 4), TONE)
+    announce("AMD", 2, {"2026Q3": datetime(2026, 11, 3, 21, tzinfo=UTC)})
+    save("INTC", 3, "2026Q2", date(2026, 7, 23))
+    save("INTC", 3, "2026Q3", date(2026, 10, 22), TONE)
+
+
+def test_the_newest_calls_are_listed_unless_told_otherwise(quarters):
+    assert names("newest") == [("AMD", "2026Q3"), ("INTC", "2026Q3")]
+    assert get("/signals/calls?group=validation").json() == listed("newest")
+
+
+def test_every_read_quarter_is_listed_newest_announcement_first(quarters):
+    assert names("read") == [
+        ("INTC", "2026Q3"),
+        ("AMD", "2026Q2"),
+        ("INTC", "2026Q2"),
+        ("AMD", "2026Q1"),
+    ]
+    assert {c["state"] for c in listed("read")["calls"]} == {"read"}
+
+
+def test_a_flagged_call_stays_listed_after_newer_ones(quarters):
+    assert names("flagged") == [("AMD", "2026Q1")]
+
+
+def test_the_progress_is_about_the_newest_calls_whichever_are_listed(quarters):
+    bodies = [listed(choice) for choice in ("newest", "read", "flagged")]
+
+    assert [body["quarters"] for body in bodies] == ["newest", "read", "flagged"]
+    assert bodies[0]["industries"] == bodies[1]["industries"] == bodies[2]["industries"]
+    # Only INTC's newest call is read.
+    chips = bodies[0]["industries"][0]
+    assert chips["companies"] - chips["unread"] == 1
+
+
+def test_a_call_says_whether_the_quarter_before_was_flagged(quarters):
+    found = {(c["ticker"], c["fiscal_quarter"]): c for c in listed("read")["calls"]}
+
+    previous = {key: (c["previous_score"], c["previous_flagged"]) for key, c in found.items()}
+    assert previous == {
+        ("AMD", "2026Q1"): (None, None),
+        ("AMD", "2026Q2"): (2, True),
+        ("INTC", "2026Q2"): (None, None),
+        ("INTC", "2026Q3"): (0, False),
+    }
+
+
+def test_an_unknown_choice_of_quarters_is_refused(earnings_database):
+    assert get("/signals/calls?group=validation&quarters=all").status_code == 422
+
+
+@pytest.fixture
+def stored_call(earnings_database, reading, announcement):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_reading(conn, 1, reading, READ_AT)
+        store.save_announcement(conn, 1, announcement)
+
+
+@pytest.fixture
+def reading(reading, announcement):
+    """Made with the release that is stored."""
+    return reading.model_copy(update={"release_accession": announcement.accession_number})
+
+
+def both() -> list[dict]:
+    """NVDA's call from the list and from the Company's own answer."""
+    return [listed("newest")["calls"][0], get("/signals/calls/NVDA").json()[0]]
+
+
+DEADLINE = datetime(2026, 11, 18, 21, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("read_at", "in_time"),
+    [
+        (DEADLINE - timedelta(microseconds=1), True),
+        (DEADLINE, False),
+        # Before the announcement: a data error, never In Time.
+        (datetime(2026, 11, 17, 21, 19, tzinfo=UTC), False),
+    ],
+)
+def test_a_read_call_says_when_and_with_what_it_was_read(stored_call, reading, read_at, in_time):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_reading(conn, 1, reading, read_at)
+
+    for call in both():
+        assert datetime.fromisoformat(call["read_at"]) == read_at
+        assert call["in_time"] is in_time
+        assert (call["model"], call["instructions_hash"]) == ("test-model", "test")
+
+
+def test_without_a_known_deadline_nobody_knows_whether_it_was_in_time(
+    earnings_database, reading, announcement
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_reading(conn, 1, reading, READ_AT)
+    assert [call["in_time"] for call in both()] == [None, None]
+
+    # Dated by its 10-Q, which can come weeks after the news.
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announcement.model_copy(update={"release_text": ""}))
+    assert [call["in_time"] for call in both()] == [None, None]
+
+
+def test_an_unread_call_was_not_read_in_or_out_of_time(announce):
+    announce("AMD", 2, {"2026Q3": READ_AT})
+
+    (call,) = listed("newest")["calls"]
+
+    for name in ("read_at", "in_time", "model", "instructions_hash"):
+        assert call[name] is None
+
+
+NOTHING_READ = {
+    "read_at": None,
+    "next_quarter": None,
+    "year": None,
+    "next_quarter_change": None,
+    "revenue": None,
+    "eps_gaap": None,
+    "eps_non_gaap": None,
+    "eps_basis": "not_known",
+    "refused": [],
+}
+
+
+def test_without_a_release_reading_only_the_call_readings_outlook_is_known(stored_call, reading):
+    assert [call["release"] for call in both()] == [NOTHING_READ | {"outlook": "maintained"}] * 2
+
+    none = reading.model_copy(update={"release_guidance": Guidance.NONE})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_reading(conn, 1, none, READ_AT)
+    # Never "none": the release may give one for a new period.
+    assert [call["release"]["outlook"] for call in both()] == ["not_known"] * 2
+
+
+def test_a_release_reading_shows_a_new_period_outlook_and_the_companys_eps(
+    stored_call, reading, release_reading, eps_result
+):
+    first = release_reading.model_copy(
+        update={
+            "gives_outlook": True,
+            "revenue": RevenueAmount(value=Decimal(100), quote="Made up."),
+            "eps_gaap": Amount(value=Decimal("1.10"), quote="Made up."),
+            "next_quarter": Outlook(
+                period="2027Q4",
+                revenue=RevenueRange(low=Decimal(80), high=Decimal(100), quote="Made up."),
+            ),
+        }
+    )
+    none = reading.model_copy(update={"release_guidance": Guidance.NONE})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_reading(conn, 1, none, READ_AT)
+        store.save_eps_results(conn, 1, [eps_result])
+        store.save_release_reading(conn, 1, first)
+
+    for call in both():
+        release = call["release"]
+        assert (release["outlook"], release["eps_basis"]) == ("new_period", "gaap")
+        assert release["next_quarter_change"] == pytest.approx(-10)
+        assert release["next_quarter"]["revenue"]["low"] == "80"
+        assert release["revenue"] == {"value": "100", "quote": "Made up."}
+
+    # Read without the release, so the Call Reading's "none" says nothing about it.
+    alone = none.model_copy(update={"had_release": False})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_reading(conn, 1, alone, READ_AT)
+    assert [call["release"]["outlook"] for call in both()] == ["not_known"] * 2
+
+
+def test_a_corrected_release_puts_its_release_reading_out_of_date(
+    stored_call, announcement, release_reading
+):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, release_reading)
+    assert None not in [call["release"]["read_at"] for call in both()]
+
+    corrected = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_announcement(conn, 1, corrected)
+
+    assert [call["release"]["read_at"] for call in both()] == [None, None]
+
+
+def test_a_call_reading_of_a_release_replaced_since_says_nothing_about_the_new_one(
+    stored_call, announcement, release_reading
+):
+    corrected = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_announcement(conn, 1, corrected)
+    assert [call["release"]["outlook"] for call in both()] == ["not_known"] * 2
+
+    new = release_reading.model_copy(update={"release_accession": corrected.accession_number})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, new)
+    assert [call["release"]["outlook"] for call in both()] == ["none"] * 2
+
+
+def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_database):
+    body = listed("newest")
+    assert body["looked_for"] == [
+        "guidance_cut",
+        "cautious_tone",
+        "customer_delay",
+        "milestone_delay",
+        "funding_pressure",
+    ]
+    assert body["hand_check"] is None
+
+    check = store.HandCheck(calls=20, missed=3, checked_at=READ_AT)
+    with psycopg.connect(earnings_database) as conn:
+        store.save_hand_check(conn, VALIDATED_MODEL, "other", check)
+    # It is about readings made under other instructions.
+    assert listed("newest")["hand_check"] is None
+
+    with psycopg.connect(earnings_database) as conn:
+        store.save_hand_check(conn, VALIDATED_MODEL, instructions_hash(), check)
+    found = listed("newest")["hand_check"]
+    assert (found["calls"], found["missed"]) == (20, 3)
+
+
+def test_a_database_from_before_release_readings_still_serves_its_calls(stored_call):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("DROP TABLE earnings.release_readings, earnings.hand_checks")
+
+    assert [call["release"]["read_at"] for call in both()] == [None, None]
+
+
+def test_a_reading_under_an_old_ticker_keeps_its_release(stored_call, release_reading):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, release_reading.model_copy(update={"ticker": "OLDT"}))
+        store.add_company(conn, Company(cik=1, ticker="NVDA", name="Renamed (made up)"))
+
+    assert None not in [call["release"]["read_at"] for call in both()]

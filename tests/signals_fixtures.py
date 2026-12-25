@@ -8,6 +8,7 @@ import pytest
 
 from earnings_signals import store
 from earnings_signals.calls import Announcement, EpsResult, Transcript, Turn
+from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.signals import (
     CallReading,
     CallSignal,
@@ -81,6 +82,20 @@ def reading() -> CallReading:
         instructions_hash="test",
         had_previous_call=True,
         had_release=True,
+    )
+
+
+@pytest.fixture
+def release_reading() -> ReleaseReading:
+    """Of `announcement`'s release: no figure found, and no outlook."""
+    return ReleaseReading(
+        ticker="NVDA",
+        fiscal_quarter="2027Q3",
+        gives_outlook=False,
+        model="test-model",
+        instructions_hash="test",
+        release_accession="0000000001-26-000001",
+        read_at=datetime(2026, 12, 1, tzinfo=UTC),
     )
 
 

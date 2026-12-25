@@ -22,10 +22,13 @@ from test_call_ingestion import (
     source,
 )
 from test_reading import FakeGemini, found
+from test_release_reader import figures
 
 from earnings_signals import store, update
 from earnings_signals.calls import Announcement
 from earnings_signals.reading import reader
+from earnings_signals.release_reader import release_reader
+from earnings_signals.release_reading import ReleaseReading
 from stock_agent.db import Company
 from stock_agent.ingestion import COMPANY_TICKERS_URL
 
@@ -43,6 +46,12 @@ def gemini(monkeypatch) -> FakeGemini:
 
 
 @pytest.fixture
+def release_gemini() -> FakeGemini:
+    """Answers for the Release Readings."""
+    return FakeGemini(figures())
+
+
+@pytest.fixture
 def backups(monkeypatch, tmp_path) -> Path:
     folder = tmp_path / "backups"
     folder.mkdir()
@@ -55,7 +64,7 @@ def backup_name(moment: datetime) -> str:
 
 
 @pytest.fixture
-def run(empty_database, sec, source, gemini, backups, monkeypatch):
+def run(empty_database, sec, source, gemini, release_gemini, backups, monkeypatch):
     """Run the command with only NVDA and AMD in the groups."""
     listed = {"validation": ["NVDA", "AMD"], "watch": []}
     for module in ("announcement_ingestion", "call_ingestion", "update"):
@@ -72,7 +81,11 @@ def run(empty_database, sec, source, gemini, backups, monkeypatch):
         source.new_run()
         sec.requests.clear()
         gemini.requests.clear()
-        with reader.override(model=FunctionModel(gemini.respond)):
+        release_gemini.requests.clear()
+        with (
+            reader.override(model=FunctionModel(gemini.respond)),
+            release_reader.override(model=FunctionModel(release_gemini.respond)),
+        ):
             return update.main(
                 list(argv),
                 sec_transport=httpx.MockTransport(sec),
@@ -95,6 +108,54 @@ def asked_nothing(sec: FakeSec, source: FakeAlphaVantage, gemini: FakeGemini) ->
     return not (sec.requests or source.asked or gemini.requests)
 
 
+def release_readings(database: str) -> dict[str, ReleaseReading | None]:
+    with psycopg.connect(database) as conn:
+        return dict(store.find_release_readings(conn, "NVDA"))
+
+
+def test_a_run_reads_the_releases_too_and_no_release_twice(
+    run, sec, gemini, release_gemini, empty_database, capsys
+):
+    assert run() == 0
+
+    assert sorted(release_readings(empty_database)) == ["2027Q2", "2027Q3"]
+    assert all("<release>" in prompt for prompt in release_gemini.requests)
+    out = capsys.readouterr().out
+    assert "Read 2 of 2 releases, 0 failed, 0 not started." in out
+
+    assert run(now=NOW + timedelta(hours=1)) == 0
+
+    assert gemini.requests == release_gemini.requests == []
+
+
+def test_calls_read_before_release_readings_existed_get_theirs(
+    run, gemini, release_gemini, empty_database
+):
+    assert run() == 0
+    # As a database looks that was made by an older version.
+    with psycopg.connect(empty_database) as conn:
+        conn.execute("DROP TABLE earnings.release_readings")
+
+    assert run("--limit", "1", now=NOW + timedelta(hours=1)) == 0
+
+    assert gemini.requests == []
+    assert list(release_readings(empty_database)) == ["2027Q3"]
+
+
+def test_a_failed_release_fails_the_run_and_costs_no_call_reading(
+    run, release_gemini, empty_database, capsys
+):
+    release_gemini.answers = [ModelHTTPError(400, "test")]
+
+    assert run() == 1
+
+    assert sorted(reading_times(empty_database)) == ["2027Q2", "2027Q3"]
+    assert release_readings(empty_database) == {}
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1].startswith("NVDA 2027Q3: read in time; ")
+    assert "signals-update: NVDA 2027Q3 release: " in captured.err
+
+
 def test_one_run_takes_a_new_announcement_to_a_reading_in_time(run, empty_database, source, capsys):
     assert run() == 0
 
@@ -105,7 +166,8 @@ def test_one_run_takes_a_new_announcement_to_a_reading_in_time(run, empty_databa
     lines = captured.out.splitlines()
     assert lines[0] == "NVDA: stored 2027Q3, 2027Q2"
     # The cost is known before the first call is read.
-    [estimate] = [i for i, line in enumerate(lines) if line.startswith("About ")]
+    # The calls' and the releases'.
+    [estimate, _] = [i for i, line in enumerate(lines) if line.startswith("About ")]
     [read] = [i for i, line in enumerate(lines) if line == "NVDA 2027Q3: no signals"]
     assert "about USD 0." in lines[estimate]
     assert estimate < read
@@ -221,7 +283,13 @@ def _rows(database: str) -> dict[str, list]:
     with psycopg.connect(database) as conn:
         return {
             table: conn.execute(f"SELECT * FROM earnings.{table} ORDER BY 1, 2").fetchall()  # type: ignore[arg-type]
-            for table in ("announcements", "transcripts", "source_requests", "readings")
+            for table in (
+                "announcements",
+                "transcripts",
+                "source_requests",
+                "readings",
+                "release_readings",
+            )
         }
 
 
@@ -394,7 +462,7 @@ def test_a_transcript_found_after_the_deadline_still_says_how_long_it_took(run, 
         late,
         "No new calls: none that was announced can still be read in time.",
     ]
-    # The other calls were announced months ago: when theirs came says nothing.
+    # The other transcripts were found by the first run.
     assert len([line for line in out if "transcript found" in line]) == 1
 
     assert run(now=ANNOUNCED + timedelta(hours=80)) == 0
@@ -422,12 +490,21 @@ def test_a_failed_request_is_not_called_not_asked_for(run, source, capsys, answe
     assert "waits for its transcript, not there yet" in capsys.readouterr().out
 
 
-def test_only_a_recent_calls_transcript_says_how_long_it_took(run, capsys):
-    # The first run of all finds the transcripts of 2027Q3 and of 2027Q2, announced in August.
-    assert run(now=DEADLINE) == 0
+def test_a_transcript_is_told_of_for_60_days_and_then_only_counted(run, source, capsys):
+    def told(now: datetime) -> list[str]:
+        assert run(now=now) == 0
+        return [line for line in capsys.readouterr().out.splitlines() if " found " in line]
 
-    lines = [line for line in capsys.readouterr().out.splitlines() if "transcript found" in line]
-    assert lines == ["NVDA 2027Q3: transcript found within 24 hours, after its deadline"]
+    source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
+    # The second quarter was announced on 2026-08-26, 83 days before the third.
+    assert told(ANNOUNCED + timedelta(days=32)) == [
+        "1 transcript found of calls announced over 60 days ago"
+    ]
+    source.answers.clear()
+
+    assert told(ANNOUNCED + timedelta(days=35)) == [
+        "NVDA 2027Q3: transcript found within 840 hours, after its deadline"
+    ]
 
 
 def test_a_request_that_fails_after_an_answered_one_is_what_is_told(run, source, capsys):
@@ -452,7 +529,7 @@ def test_a_quarter_dated_by_its_10_q_has_no_line(run, sec, empty_database, capsy
     out = capsys.readouterr().out
     assert "2027Q3 (no release, dated by its 10-Q)" in out
     assert out.splitlines()[-1].startswith("No new calls: ")
-    assert "transcript found" not in out
+    assert "2027Q3: transcript found" not in out
 
 
 def test_a_transcript_the_days_requests_do_not_reach_is_not_asked_for_yet(
@@ -579,7 +656,7 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
 
     assert sec.requests
     captured = capsys.readouterr()
-    assert captured.out.startswith("Backed up 10 tables, ")
+    assert captured.out.startswith("Backed up 13 tables, ")
     # The stand-in, of the same day.
     assert captured.err == (
         f"signals-update: old backups that cannot be read were kept: {backup_name(NOW)}\n"

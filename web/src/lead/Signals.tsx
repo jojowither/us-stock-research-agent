@@ -17,7 +17,7 @@ const MAX_QUOTE_LENGTH = 320;
 const LONG_QUOTE = 180;
 const SHORTENED = " … (shortened)";
 
-function shorten(quote: string): string {
+export function shorten(quote: string): string {
   const text = quote.trim().replace(/\s+/g, " ");
   if (text.length <= MAX_QUOTE_LENGTH) return text;
   const room = MAX_QUOTE_LENGTH - SHORTENED.length;

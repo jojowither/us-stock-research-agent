@@ -1,16 +1,18 @@
-"""The three Checks on made-up measured calls, with results worked out by hand."""
+"""The Checks on made-up measured calls, with results worked out by hand."""
 
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from earnings_signals.checks import check_results
+from earnings_signals.release_numbers import OutlookState
 from earnings_signals.signals import Guidance
 from earnings_signals.validation_report import (
     CallResult,
     Check,
     CheckResult,
     HorizonReturn,
+    PeerReturn,
     Rule,
     Weeks,
 )
@@ -50,11 +52,16 @@ def call(
         signals=[],
         eps=None,
         release_guidance=Guidance.NONE,
+        outlook=OutlookState.NEW_PERIOD,
+        next_quarter_change=None,
+        release_eps=None,
         # Of the opposite sign, so reading it instead of the one against Peers would show.
         reaction=-reaction,
         reaction_vs_peers=reaction,
         caution_score=0,
         avoided_by=avoided_by,
+        avoided_with_new_period_outlook=None,
+        avoided_with_release_eps=None,
         read_at=announced_at,
         in_time=True,
         opening_gap=None,
@@ -98,7 +105,7 @@ def by_check(calls: list[CallResult]) -> dict[Check, CheckResult]:
 def test_each_check_changes_one_thing_about_the_main_question():
     found = by_check([call for week in range(5) for call in one_week(week)])
 
-    assert [result.calls for result in found.values()] == [20, 20, 20]
+    assert [result.calls for result in found.values()] == [20, 20, 20, 0, 0]
     # Baseline: kept 3, -3, -3 (mean -1) against -5, spread 4. Combined: 3 against -11/3, 20/3.
     without = found[Check.WITHOUT_ANNOUNCING_PEERS].improvement
     assert without.newly_avoided == 10
@@ -138,13 +145,57 @@ def test_a_call_a_check_cannot_measure_drops_out_of_that_check_alone():
         Check.REACTION_ONLY: 4,
         Check.WITHOUT_ANNOUNCING_PEERS: 3,
         Check.BETA_ADJUSTED: 2,
+        Check.NEW_PERIOD_OUTLOOK: 0,
+        Check.RELEASE_EPS: 0,
     }
     # Kept 3, -3 (mean 0) against -5, spread 5. Combined: 3 against -4, spread 7.
     without = found[Check.WITHOUT_ANNOUNCING_PEERS].improvement
     assert without.spread_change == pytest.approx(2)
 
 
+def test_a_check_counts_the_calls_that_used_what_it_changes():
+    peer = PeerReturn(ticker="AMD", percent=1, announced=False)
+    alone, beside = one_week(0)[:2]
+    alone = alone.model_copy(update={"peers": [peer]})
+    beside = beside.model_copy(update={"peers": [peer.model_copy(update={"announced": True})]})
+
+    found = by_check([alone, beside])
+
+    # A Peers' mean without announcing Peers is the same mean when none announced.
+    assert [result.used for result in found.values()] == [2, 1, 2, 0, 0]
+    assert by_check([alone])[Check.WITHOUT_ANNOUNCING_PEERS].used == 0
+
+
 def test_without_any_call_the_checks_say_nothing():
     for result in by_check([]).values():
-        assert (result.calls, result.improvement.newly_avoided) == (0, 0)
+        assert (result.calls, result.used, result.improvement.newly_avoided) == (0, 0, 0)
         assert result.improvement.spread_change is None
+
+
+@pytest.mark.parametrize(
+    ("check", "field"),
+    [
+        (Check.NEW_PERIOD_OUTLOOK, "avoided_with_new_period_outlook"),
+        (Check.RELEASE_EPS, "avoided_with_release_eps"),
+    ],
+)
+def test_a_check_on_the_release_changes_what_the_baseline_avoids_and_nothing_else(check, field):
+    # Main returns -4, 2, -2, -2; the signals avoid the last two. One call is not known.
+    calls = [
+        call.model_copy(update={field: avoids})
+        for call, avoids in zip(one_week(0), (False, False, True, None), strict=True)
+    ]
+
+    found = by_check(calls)
+
+    assert found[check].calls == 3
+    # The third is avoided already, so the signals add nothing.
+    assert found[check].improvement.newly_avoided == 0
+    others = {Check.NEW_PERIOD_OUTLOOK, Check.RELEASE_EPS} - {check}
+    assert [found[other].calls for other in others] == [0]
+
+    calls[2] = calls[2].model_copy(update={field: False})
+    calls[0] = calls[0].model_copy(update={field: True})
+    changed = by_check(calls)[check].improvement
+    # Kept 2, -2 (mean 0) against -4, spread 4. Combined: 2 against -4, -2 (mean -3), spread 5.
+    assert (changed.newly_avoided, changed.spread_change) == (1, pytest.approx(1))

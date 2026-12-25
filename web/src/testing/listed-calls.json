@@ -1,5 +1,6 @@
 {
   "group": "watch",
+  "quarters": "newest",
   "industries": [
     {
       "industry": "evtol",
@@ -34,6 +35,14 @@
     "funding_pressure": 2,
     "cautious_tone": 1
   },
+  "looked_for": [
+    "guidance_cut",
+    "cautious_tone",
+    "customer_delay",
+    "milestone_delay",
+    "funding_pressure"
+  ],
+  "hand_check": null,
   "unreadable": 1,
   "calls": [
     {
@@ -113,7 +122,18 @@
           "earlier_outlook": null
         }
       ],
+      "read_at": "2027-02-03T10:00:00Z",
+      "in_time": false,
+      "model": "made-up-model",
+      "instructions_hash": "made-up",
       "previous_score": 0,
+      "previous_flagged": false,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": {
           "reported": "1.10",
@@ -124,11 +144,21 @@
         "deadline": "2027-01-28T16:00:00-05:00",
         "reaction": -10.0,
         "reaction_vs_peers": -0.0,
+        "reaction_vs_watch_group": null,
+        "reaction_days": 1,
+        "opening_gap": -7.5,
         "reported_earlier": false,
         "trading_cost": {
           "percent": 0.2551957,
           "share_of_volume": 1.0
         }
+      },
+      "release": {
+        "outlook": "new_period",
+        "next_quarter_change": -4.25,
+        "eps_basis": "gaap",
+        "refused": [],
+        "read_at": "2027-02-03T10:05:00Z"
       }
     },
     {
@@ -142,7 +172,18 @@
       "caution_score": 0,
       "flagged": false,
       "signals": [],
+      "read_at": "2026-07-29T19:59:59.123456Z",
+      "in_time": true,
+      "model": "made-up-model",
+      "instructions_hash": "made-up",
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": {
           "reported": "-0.05",
@@ -152,12 +193,22 @@
         "entry_day": "2026-07-29",
         "deadline": "2026-07-29T16:00:00-04:00",
         "reaction": 3.0000000000000004,
-        "reaction_vs_peers": 5e-5,
+        "reaction_vs_peers": null,
+        "reaction_vs_watch_group": 5e-5,
+        "reaction_days": 2,
+        "opening_gap": -0.0,
         "reported_earlier": true,
         "trading_cost": {
           "percent": 12.5,
           "share_of_volume": 123456.0
         }
+      },
+      "release": {
+        "outlook": "none",
+        "next_quarter_change": null,
+        "eps_basis": "neither",
+        "refused": [],
+        "read_at": "2026-07-29T19:59:59Z"
       }
     },
     {
@@ -171,7 +222,18 @@
       "caution_score": null,
       "flagged": null,
       "signals": null,
+      "read_at": null,
+      "in_time": null,
+      "model": null,
+      "instructions_hash": null,
       "previous_score": 3,
+      "previous_flagged": true,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -179,8 +241,18 @@
         "deadline": "2027-01-28T16:00:00-05:00",
         "reaction": null,
         "reaction_vs_peers": null,
+        "reaction_vs_watch_group": null,
+        "reaction_days": null,
+        "opening_gap": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "next_quarter_change": 12.0,
+        "eps_basis": "not_known",
+        "refused": [],
+        "read_at": "2026-07-29T19:59:59Z"
       }
     },
     {
@@ -194,7 +266,18 @@
       "caution_score": null,
       "flagged": null,
       "signals": null,
+      "read_at": null,
+      "in_time": null,
+      "model": null,
+      "instructions_hash": null,
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -202,8 +285,17 @@
         "deadline": null,
         "reaction": null,
         "reaction_vs_peers": null,
+        "reaction_vs_watch_group": null,
+        "reaction_days": null,
+        "opening_gap": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "next_quarter_change": null,
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -217,7 +309,18 @@
       "caution_score": null,
       "flagged": null,
       "signals": null,
+      "read_at": null,
+      "in_time": null,
+      "model": null,
+      "instructions_hash": null,
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -225,8 +328,17 @@
         "deadline": null,
         "reaction": null,
         "reaction_vs_peers": null,
+        "reaction_vs_watch_group": null,
+        "reaction_days": null,
+        "opening_gap": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "next_quarter_change": null,
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -240,7 +352,18 @@
       "caution_score": null,
       "flagged": null,
       "signals": null,
+      "read_at": null,
+      "in_time": null,
+      "model": null,
+      "instructions_hash": null,
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -248,8 +371,17 @@
         "deadline": null,
         "reaction": null,
         "reaction_vs_peers": null,
+        "reaction_vs_watch_group": null,
+        "reaction_days": null,
+        "opening_gap": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "next_quarter_change": null,
+        "eps_basis": "not_known",
+        "refused": []
       }
     },
     {
@@ -277,7 +409,18 @@
           "earlier_outlook": null
         }
       ],
+      "read_at": "2027-02-03T10:00:00Z",
+      "in_time": null,
+      "model": "made-up-model",
+      "instructions_hash": "made-up",
       "previous_score": null,
+      "previous_flagged": null,
+      "transcript_requests": {
+        "answered": 1,
+        "last_answered_at": "2027-02-02T10:00:00Z",
+        "failed": 0,
+        "last_failed_at": null
+      },
       "published": {
         "eps": null,
         "reaction_from": null,
@@ -285,8 +428,17 @@
         "deadline": null,
         "reaction": null,
         "reaction_vs_peers": null,
+        "reaction_vs_watch_group": null,
+        "reaction_days": null,
+        "opening_gap": null,
         "reported_earlier": false,
         "trading_cost": null
+      },
+      "release": {
+        "outlook": "not_known",
+        "next_quarter_change": null,
+        "eps_basis": "not_known",
+        "refused": []
       }
     }
   ]

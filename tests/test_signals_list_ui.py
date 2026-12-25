@@ -7,14 +7,14 @@ import io
 from datetime import date
 
 import pytest
-from test_signals_ui import APP, SIGNALS, api, call, listing, open_page, published, signal, words
-
-# The stand-in API is a fixture; a second use of the name is the parameter.
-__all__ = ["api"]
+from test_signals_ui import call, listing, published, signal
+from ui_fixtures import APP, SIGNALS, open_page, words
 
 
 def unread(ticker="AMD", quarter="2026Q3", state="waiting_for_transcript", **changes) -> dict:
-    nothing = {"caution_score": None, "flagged": None, "signals": None}
+    nothing = dict.fromkeys(
+        ("caution_score", "flagged", "signals", "read_at", "in_time", "model", "instructions_hash")
+    )
     return call(ticker, quarter) | nothing | {"state": state, "previous_score": 2} | changes
 
 
@@ -44,8 +44,13 @@ def test_an_unread_call_is_listed_with_its_state_and_no_score(api):
             "the transcript or the announcement of the previous fiscal quarter",
             "`uv run signals-update`",
         ),
+        ("not_asked_yet", "has not been asked for yet", "`uv run signals-update`"),
         ("waiting_for_transcript", "It waits for its transcript", "`uv run signals-update`"),
-        ("no_transcript_expected", "No transcript is expected any more", ""),
+        (
+            "no_transcript_expected",
+            "after at least two empty answers, the last of them 30 days",
+            "",
+        ),
         ("left_out", "left out", "`uv run signals-read AMD --quarter 2026Q3`"),
         ("older_format", "older format", "`uv run signals-read --redo`"),
     ],
@@ -154,10 +159,11 @@ def test_the_csv_has_plain_values_and_empty_cells(monkeypatch):
     monkeypatch.syspath_prepend(APP.parent)
     listed_calls = importlib.import_module("listed_calls")
     nothing = dict.fromkeys(published()) | {"reported_earlier": False}
+    unknown = {"outlook": "not_known", "next_quarter_change": None, "eps_basis": "not_known"}
     calls = [
         call(signals=[signal(), signal("cautious_tone", False)], name="Chipco, Inc."),
         call("TXN", score=0, signals=[], previous_score=1),
-        unread(announced_at=None, previous_score=None, published=nothing),
+        unread(announced_at=None, previous_score=None, published=nothing, release=unknown),
     ]
 
     text = listed_calls.as_csv([listed_calls.parse_listed_call(c) for c in calls], 1_000_000)
@@ -186,6 +192,16 @@ def test_the_csv_has_plain_values_and_empty_cells(monkeypatch):
         "position_usd": "1000000",
         "cost_percent": "0.2551957",
         "position_percent_of_volume": "1.0",
+        "read_at": "2026-11-24T05:00:00-05:00",
+        "in_time": "False",
+        "model": "made-up-model",
+        "instructions_hash": "made-up",
+        "reaction_days": "1",
+        "opening_gap_percent": "-7.5",
+        "reaction_vs_watch_group_percent": "",
+        "outlook": "new_period",
+        "next_quarter_change_percent": "-4.25",
+        "eps_basis": "neither",
     }
     # A read call without a signal is not one whose signals are not known.
     assert (txn["caution_score"], txn["new_signals"], txn["previous_score"]) == ("0", "none", "1")

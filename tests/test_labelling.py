@@ -450,6 +450,36 @@ def test_an_exported_sheet_scores_as_unlabelled(stored_readings, sheet, capfd):
 
     assert main(["score"], labels=sheet) == 0
     assert "Still unlabelled: 2 of 2 entries" in capfd.readouterr().out
+    # Nothing was checked, which is not the same as nothing missed.
+    with psycopg.connect(stored_readings) as conn:
+        assert store.find_hand_check(conn, "test-model", "test") is None
+
+
+def test_score_keeps_what_was_missed_in_the_finished_calls(
+    scored_readings, earnings_database, sheet
+):
+    write(
+        sheet,
+        entry("2027Q1", labelled("customer_delay", "yes", "yes")),
+        entry(
+            "2027Q2",
+            labelled("customer_delay", "yes", "no"),
+            missed="[guidance_cut, cautious_tone, guidance_cut]",
+        ),
+        # Not finished, so what it lacks is not known yet.
+        entry("2028Q1", labelled("cautious_tone", "yes", ""), missed="[guidance_cut]"),
+        entry("2028Q2", checked=""),
+    )
+    # As before the first run of an Ingestion that knows the table.
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute("DROP TABLE earnings.hand_checks")
+
+    assert main(["score"], labels=sheet) == 0
+
+    with psycopg.connect(earnings_database) as conn:
+        found = store.find_hand_check(conn, "test-model", "test")
+    assert found is not None
+    assert (found.calls, found.missed) == (2, 2)
 
 
 @pytest.mark.parametrize(
@@ -488,3 +518,47 @@ def test_a_bad_value_is_one_line_that_quotes_no_transcript(content, expected, sh
     line = error_line(capfd)
     assert expected in line
     assert DELAY_QUOTE not in line
+
+
+def test_a_score_that_cannot_be_kept_is_still_printed(
+    scored_readings, earnings_database, sheet, capfd
+):
+    write(sheet, entry("2027Q1", labelled("customer_delay", "yes", "yes")))
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute("ALTER TABLE earnings.hand_checks RENAME COLUMN missed TO other")
+
+    assert main(["score"], labels=sheet) == 1
+
+    captured = capfd.readouterr()
+    assert "customer_delay: precision 1/1 (100%)" in captured.out
+    (line,) = captured.err.splitlines()
+    assert line.startswith("signals-label: the score could not be stored for the page (")
+
+
+def test_a_smaller_hand_check_does_not_replace_a_larger_one(
+    scored_readings, earnings_database, sheet, capfd
+):
+    def found() -> tuple[int, int]:
+        with psycopg.connect(earnings_database) as conn:
+            check = store.find_hand_check(conn, "test-model", "test")
+        assert check is not None
+        return check.calls, check.missed
+
+    first = entry("2027Q1", labelled("customer_delay", "yes", "yes"))
+    second = entry("2027Q2", labelled("customer_delay", "yes", "yes"), missed="[guidance_cut]")
+    write(sheet, first, second)
+    assert main(["score"], labels=sheet) == 0
+    assert "kept" not in capfd.readouterr().out
+
+    write(sheet, first)
+    assert main(["score"], labels=sheet) == 0
+    assert found() == (2, 1)
+    assert (
+        "The page keeps the earlier hand check of 2 calls, since this sheet has only 1 finished"
+        in capfd.readouterr().out
+    )
+
+    # As many calls, so the answers were corrected.
+    write(sheet, first, entry("2027Q2", labelled("customer_delay", "yes", "yes")))
+    assert main(["score"], labels=sheet) == 0
+    assert found() == (2, 0)

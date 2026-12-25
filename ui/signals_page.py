@@ -39,10 +39,12 @@ NEXT_STEPS = {
     "waiting_for_previous_transcript": "It waits for the transcript or the announcement of the "
     "previous fiscal quarter, which shows what is new in this one. `uv run signals-update` looks "
     "for it.",
+    "not_asked_yet": "Its transcript has not been asked for yet: the source answers only 25 "
+    "requests a day. `uv run signals-update` asks for it when its turn comes.",
     "waiting_for_transcript": "It waits for its transcript. `uv run signals-update` asks for it "
     "and reads the call once it is there.",
-    "no_transcript_expected": "No transcript is expected any more: the source had none in the "
-    "month after the announcement.",
+    "no_transcript_expected": "No transcript is expected any more: the source is not asked again "
+    "after at least two empty answers, the last of them 30 days or more after the announcement.",
     "left_out": "It is left out of the usual reading, because it is too old for the validation or "
     "its previous call is no longer fetched. `uv run signals-read {ticker} --quarter {quarter}` "
     "reads it.",

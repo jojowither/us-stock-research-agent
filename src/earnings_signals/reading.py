@@ -1,16 +1,18 @@
 """`signals-read`: Gemini reads each stored Earnings Call, and its Call Reading is stored once
-every quote has been found in the text it is said to come from (ADR 0008)."""
+every quote has been found in the text it is said to come from (ADR 0008). `signals-update` has
+the Earnings Releases of those calls read as well, each into a Release Reading."""
 
 import argparse
 import asyncio
 import random
 import sys
+from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import psycopg
 import yaml
@@ -52,6 +54,9 @@ from earnings_signals.readings import (
     stored_readings,
     valid_quarter,
 )
+from earnings_signals.release_instructions import release_instructions, release_instructions_hash
+from earnings_signals.release_reader import ReleaseToRead, read_release
+from earnings_signals.release_reading import FigureName, ReleaseReading, current_reading
 from earnings_signals.settings import ReadingSettings
 from earnings_signals.signals import VALIDATED_FROM, CallReading, Guidance
 from stock_agent import answering, db
@@ -64,6 +69,7 @@ from stock_agent.tracing import Tracing
 
 COMMAND = "signals-read"
 TRACE_NAME = "signals-read"
+RELEASE_TRACE_NAME = "signals-read-release"
 DEFAULT_CONCURRENCY = 3
 # Each correction sends every text again: three requests for a call at most, or twelve when
 # the provider also fails as often as REQUEST_RETRIES allows, since each retry starts over.
@@ -97,6 +103,11 @@ CHARACTERS_PER_TOKEN = 4
 # Thinking included, for the estimate before a run: the average of five real calls read by
 # Gemini 3.8 Flash on 2026-12-24, which had 33,000 input tokens each.
 OUTPUT_TOKENS_PER_CALL = 3_600
+# The same for a Release Reading: the average of ten real releases read on 2026-12-25, which had
+# 11,000 input tokens each.
+OUTPUT_TOKENS_PER_RELEASE = 350
+# A release that fails this often is left alone until it, the model or the instructions change.
+MAX_RELEASE_TRIES = 2
 
 TICKER = TypeAdapter(Ticker)
 NEVER_ANNOUNCED = datetime.min.replace(tzinfo=UTC)
@@ -164,7 +175,7 @@ async def read_call(
 
 
 class ReadingTracing(Tracing):
-    """One Langfuse trace per call read, without a word of what was read: transcripts are
+    """One Langfuse trace per call or release read, without a word of what was read: transcripts are
     licensed for personal use, and Langfuse Cloud is a third party (ADR 0008)."""
 
     def __init__(self, settings: LangfuseSettings, span_exporter: SpanExporter | None = None):
@@ -174,17 +185,19 @@ class ReadingTracing(Tracing):
         )
 
     @asynccontextmanager
-    async def trace_call(self, texts: CallTexts) -> AsyncIterator[None]:
+    async def trace_reading(
+        self, name: str, texts: CallTexts | ReleaseToRead, made_under: str
+    ) -> AsyncIterator[None]:
         metadata = {
             "git_commit": git_commit(),
             "ticker": texts.ticker,
             "fiscal_quarter": texts.fiscal_quarter,
-            "instructions_hash": instructions_hash(),
+            "instructions_hash": made_under,
         }
         failure: BaseException | None = None
         with (
-            self._langfuse.start_as_current_observation(name=TRACE_NAME) as root,
-            propagate_attributes(trace_name=TRACE_NAME, metadata=metadata),
+            self._langfuse.start_as_current_observation(name=name) as root,
+            propagate_attributes(trace_name=name, metadata=metadata),
         ):
             try:
                 yield
@@ -206,20 +219,18 @@ def _utc_now() -> datetime:
 
 
 @dataclass
-class Run:
-    """Reads calls a few at a time and keeps each reading as it arrives."""
+class Run[Texts: (CallTexts, ReleaseToRead), Reading](ABC):
+    """Has texts read a few at a time and keeps each reading as it arrives. Calls and releases
+    each have a run of their own, so that a failure of one never costs the other a reading."""
 
     conn: psycopg.Connection
     model: Model
     model_name: str
     tracing: ReadingTracing | None
-    # Where the readings go instead of the database, when set.
-    output: Path | None
     sleep: Sleep
     clock: Clock
     # Named in front of each failure.
     command: str
-    written: list[CallReading] = field(default_factory=list)
     usage: RunUsage = field(default_factory=RunUsage)
     read: int = 0
     failed: int = 0
@@ -227,7 +238,35 @@ class Run:
     # Set by the first problem that would meet every other call too.
     stopped: bool = False
 
-    async def read_all(self, calls: Sequence[CallTexts], concurrency: int) -> None:
+    # "call" or "release", for the lines printed.
+    noun: ClassVar[str]
+    trace_name: ClassVar[str]
+
+    @abstractmethod
+    async def ask(
+        self, texts: Texts, usage: RunUsage, capabilities: Sequence[AbstractCapability[Any]]
+    ) -> tuple[Reading, str]:
+        """The reading, and what to print about it. `usage` counts what it cost."""
+
+    @abstractmethod
+    def keep(self, texts: Texts, reading: Reading) -> None: ...
+
+    @abstractmethod
+    def made_under(self) -> str:
+        """The hash of the instructions."""
+
+    @property
+    def keeper(self) -> object:
+        return "the database"
+
+    def on_unexpected(self, texts: Texts, problem: str) -> None:
+        """After an error nobody planned for."""
+        self._stop(problem)
+
+    def note_failure(self, texts: Texts) -> None:  # noqa: B027 - only releases are counted
+        """Called when the model's answer was paid for and gave no reading."""
+
+    async def read_all(self, calls: Sequence[Texts], concurrency: int) -> None:
         waiting = iter(calls)
 
         async def work() -> None:
@@ -238,47 +277,36 @@ class Run:
             for _ in range(concurrency):
                 group.create_task(work())
 
-    async def _read_one(self, texts: CallTexts) -> None:
+    async def _read_one(self, texts: Texts) -> None:
         try:
-            reading, dropped = await self._reading_with_retries(texts)
+            reading, found = await self._reading_with_retries(texts)
         except answering.MODEL_FAILURES as error:
             problem = f"{texts.name}: {first_line(answering.describe_model_failure(error))}"
             if _concerns_one_call(error):
-                self._fail(problem, answered=isinstance(error, UnexpectedModelBehavior))
+                answered = isinstance(error, UnexpectedModelBehavior)
+                self._fail(problem, answered=answered)
+                if answered:
+                    self.note_failure(texts)
             else:
                 self._stop(problem)
             return
         except Exception as error:
             # A bug rather than a failure to expect; its kind is what a report of it needs.
-            self._stop(f"{texts.name}: unexpected {type(error).__name__} ({first_line(error)}).")
+            self.on_unexpected(
+                texts, f"{texts.name}: unexpected {type(error).__name__} ({first_line(error)})."
+            )
             return
         try:
-            self._keep(texts, reading)
+            self.keep(texts, reading)
         except (psycopg.Error, OSError) as error:
             # Going on would pay for readings that cannot be kept.
-            keeper = "the database" if self.output is None else self.output
-            self._stop(f"{texts.name}: {keeper} refused its reading ({first_line(error)}).")
+            self._stop(f"{texts.name}: {self.keeper} refused its reading ({first_line(error)}).")
             return
         self.read += 1
         self.failed_in_a_row = 0
-        found = [f"{s.kind}{' (new)' if s.new_in_call else ''}" for s in reading.signals]
-        # Tells a model that fills these in wrongly from a Company that gave no Earlier Outlook.
-        note = f"; dropped {dropped} unusable lowered or earlier_outlook" if dropped else ""
-        print(f"{texts.name}: {', '.join(found) or 'no signals'}{note}", flush=True)
+        print(f"{texts.name}: {found}", flush=True)
 
-    def _keep(self, texts: CallTexts, reading: CallReading) -> None:
-        if self.output is None:
-            store.save_reading(self.conn, texts.cik, reading, self.clock())
-            return
-        # Sorted, so the files of two models can be compared side by side.
-        self.written.append(reading)
-        self.written.sort(key=lambda r: (r.ticker, r.fiscal_quarter))
-        raw = [written.model_dump(mode="json") for written in self.written]
-        self.output.write_text(
-            yaml.safe_dump(raw, allow_unicode=True, sort_keys=False, width=100), encoding="utf-8"
-        )
-
-    async def _reading_with_retries(self, texts: CallTexts) -> tuple[CallReading, int]:
+    async def _reading_with_retries(self, texts: Texts) -> tuple[Reading, str]:
         for retry in range(REQUEST_RETRIES):
             try:
                 return await self._reading(texts)
@@ -289,15 +317,14 @@ class Run:
             await self.sleep(FIRST_WAIT_SECONDS * 2**retry * random.uniform(1, 1.5))
         return await self._reading(texts)
 
-    async def _reading(self, texts: CallTexts) -> tuple[CallReading, int]:
+    async def _reading(self, texts: Texts) -> tuple[Reading, str]:
         # Counted per attempt: a failed one was paid for as well.
         usage = RunUsage()
         try:
             if self.tracing is None:
-                return await read_call(texts, self.model, self.model_name, usage)
-            async with self.tracing.trace_call(texts):
-                capabilities = [self.tracing.capability]
-                return await read_call(texts, self.model, self.model_name, usage, capabilities)
+                return await self.ask(texts, usage, [])
+            async with self.tracing.trace_reading(self.trace_name, texts, self.made_under()):
+                return await self.ask(texts, usage, [self.tracing.capability])
         finally:
             self.usage.incr(usage)
 
@@ -310,7 +337,7 @@ class Run:
             return
         _complain(self.command, problem)
         if self.failed_in_a_row == MAX_FAILURES_IN_A_ROW:
-            self._halt(f"{MAX_FAILURES_IN_A_ROW} calls in a row were refused.")
+            self._halt(f"{MAX_FAILURES_IN_A_ROW} {self.noun}s in a row were refused.")
 
     def _stop(self, problem: str) -> None:
         self.failed += 1
@@ -321,6 +348,88 @@ class Run:
         if not self.stopped:
             _complain(self.command, f"{reason} The run stopped; the readings made so far are kept.")
         self.stopped = True
+
+
+@dataclass
+class CallRun(Run[CallTexts, CallReading]):
+    # Where the readings go instead of the database, when set.
+    output: Path | None = None
+    written: list[CallReading] = field(default_factory=list)
+
+    noun = "call"
+    trace_name = TRACE_NAME
+
+    @property
+    def keeper(self) -> object:
+        return self.output or super().keeper
+
+    def made_under(self) -> str:
+        return instructions_hash()
+
+    async def ask(
+        self, texts: CallTexts, usage: RunUsage, capabilities: Sequence[AbstractCapability[Any]]
+    ) -> tuple[CallReading, str]:
+        reading, dropped = await read_call(texts, self.model, self.model_name, usage, capabilities)
+        found = [f"{s.kind}{' (new)' if s.new_in_call else ''}" for s in reading.signals]
+        # Tells a model that fills these in wrongly from a Company that gave no Earlier Outlook.
+        note = f"; dropped {dropped} unusable lowered or earlier_outlook" if dropped else ""
+        return reading, f"{', '.join(found) or 'no signals'}{note}"
+
+    def keep(self, texts: CallTexts, reading: CallReading) -> None:
+        if self.output is None:
+            store.save_reading(self.conn, texts.cik, reading, self.clock())
+            return
+        # Sorted, so the files of two models can be compared side by side.
+        self.written.append(reading)
+        self.written.sort(key=lambda r: (r.ticker, r.fiscal_quarter))
+        raw = [written.model_dump(mode="json") for written in self.written]
+        self.output.write_text(
+            yaml.safe_dump(raw, allow_unicode=True, sort_keys=False, width=100), encoding="utf-8"
+        )
+
+
+@dataclass
+class ReleaseRun(Run[ReleaseToRead, ReleaseReading]):
+    noun = "release"
+    trace_name = RELEASE_TRACE_NAME
+
+    def made_under(self) -> str:
+        return release_instructions_hash()
+
+    async def ask(
+        self, texts: ReleaseToRead, usage: RunUsage, capabilities: Sequence[AbstractCapability[Any]]
+    ) -> tuple[ReleaseReading, str]:
+        reading = await read_release(
+            texts, self.model, self.model_name, usage, capabilities, self.clock
+        )
+        found = [name.value for name in FigureName if reading.figure(name) is not None]
+        outlook = {True: "an outlook", False: "no outlook", None: "outlook not known"}
+        refused = f"; refused {', '.join(reading.refused)}" if reading.refused else ""
+        return reading, ", ".join([outlook[reading.gives_outlook], *found]) + refused
+
+    def keep(self, texts: ReleaseToRead, reading: ReleaseReading) -> None:
+        store.save_release_reading(self.conn, texts.cik, reading)
+
+    def on_unexpected(self, texts: ReleaseToRead, problem: str) -> None:
+        # Releases are laid out in every way there is: one the checks cannot take is no reason to
+        # leave the others unread.
+        self._fail(problem, answered=True)
+        self.note_failure(texts)
+
+    def note_failure(self, texts: ReleaseToRead) -> None:
+        release = texts.announcement
+        try:
+            store.add_release_failure(
+                self.conn,
+                texts.cik,
+                release.fiscal_quarter,
+                release.accession_number,
+                self.model_name,
+                self.made_under(),
+            )
+        except psycopg.Error as error:
+            # Going on could pay for the same failures again on every run.
+            self._halt(f"{texts.name}: the database refused its failure ({first_line(error)}).")
 
 
 def _may_pass(error: answering.ModelFailure) -> bool:
@@ -390,6 +499,7 @@ def read_stored_calls(
     output: Path | None = None,
     concurrency: int = DEFAULT_CONCURRENCY,
     estimate_first: bool = False,
+    with_releases: bool = False,
     command: str = COMMAND,
     span_exporter: SpanExporter | None = None,
     sleep: Sleep = asyncio.sleep,
@@ -398,9 +508,13 @@ def read_stored_calls(
 ) -> int:
     """Read the stored calls that are ready, as the options of `signals-read` say, and print what
     was done, failures under `command`'s name. `estimate_first` prints the estimated cost before
-    the first request. Returns the exit code. Tests replace Langfuse: `span_exporter` receives the
-    traces, and is used only when keys are set; `sleep`, which waits before a retry; `clock`; and
-    `today`, whose prices the estimates use."""
+    the first request. `with_releases` also reads the Earnings Releases of these calls, and of the
+    calls read before whose Release Reading is missing or outdated; `limit` counts a call and its
+    release as one, and calls to read go first. Returns the exit code.
+
+    Tests replace Langfuse: `span_exporter` receives the traces, and is used only when keys are
+    set; `sleep`, which waits before a retry; `clock`; and `today`, whose prices the estimates
+    use."""
     today = today or clock().date()
     # The options the lines below name are this command's, whatever command prints them.
     option = "" if command == COMMAND else f"`{COMMAND}` "
@@ -442,7 +556,8 @@ def read_stored_calls(
                 for calls in (unread, outdated)
             )
             chosen = _newest_first([*unread, *outdated] if redo else unread)
-            calls = [_texts(conn, call) for call in chosen[:limit]]
+            chosen = chosen[:limit]
+            calls = [_texts(conn, call) for call in chosen]
         except Failure as error:
             _complain(command, str(error))
             return 2 if error.setup else 1
@@ -451,6 +566,23 @@ def read_stored_calls(
                 command, f"the database could not list the stored calls ({first_line(error)})"
             )
             return 1
+        releases: list[ReleaseToRead] = []
+        given_up: list[str] = []
+        releases_failed = False
+        if with_releases:
+            read_before = _newest_first([call for call in known if call.has_reading])
+            try:
+                if not dry_run:
+                    # Fails before a reading is paid for that could not be stored.
+                    conn.execute("SELECT FROM earnings.release_readings LIMIT 0")
+                    conn.execute("SELECT FROM earnings.release_failures LIMIT 0")
+                releases, given_up = _releases_to_read(
+                    conn, chosen, read_before, settings.signals_model, limit
+                )
+            except (Failure, psycopg.Error) as error:
+                # The calls are read all the same.
+                _complain(command, f"the releases could not be listed ({first_line(error)})")
+                releases_failed = True
 
         for problem in missing:
             _complain(command, problem)
@@ -471,12 +603,25 @@ def read_stored_calls(
                 "instructions, a replaced release or an older format); "
                 f"{option}--redo reads those calls again"
             )
+        if given_up:
+            print(
+                f"{_count(len(given_up), 'release')} not read again after {MAX_RELEASE_TRIES} "
+                f"failures, until the release, the model or the instructions change: "
+                f"{', '.join(given_up)}"
+            )
         if dry_run:
             print(_estimate(calls, settings.signals_model, today, "Would read"))
-            return 1 if missing else 0
+            if with_releases:
+                print(
+                    _estimate_releases(calls, releases, settings.signals_model, today, "Would read")
+                )
+            return 1 if missing or releases_failed else 0
         if not calls:
             print("No calls to read.")
-            return 1 if missing else 0
+        if with_releases and not releases:
+            print("No releases to read.")
+        if not calls and not releases:
+            return 1 if missing or releases_failed else 0
 
         try:
             model = GoogleModel(
@@ -502,14 +647,27 @@ def read_stored_calls(
         tracing = None if langfuse is None else ReadingTracing(langfuse, span_exporter)
         if estimate_first:
             # Flushed, so that it is seen before the money is spent.
-            print(_estimate(calls, settings.signals_model, today, "Reading"), flush=True)
-        run = Run(conn, model, settings.signals_model, tracing, output, sleep, clock, command)
-        asyncio.run(run.read_all(calls, concurrency))
+            if calls:
+                print(_estimate(calls, settings.signals_model, today, "Reading"), flush=True)
+            if releases:
+                print(
+                    _estimate_releases(calls, releases, settings.signals_model, today, "Reading"),
+                    flush=True,
+                )
+        shared = (conn, model, settings.signals_model, tracing, sleep, clock, command)
+        # The calls first: they are the ones with a deadline.
+        call_run = CallRun(*shared, output=output)
+        asyncio.run(call_run.read_all(calls, concurrency))
+        release_run = ReleaseRun(*shared)
+        asyncio.run(release_run.read_all(releases, concurrency))
 
-    print(_summary(run, len(calls), today))
+    if calls:
+        print(_summary(call_run, len(calls), today))
+    if releases:
+        print(_summary(release_run, len(releases), today))
     if tracing is not None and not tracing.flush():
         _complain(command, "some traces were not sent to Langfuse; the readings are unaffected")
-    return 1 if run.failed or missing else 0
+    return 1 if call_run.failed or release_run.failed or missing or releases_failed else 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -675,10 +833,48 @@ def _texts(conn: psycopg.Connection, call: StoredCall) -> CallTexts:
     )
 
 
+def _releases_to_read(
+    conn: psycopg.Connection,
+    chosen: Sequence[StoredCall],
+    read_before: Sequence[StoredCall],
+    model_name: str,
+    limit: int | None,
+) -> tuple[list[ReleaseToRead], list[str]]:
+    """The releases of the `chosen` calls, then those of calls `read_before` up to the limit, each
+    without a Release Reading made of it by this model under these instructions; and the names of
+    those that failed too often to be tried again. A call without a stored release has none to
+    read. Raises Failure."""
+    current = (model_name, release_instructions_hash())
+    failures = store.release_failures(conn, *current)
+    given_up: list[str] = []
+    to_read: dict[_Key, ReleaseToRead] = {}
+    chosen_keys = {_key(call) for call in chosen}
+    room = None if limit is None else limit - len(chosen)
+    for call in [*chosen, *(call for call in read_before if _key(call) not in chosen_keys)]:
+        is_chosen = _key(call) in chosen_keys
+        if not is_chosen and room is not None and room <= 0:
+            break
+        release = find_release(conn, call.ticker, call.fiscal_quarter)
+        company = db.find_company(conn, call.ticker)
+        if release is None or company is None:
+            continue
+        stored = store.find_release_readings(conn, call.ticker).get(call.fiscal_quarter)
+        reading = current_reading(stored, release.accession_number)
+        if reading is not None and (reading.model, reading.instructions_hash) == current:
+            continue
+        found = ReleaseToRead(company.cik, release)
+        tried = failures.get((company.cik, call.fiscal_quarter, release.accession_number), 0)
+        if tried >= MAX_RELEASE_TRIES:
+            given_up.append(f"{call.ticker} {call.fiscal_quarter}")
+            continue
+        to_read[_key(call)] = found
+        if not is_chosen and room is not None:
+            room -= 1
+    return list(to_read.values()), given_up
+
+
 def _estimate(calls: Sequence[CallTexts], model_name: str, today: date, verb: str) -> str:
-    characters = sum(len(reading_instructions()) + len(call.prompt()) for call in calls)
-    input_tokens = characters // CHARACTERS_PER_TOKEN
-    output_tokens = OUTPUT_TOKENS_PER_CALL * len(calls)
+    input_tokens, output_tokens = _call_tokens(calls)
     return (
         f"{verb} {_count(len(calls), 'call')}, "
         f"{sum(call.previous_call is None for call in calls)} without the previous call and "
@@ -690,18 +886,48 @@ def _estimate(calls: Sequence[CallTexts], model_name: str, today: date, verb: st
     )
 
 
-def _summary(run: Run, chosen: int, today: date) -> str:
+def _call_tokens(calls: Sequence[CallTexts]) -> tuple[int, int]:
+    characters = sum(len(reading_instructions()) + len(call.prompt()) for call in calls)
+    return characters // CHARACTERS_PER_TOKEN, OUTPUT_TOKENS_PER_CALL * len(calls)
+
+
+def _estimate_releases(
+    calls: Sequence[CallTexts],
+    releases: Sequence[ReleaseToRead],
+    model_name: str,
+    today: date,
+    verb: str,
+) -> str:
+    """The cost of the releases, and of the calls and releases together."""
+    characters = sum(len(release_instructions()) + len(each.prompt()) for each in releases)
+    input_tokens = characters // CHARACTERS_PER_TOKEN
+    output_tokens = OUTPUT_TOKENS_PER_RELEASE * len(releases)
+    lines = (
+        f"{verb} {_count(len(releases), 'release')}.\n"
+        f"About {input_tokens:,} input tokens and {output_tokens:,} output tokens "
+        f"({OUTPUT_TOKENS_PER_RELEASE:,} a release): "
+        f"{_cost(model_name, input_tokens, output_tokens, today)}."
+    )
+    if calls and releases:
+        call_input, call_output = _call_tokens(calls)
+        total = _cost(model_name, input_tokens + call_input, output_tokens + call_output, today)
+        lines += f"\nCalls and releases together: {total}."
+    return lines
+
+
+def _summary(run: CallRun | ReleaseRun, chosen: int, today: date) -> str:
     usage = run.usage
     # No list of failures is kept: running the command again is the retry.
+    is_kept = isinstance(run, ReleaseRun) or run.output is None
     again = (
-        f"\n{_count(run.failed, 'call')} failed; the next run tries "
+        f"\n{_count(run.failed, run.noun)} failed; the next run tries "
         f"{'it' if run.failed == 1 else 'them'} again, and pays for "
         f"{'it' if run.failed == 1 else 'them'} again."
-        if run.failed and run.output is None
+        if run.failed and is_kept
         else ""
     )
     return (
-        f"Read {run.read} of {_count(chosen, 'call')}, {run.failed} failed, "
+        f"Read {run.read} of {_count(chosen, run.noun)}, {run.failed} failed, "
         f"{chosen - run.read - run.failed} not started.\n"
         f"{_count(usage.requests, 'request')}, {usage.input_tokens:,} input tokens and "
         f"{usage.output_tokens:,} output tokens: "

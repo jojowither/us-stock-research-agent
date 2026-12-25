@@ -1,10 +1,11 @@
-"""What adding the Call Signals to a baseline changed, and the three Checks that ask it again with
-one thing changed. The Checks were chosen on 2026-12-25, after a first result had been seen
-(ADR 0008), so their definitions are fixed and none of them replaces the main result."""
+"""What adding the Call Signals to a baseline changed, and the Checks that ask it again with one
+thing changed. The Checks were chosen on 2026-12-25, after a first result had been seen (ADR 0008),
+so their definitions are fixed and none of them replaces the main result."""
 
 from collections.abc import Sequence
 
 from earnings_signals.calls import eastern_date
+from earnings_signals.release_numbers import OutlookState
 from earnings_signals.returns import (
     Outcome,
     newly_avoided,
@@ -51,25 +52,40 @@ def check_results(calls: Sequence[CallResult], horizon: int) -> list[CheckResult
 def _check_result(check: Check, calls: Sequence[CallResult], horizon: int) -> CheckResult:
     baseline: list[Outcome] = []
     combined: list[Outcome] = []
+    used = 0
     for call in calls:
-        value = _return_under(check, call)
-        if value is None:
+        value, avoids = _return_under(check, call), _baseline_avoids(check, call)
+        if value is None or avoids is None:
             continue
+        used += _uses_its_change(check, call)
         announced_on = eastern_date(call.announced_at)
-        avoids = _baseline_avoids(check, call)
         flagged = Rule.SIGNALS_ONLY in call.avoided_by
         baseline.append(Outcome(announced_on, avoids, value))
         combined.append(Outcome(announced_on, avoids or flagged, value))
     return CheckResult(
         check=check,
         calls=len(baseline),
+        used=used,
         improvement=improvement_between(baseline, combined, Weeks.ALL, horizon),
     )
 
 
+def _uses_its_change(check: Check, call: CallResult) -> bool:
+    """Whether what the Check changes plays a part in the call, whichever way it points."""
+    match check:
+        case Check.REACTION_ONLY | Check.BETA_ADJUSTED:
+            return True
+        case Check.WITHOUT_ANNOUNCING_PEERS:
+            return any(peer.announced for peer in call.peers)
+        case Check.NEW_PERIOD_OUTLOOK:
+            return call.outlook is OutlookState.NEW_PERIOD and call.next_quarter_change is not None
+        case Check.RELEASE_EPS:
+            return call.release_eps is not None and call.eps is not None
+
+
 def _return_under(check: Check, call: CallResult) -> float | None:
     match check:
-        case Check.REACTION_ONLY:
+        case Check.REACTION_ONLY | Check.NEW_PERIOD_OUTLOOK | Check.RELEASE_EPS:
             return call.main.relative
         case Check.WITHOUT_ANNOUNCING_PEERS:
             return call.relative_without_announcing
@@ -77,7 +93,14 @@ def _return_under(check: Check, call: CallResult) -> float | None:
             return call.relative_beta_adjusted
 
 
-def _baseline_avoids(check: Check, call: CallResult) -> bool:
-    if check is Check.REACTION_ONLY:
-        return call.reaction_vs_peers < 0
-    return Rule.BASELINE in call.avoided_by
+def _baseline_avoids(check: Check, call: CallResult) -> bool | None:
+    """None when a figure the Check's baseline needs is not known."""
+    match check:
+        case Check.REACTION_ONLY:
+            return call.reaction_vs_peers < 0
+        case Check.NEW_PERIOD_OUTLOOK:
+            return call.avoided_with_new_period_outlook
+        case Check.RELEASE_EPS:
+            return call.avoided_with_release_eps
+        case Check.WITHOUT_ANNOUNCING_PEERS | Check.BETA_ADJUSTED:
+            return Rule.BASELINE in call.avoided_by

@@ -9,6 +9,7 @@ from typing import Any
 import psycopg
 from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from earnings_signals.calls import (
     Announcement,
@@ -18,6 +19,7 @@ from earnings_signals.calls import (
     Transcript,
     Turn,
 )
+from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.signals import CallReading
 from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
@@ -37,6 +39,23 @@ class RequestHistory:
     last_asked: datetime
     last_answered: datetime | None
     failures_since: int
+    # All of them, "it has none" included.
+    answers: int
+    failures: int
+
+
+class HandCheck(BaseModel):
+    """What a person found missing in the Call Readings of one model and set of instructions."""
+
+    calls: int = Field(
+        description="Calls checked by hand. They were not chosen at random: calls with a "
+        "guidance cut or a customer delay are over-represented."
+    )
+    missed: int = Field(
+        description="Kinds of signal that these calls have and their readings lack, each kind "
+        "counted once a call."
+    )
+    checked_at: AwareDatetime
 
 
 def apply_schema(conn: psycopg.Connection) -> None:
@@ -47,8 +66,7 @@ def apply_schema(conn: psycopg.Connection) -> None:
 
 def is_ready(conn: psycopg.Connection) -> bool:
     """Whether the earnings tables exist; False before the first earnings Ingestion."""
-    row = conn.execute("SELECT to_regclass('earnings.validation_reports')").fetchone()
-    return row != (None,)
+    return _exists(conn, "earnings.validation_reports")
 
 
 def save_transcript(
@@ -199,7 +217,9 @@ def request_history(conn: psycopg.Connection, ticker: str) -> dict[str, RequestH
                    count(*) FILTER (WHERE NOT s.answered AND s.asked_at > coalesce(
                        (SELECT max(a.asked_at) FROM earnings.source_requests a
                         WHERE a.cik = s.cik AND a.item = s.item AND a.answered),
-                       '-infinity')) AS failures_since
+                       '-infinity')) AS failures_since,
+                   count(*) FILTER (WHERE s.answered) AS answers,
+                   count(*) FILTER (WHERE NOT s.answered) AS failures
             FROM earnings.source_requests s JOIN companies c USING (cik)
             WHERE c.ticker = %s
             GROUP BY s.cik, s.item
@@ -266,6 +286,122 @@ def reading_times(conn: psycopg.Connection, ticker: str) -> dict[FiscalQuarter, 
     return dict(rows)
 
 
+def save_release_reading(conn: psycopg.Connection, cik: int, reading: ReleaseReading) -> None:
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.release_readings (cik, fiscal_quarter, reading)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (cik, fiscal_quarter) DO UPDATE SET reading = EXCLUDED.reading
+            """,
+            (cik, reading.fiscal_quarter, Jsonb(reading.model_dump(mode="json"))),
+        )
+
+
+def find_release_readings(
+    conn: psycopg.Connection, ticker: str
+) -> dict[FiscalQuarter, ReleaseReading | None]:
+    """The Company's stored Release Readings, also those of a release replaced since: see
+    `release_reading.current_reading`. None for one in an older format."""
+    if not _exists(conn, "earnings.release_readings"):
+        return {}
+    rows = conn.execute(
+        """
+        SELECT r.fiscal_quarter, r.reading
+        FROM earnings.release_readings r JOIN companies c USING (cik)
+        WHERE c.ticker = %s
+        """,
+        (ticker,),
+    ).fetchall()
+    readings: dict[FiscalQuarter, ReleaseReading | None] = {}
+    for quarter, raw in rows:
+        try:
+            readings[quarter] = ReleaseReading.model_validate(raw)
+        except ValidationError:
+            readings[quarter] = None
+    return readings
+
+
+def add_release_failure(
+    conn: psycopg.Connection,
+    cik: int,
+    quarter: FiscalQuarter,
+    accession_number: str,
+    model: str,
+    instructions_hash: str,
+) -> None:
+    """Count a failure to read one release, from one again when what it was read with changed."""
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.release_failures AS f
+                (cik, fiscal_quarter, accession_number, model, instructions_hash, tries)
+            VALUES (%s, %s, %s, %s, %s, 1)
+            ON CONFLICT (cik, fiscal_quarter) DO UPDATE SET
+                accession_number = EXCLUDED.accession_number,
+                model = EXCLUDED.model,
+                instructions_hash = EXCLUDED.instructions_hash,
+                tries = CASE
+                    WHEN (f.accession_number, f.model, f.instructions_hash) =
+                        (EXCLUDED.accession_number, EXCLUDED.model, EXCLUDED.instructions_hash)
+                    THEN f.tries + 1 ELSE 1 END
+            """,
+            (cik, quarter, accession_number, model, instructions_hash),
+        )
+
+
+def release_failures(
+    conn: psycopg.Connection, model: str, instructions_hash: str
+) -> dict[tuple[int, FiscalQuarter, str], int]:
+    """How often each release was not read by this model under these instructions, by CIK, quarter
+    and accession number."""
+    if not _exists(conn, "earnings.release_failures"):
+        return {}
+    rows = conn.execute(
+        """
+        SELECT cik, fiscal_quarter, accession_number, tries
+        FROM earnings.release_failures WHERE model = %s AND instructions_hash = %s
+        """,
+        (model, instructions_hash),
+    ).fetchall()
+    return {(cik, quarter, accession): tries for cik, quarter, accession, tries in rows}
+
+
+def _exists(conn: psycopg.Connection, table: str) -> bool:
+    """Whether a table that came after the others is there. The API and a dry run read a database
+    whose schema is only brought up to date by the next Ingestion."""
+    return conn.execute("SELECT to_regclass(%s)", (table,)).fetchone() != (None,)
+
+
+def save_hand_check(
+    conn: psycopg.Connection, model: str, instructions_hash: str, check: HandCheck
+) -> None:
+    """Replace what was found before for the same model and instructions."""
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.hand_checks (model, instructions_hash, calls, missed, checked_at)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (model, instructions_hash) DO UPDATE
+            SET calls = EXCLUDED.calls, missed = EXCLUDED.missed, checked_at = EXCLUDED.checked_at
+            """,
+            (model, instructions_hash, check.calls, check.missed, check.checked_at),
+        )
+
+
+def find_hand_check(
+    conn: psycopg.Connection, model: str, instructions_hash: str
+) -> HandCheck | None:
+    if not _exists(conn, "earnings.hand_checks"):
+        return None
+    with conn.cursor(row_factory=class_row(HandCheck)) as cursor:
+        return cursor.execute(
+            "SELECT calls, missed, checked_at FROM earnings.hand_checks"
+            " WHERE model = %s AND instructions_hash = %s",
+            (model, instructions_hash),
+        ).fetchone()
+
+
 @dataclass(frozen=True)
 class QuarterRow:
     """A quarter of one Company with an announcement, a Call Reading or both."""
@@ -276,6 +412,7 @@ class QuarterRow:
     announced_at: datetime | None
     # As stored, since one of an older format must not hide the others; None when not read.
     reading: dict[str, Any] | None
+    read_at: datetime | None
 
 
 def announced_or_read_quarters(conn: psycopg.Connection, tickers: list[str]) -> list[QuarterRow]:
@@ -283,7 +420,7 @@ def announced_or_read_quarters(conn: psycopg.Connection, tickers: list[str]) -> 
     with conn.cursor(row_factory=class_row(QuarterRow)) as cursor:
         return cursor.execute(
             """
-            SELECT c.ticker, c.name, fiscal_quarter, a.announced_at, r.reading
+            SELECT c.ticker, c.name, fiscal_quarter, a.announced_at, r.reading, r.read_at
             FROM earnings.announcements a
             FULL JOIN earnings.readings r USING (cik, fiscal_quarter)
             JOIN companies c USING (cik)

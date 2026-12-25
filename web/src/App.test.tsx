@@ -58,7 +58,11 @@ test("the lead story and the list get the group's calls", async () => {
   expect(await screen.findByRole("region", { name: /Northlight Nuclear/ })).toBeTruthy();
   expect(oneHeading()).toBe("No warning in this call");
   expect(screen.getByRole("region", { name: "All calls" })).toBeTruthy();
-  expect(asked[0]).toBe("/signals/calls?group=validation&position_usd=1000000");
+  // Every read quarter is only asked for when somebody wants to see it.
+  expect(asked.filter((address) => address.startsWith("/signals/calls?"))).toEqual([
+    "/signals/calls?group=validation&position_usd=1000000&quarters=newest",
+    "/signals/calls?group=validation&position_usd=1000000&quarters=flagged",
+  ]);
 });
 
 test("without any call there is no lead story, and the rest stands", async () => {

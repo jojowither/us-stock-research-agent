@@ -17,12 +17,14 @@ TAIWAN = ZoneInfo("Asia/Taipei")
 INDUSTRIES = {"evtol": "eVTOL"}
 UNKNOWN = "Unknown"
 NOT_THERE = "–"
+NOT_KNOWN = "not_known"
 
 READ, OLDER_FORMAT = "read", "older_format"
 STATES = {
     READ: "Read",
     "ready_to_read": "Ready to read",
     "waiting_for_previous_transcript": "Waits for the previous transcript",
+    "not_asked_yet": "Transcript not asked for yet",
     "waiting_for_transcript": "Waits for its transcript",
     "no_transcript_expected": "No transcript expected",
     "left_out": "Left out",
@@ -48,6 +50,10 @@ class Published:
     against_peers: float | None
     reported_earlier: bool
     trading_cost: TradingCost | None
+    # Only for a Watch Group call without a comparison with its Peers, and never one with Peers.
+    against_watch_group: float | None
+    reaction_days: int | None
+    opening_gap: float | None
 
 
 @dataclass(frozen=True)
@@ -58,6 +64,20 @@ class Reading:
     flagged: bool
     new_kinds: list[str]
     known_kinds: list[str]
+    read_at: datetime
+    # False for a backtest; None when the deadline is not known.
+    in_time: bool | None
+    model: str
+    instructions_hash: str
+
+
+@dataclass(frozen=True)
+class Release:
+    """What the Release Reading says; None for what is not known."""
+
+    outlook: str | None
+    next_quarter_change: float | None
+    eps_basis: str | None
 
 
 @dataclass(frozen=True)
@@ -74,6 +94,7 @@ class ListedCall:
     # None when the previous fiscal quarter is not read.
     previous_score: int | None
     published: Published
+    release: Release
 
     @property
     def is_unread(self) -> bool:
@@ -106,6 +127,9 @@ def parse_published(body: dict[str, Any]) -> Published:
         trading_cost=None
         if cost is None
         else TradingCost(float(cost["percent"]), float(cost["share_of_volume"])),
+        against_watch_group=body["reaction_vs_watch_group"],
+        reaction_days=body["reaction_days"],
+        opening_gap=body["opening_gap"],
     )
 
 
@@ -119,7 +143,18 @@ def parse_reading(body: dict[str, Any]) -> Reading:
         flagged=bool(body["flagged"]),
         new_kinds=kinds(new=True),
         known_kinds=kinds(new=False),
+        read_at=datetime.fromisoformat(body["read_at"]).astimezone(EASTERN),
+        in_time=body["in_time"],
+        model=str(body["model"]),
+        instructions_hash=str(body["instructions_hash"]),
     )
+
+
+def parse_release(body: dict[str, Any]) -> Release:
+    def known(name: str) -> str | None:
+        return None if body[name] == NOT_KNOWN else str(body[name])
+
+    return Release(known("outlook"), body["next_quarter_change"], known("eps_basis"))
 
 
 def parse_listed_call(body: dict[str, Any]) -> ListedCall:
@@ -133,11 +168,12 @@ def parse_listed_call(body: dict[str, Any]) -> ListedCall:
         reading=parse_reading(body) if body["state"] == READ else None,
         previous_score=body["previous_score"],
         published=parse_published(body["published"]),
+        release=parse_release(body["release"]),
     )
 
 
 def csv_row(call: ListedCall, position_usd: int) -> dict[str, object]:
-    reading, numbers = call.reading, call.published
+    reading, numbers, release = call.reading, call.published, call.release
     reported, estimated = numbers.eps or (None, None)
     cost = numbers.trading_cost
     return {
@@ -164,6 +200,16 @@ def csv_row(call: ListedCall, position_usd: int) -> dict[str, object]:
         "position_usd": position_usd,
         "cost_percent": None if cost is None else cost.percent,
         "position_percent_of_volume": None if cost is None else cost.share_of_volume,
+        "read_at": reading and reading.read_at.isoformat(),
+        "in_time": None if reading is None else reading.in_time,
+        "model": None if reading is None else reading.model,
+        "instructions_hash": None if reading is None else reading.instructions_hash,
+        "reaction_days": numbers.reaction_days,
+        "opening_gap_percent": numbers.opening_gap,
+        "reaction_vs_watch_group_percent": numbers.against_watch_group,
+        "outlook": release.outlook,
+        "next_quarter_change_percent": release.next_quarter_change,
+        "eps_basis": release.eps_basis,
     }
 
 

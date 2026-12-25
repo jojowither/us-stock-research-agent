@@ -1,7 +1,16 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { CallSignal, CompanyCall, ListedCall, PublishedNumbers } from "../api/api";
-import { listedCall, listing, milestoneDelay, nothingPublished, unread } from "../testing/invented";
+import {
+  listedCall,
+  listing,
+  milestoneDelay,
+  noLinks,
+  nothingPublished,
+  nothingReleased,
+  readBefore,
+  unread,
+} from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
 import { LeadStory } from "./LeadStory";
 import "../styles/tokens.css";
@@ -50,10 +59,15 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
     had_release: true,
     release_guidance: "maintained",
     earlier_outlook_asked: true,
+    ...readBefore,
     published: nothingPublished,
+    release: nothingReleased,
     ...changes,
   };
 }
+
+const SOURCE = "Alpha Vantage";
+const OWN_UNREAD = "The company’s own figures: not known, without a reading of its release";
 
 const slice = { height: 0.5, long_speech: false, new_warning: false };
 const shapeWith = (...marked: number[]) => ({
@@ -70,7 +84,14 @@ function show(
   { details = [companyCall()], shape = shapeWith() }: Answers = {},
 ): string[] {
   const asked = stubApi((path) => (path.endsWith("/shape") ? shape : details));
-  render(<LeadStory call={call} listing={listing({ calls: [call] })} positionUsd={250_000} />);
+  render(
+    <LeadStory
+      call={call}
+      listing={listing({ calls: [call] })}
+      positionUsd={250_000}
+      links={noLinks}
+    />,
+  );
   return asked;
 }
 
@@ -185,7 +206,6 @@ test.each([
     details: [companyCall({ had_previous_call: previous, had_release: release })],
   });
   expect(await screen.findByText(words)).toBeTruthy();
-  expect(number("Outlook in the release")).toBe(release ? "maintained" : "not known");
 });
 
 test("a read call without signals says so plainly", () => {
@@ -204,8 +224,13 @@ test("an unread call says what it waits for, has no score and keeps its numbers"
   expect(text()).toContain("–No score yet");
   expect(text()).not.toContain("Caution score.");
   expect(number("Previous score")).toBe("1");
-  expect(number("Earnings per share")).toBe("-0.12below the estimate of -0.10");
-  expect(number("Outlook in the release")).toBeUndefined();
+  expect(number("Earnings per share")).toBe(
+    `-0.12below the estimate of -0.10, both from ${SOURCE}${OWN_UNREAD}`,
+  );
+  expect(number("Outlook in the release")).toBe(
+    "not knownThere is no reading of a release for this call.",
+  );
+  expect(document.querySelector(".timely")).toBeNull();
   expect(await screen.findByText("Nothing is marked, because the call is not read.")).toBeTruthy();
   expect(screen.getByRole("region").textContent).not.toMatch(/Read with/);
 });
@@ -214,7 +239,6 @@ test("the published numbers are in words", async () => {
   vi.useFakeTimers({ now: new Date("2027-01-27T13:00:00Z"), toFake: ["Date"] });
   // Already the next day in UTC.
   show(listedCall({ published, announced_at: "2027-01-27T01:05:00Z" }));
-  await screen.findByText("maintained");
   expect(number("Announced")).toBe("Tue 26 Jan 2027");
   expect(number("Deadline to be read in time")).toBe(
     "8 h leftThu 28 Jan 2027, 05:00 in TaiwanWed 27 Jan 2027, 16:00 US Eastern",
@@ -222,7 +246,7 @@ test("the published numbers are in words", async () => {
   expect(number("Entry day")).toBe("Wed 27 Jan 2027at the close");
   expect(number("Previous score")).toBe("not known");
   expect(number("Share’s reaction")).toBe(
-    "-6.25%+1.50% against its peersFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027",
+    "-6.25%+1.50% against its peersOpening gap: none known for this releaseFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027",
   );
   expect(number("Trading cost")).toBe(
     "0.82%for USD 250,000, which is 3.3% of the median daily volume",
@@ -236,13 +260,15 @@ test("what is not known is said in words", () => {
     "Deadline to be read in time",
     "Entry day",
     "Previous score",
-    "Earnings per share",
     "Share’s reaction",
     "Trading cost",
   ]) {
     expect([label, number(label)]).toEqual([label, "not known"]);
   }
-  expect(number("Outlook in the release")).toBe("loading");
+  expect(number("Earnings per share")).toBe(
+    `not knownNo reported figure with an estimate is known for this announcement.${OWN_UNREAD}`,
+  );
+  expect(document.querySelector(".numbers")?.textContent).not.toMatch(/(^|\D)0(\D|$)/);
 });
 
 test.each<[string, Partial<PublishedNumbers>, string, string]>([
@@ -250,13 +276,13 @@ test.each<[string, Partial<PublishedNumbers>, string, string]>([
     "as estimated",
     { eps: { reported: "0.10", estimated: "0.1" } },
     "Earnings per share",
-    "0.10as estimated",
+    `0.10as estimated, both from ${SOURCE}${OWN_UNREAD}`,
   ],
   [
     "above",
     { eps: { reported: "0.2", estimated: "0.1" } },
     "Earnings per share",
-    "0.2above the estimate of 0.1",
+    `0.2above the estimate of 0.1, both from ${SOURCE}${OWN_UNREAD}`,
   ],
   [
     "no close yet",
@@ -268,7 +294,7 @@ test.each<[string, Partial<PublishedNumbers>, string, string]>([
     "too few peers and reported earlier",
     { reaction: 2, reaction_vs_peers: null, reported_earlier: true },
     "Share’s reaction",
-    "+2.00%not known against its peers, fewer than 5 peers with pricesFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027The results were reported on an earlier day than the SEC accepted the release, so this may miss the first move.",
+    "+2.00%not known against its peers, fewer than 5 peers with pricesOpening gap: none known for this releaseFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027The results were reported on an earlier day than the SEC accepted the release, so this may miss the first move.",
   ],
 ])("a number: %s", (_, changes, label, words) => {
   show(listedCall({ published: { ...published, ...changes } }));
@@ -350,7 +376,6 @@ test("when the details fail the story stands and the page says why", async () =>
     "What this call was read with could not be loaded. Start it with docker compose up -d.",
   );
   expect(story.querySelector("code")?.textContent).toBe("docker compose up -d");
-  expect(number("Outlook in the release")).toBe("could not be loaded");
 });
 
 test("the earlier fiscal quarters are closed at first and hold everything about their call", async () => {
@@ -362,7 +387,10 @@ test("the earlier fiscal quarters are closed at first and hold everything about 
     signals: [knownFunding, cut],
     had_previous_call: false,
     release_guidance: "none",
+    read_at: "2027-02-02T09:00:00Z",
+    in_time: false,
     published,
+    release: { ...nothingReleased, read_at: "2027-02-02T09:00:00Z", outlook: "none" },
   });
   const first = companyCall({ fiscal_quarter: "2026Q2", announced_at: null });
   show(listedCall(), { details: [companyCall(), before, first] });
@@ -373,14 +401,13 @@ test("the earlier fiscal quarters are closed at first and hold everything about 
   fireEvent.click(count);
   const titles = [...all.querySelectorAll("details details > summary")].map((s) => s.textContent);
   expect(titles).toEqual([
-    "2026Q3Announced Tue 27 Oct 2026Caution score 3, flagged",
-    "2026Q2Announced not knownCaution score 0",
+    "2026Q3Announced Tue 27 Oct 2026Caution score 3, flaggedBacktest: read 5 days after the deadline",
+    "2026Q2Announced not knownCaution score 0In time",
   ]);
+  expect(within(one).getByRole("link").getAttribute("href")).toBe("/?company=KAT&quarter=2026Q3");
   expect(one.textContent).toContain("Read without the previous call,");
   expect(within(one).getByText("Lowered: cash flow")).toBeTruthy();
-  expect(number("Outlook in the release", one)).toBe(
-    "noneThe release gives no outlook, or only a first one for a new period.",
-  );
+  expect(number("Outlook in the release", one)).toBe("noneNo outlook was found in the release.");
   expect(
     within(one)
       .getAllByRole("heading", { level: 4 })
@@ -400,7 +427,14 @@ test("a Company without an earlier read call says so", async () => {
 test("the earlier quarters are closed again for another Company", async () => {
   const story = (ticker: string) => {
     const call = listedCall({ ticker });
-    return <LeadStory call={call} listing={listing({ calls: [call] })} positionUsd={250_000} />;
+    return (
+      <LeadStory
+        call={call}
+        listing={listing({ calls: [call] })}
+        positionUsd={250_000}
+        links={noLinks}
+      />
+    );
   };
   stubApi((path) => (path.endsWith("/shape") ? shapeWith() : []));
   const { rerender } = render(story("KAT"));
@@ -484,4 +518,139 @@ test.each([
 ])("flagged: %s, the score has the colour %s", (flagged, colour) => {
   show(listedCall({ caution_score: 4, flagged }));
   expect(getComputedStyle(screen.getByText("4")).color).toBe(colour);
+});
+
+test("the score says whether its reading was in time, and whether time is left", () => {
+  vi.useFakeTimers({ now: new Date("2027-01-27T13:00:00Z"), toFake: ["Date"] });
+  show(listedCall({ published }));
+  expect(document.querySelector(".lead-score")?.textContent).toContain("In time, 8 h left");
+  expect(document.querySelector(".in-time")).not.toBeNull();
+});
+
+test("a backtest says beside the score how late it was read, and never looks in time", () => {
+  show(listedCall({ in_time: false, read_at: "2027-02-03T10:00:00Z", published }));
+  expect(document.querySelector(".lead-score")?.textContent).toContain(
+    "Backtest: read 6 days after the deadline",
+  );
+  expect(document.querySelector(".in-time")).toBeNull();
+  expect(text()).toContain("Read on 3 February 2027 by made-up-model.");
+});
+
+const gap = { opening_gap: 3.1, reaction_days: 1 };
+
+test("the opening gap is said to be over before anyone could trade", () => {
+  show(listedCall({ published: { ...published, ...gap } }));
+  expect(number("Share’s reaction")).toContain(
+    "Opening gap +3.10%, over before anyone could trade on the news",
+  );
+  expect(text()).not.toContain("two trading days");
+});
+
+test("a gap that is known before the entry day’s close is shown", () => {
+  show(listedCall({ published: { ...published, ...gap, reaction: null } }));
+  expect(number("Share’s reaction")).toBe(
+    "not known until the entry day’s close is storedOpening gap +3.10%, over before anyone could trade on the news",
+  );
+});
+
+test("a reaction over two trading days is marked", () => {
+  show(listedCall({ published: { ...published, reaction_days: 2 } }));
+  expect(screen.getByText("Covers two trading days").className).toBe("stressed");
+});
+
+test("a comparison with the Watch Group is never called one with peers", () => {
+  const compared = { ...published, reaction_vs_peers: null, reaction_vs_watch_group: -2.1 };
+  show(listedCall({ group: "watch", published: compared }));
+  expect(number("Share’s reaction")).toContain("-2.10% against the Watch group");
+  expect(number("Share’s reaction")).not.toMatch(/peers/);
+});
+
+test("a Watch Group call without any comparison says so", () => {
+  show(listedCall({ group: "watch", published: { ...published, reaction_vs_peers: null } }));
+  expect(number("Share’s reaction")).toContain("not known against its peers or the Watch group");
+});
+
+test("the release’s own words stand behind its figures", () => {
+  const release = {
+    ...nothingReleased,
+    read_at: "2027-02-02T09:00:00Z",
+    eps_gaap: { value: "-0.15", quote: "Net loss per share was $0.15, or $0.12 adjusted." },
+    eps_non_gaap: { value: "-0.12", quote: "Net loss per share was $0.15, or $0.12 adjusted." },
+  };
+  show(listedCall({ release }));
+  const words = document.querySelector<HTMLDetailsElement>(".release-words");
+  expect(words?.open).toBe(false);
+  expect(words?.querySelector("dl")?.textContent).toBe(
+    "GAAP EPS and Non-GAAP EPS“Net loss per share was $0.15, or $0.12 adjusted.”",
+  );
+});
+
+test("without a figure there are no words to open", () => {
+  show(listedCall());
+  expect(document.querySelector(".release-words")).toBeNull();
+});
+
+test("a score of 0 lists what was looked for and what was found but not counted", () => {
+  show(listedCall({ signals: [knownFunding] }));
+  expect(screen.getByRole("heading", { name: "What a score of 0 means" })).toBeTruthy();
+  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    "Guidance cut not found",
+    "Cautious tone not found",
+    "Customer delay not found",
+    "Milestone delay not found",
+    "Funding pressure found, but already known: not counted",
+  ]);
+  expect(text()).toContain("How many warnings the readings miss has not been measured.");
+  // The words behind it still follow.
+  expect(screen.getByRole("article").textContent).toContain("Cash lasts into the third quarter.");
+});
+
+test("once readings were checked by hand, a score of 0 says how many warnings they missed", () => {
+  const call = listedCall();
+  const hand_check = { calls: 20, missed: 1, checked_at: "2027-02-05T09:00:00Z" };
+  stubApi(never);
+  render(
+    <LeadStory
+      call={call}
+      listing={listing({ calls: [call], hand_check })}
+      positionUsd={250_000}
+      links={noLinks}
+    />,
+  );
+  expect(text()).toContain(
+    "A person checked 20 calls by hand up to 5 February 2027: the readings had missed 1 signal. The calls were not chosen at random",
+  );
+  expect(text()).not.toContain("has not been measured");
+});
+
+test("only a score of 0 is explained", () => {
+  show(listedCall({ caution_score: 2, flagged: true, signals: [milestoneDelay] }));
+  expect(screen.queryByRole("heading", { name: "What a score of 0 means" })).toBeNull();
+});
+
+test("an unread call has no score to explain", () => {
+  show(listedCall(unread("not_asked_yet")));
+  expect(screen.queryByRole("heading", { name: "What a score of 0 means" })).toBeNull();
+});
+
+test("an earlier quarter says so and links to the newest one", async () => {
+  const call = listedCall({ fiscal_quarter: "2026Q3" });
+  stubApi((path) =>
+    path.endsWith("/shape")
+      ? shapeWith()
+      : [companyCall(), companyCall({ fiscal_quarter: "2026Q3" })],
+  );
+  render(
+    <LeadStory
+      call={call}
+      newer={listedCall()}
+      listing={listing()}
+      positionUsd={250_000}
+      links={noLinks}
+    />,
+  );
+  const newest = screen.getByRole("link", { name: "Go to the newest one, 2026Q4" });
+  expect(newest.getAttribute("href")).toBe("/?company=KAT&quarter=2026Q4");
+  expect(screen.getByRole("heading", { name: "Other fiscal quarters" })).toBeTruthy();
+  expect(await screen.findByText("1 read")).toBeTruthy();
 });

@@ -32,6 +32,25 @@
   color: var(--quiet);
 }
 
+.lead-newer {
+  margin-bottom: 16px;
+  font-size: var(--small);
+}
+
+/* No story: the page says which call it does not have. */
+.no-story {
+  padding-block: 48px 40px;
+}
+
+.no-story h1 {
+  margin-bottom: 24px;
+  font-size: clamp(34px, 5vw, 64px);
+}
+
+.no-story p {
+  font-size: 18px;
+}
+
 .lead-standfirst {
   margin: 24px 0 0;
   max-width: 46ch;
@@ -63,6 +82,11 @@
   display: block;
 }
 
+.lead-score p > .timely {
+  width: fit-content;
+  margin-top: 10px;
+}
+
 /* Below the words, not beside them: the number and what it is stand on one line. */
 @media (max-width: 899px) {
   .lead-score {
@@ -92,6 +116,7 @@
   font-size: clamp(32px, 4vw, 40px);
 }
 
+.read-by,
 .read-with {
   margin: 0;
   color: var(--quiet);
@@ -207,6 +232,36 @@
   display: block;
   margin-top: 4px;
   font-size: var(--small);
+}
+
+.numbers dd .stressed {
+  font-weight: 600;
+}
+
+.release-words {
+  margin-top: 24px;
+  font-size: var(--small);
+}
+
+.release-words summary {
+  display: inline-block;
+  padding-block: 10px;
+  text-decoration: underline;
+  text-underline-offset: 5px;
+  cursor: pointer;
+}
+
+.release-words dl {
+  margin: 8px 0 0;
+}
+
+.release-words dt {
+  color: var(--quiet);
+}
+
+.release-words dd {
+  max-width: 62ch;
+  margin: 2px 0 16px;
 }
 
 .earlier {

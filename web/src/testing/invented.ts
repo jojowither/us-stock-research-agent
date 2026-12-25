@@ -1,8 +1,36 @@
 /** Invented answers of the API for tests. No Company, quote or number here is real. */
 
-import type { CallSignal, LatestCalls, ListedCall, PublishedNumbers } from "../api/api";
+import type {
+  CallSignal,
+  LatestCalls,
+  ListedCall,
+  PublishedNumbers,
+  ReleaseNumbers,
+} from "../api/api";
+import type { StoryLinks } from "../CallLink";
+
+/** Links whose address names the call and which lead nowhere. */
+export const noLinks: StoryLinks = {
+  address: (ticker, quarter) => `/?company=${ticker}&quarter=${quarter}`,
+  open: () => {},
+};
 
 export const nothingPublished: PublishedNumbers = { reported_earlier: false };
+
+/** What the API says of a release without a Release Reading. */
+export const nothingReleased: ReleaseNumbers = {
+  outlook: "not_known",
+  eps_basis: "not_known",
+  refused: [],
+};
+
+/** When and with what a read call was read. */
+export const readBefore = {
+  read_at: "2027-01-27T09:00:00Z",
+  in_time: true,
+  model: "made-up-model",
+  instructions_hash: "made-up",
+} satisfies Partial<ListedCall>;
 
 export const milestoneDelay: CallSignal = {
   kind: "milestone_delay",
@@ -24,8 +52,17 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     caution_score: 0,
     flagged: false,
     signals: [],
+    ...readBefore,
     previous_score: null,
+    previous_flagged: null,
+    transcript_requests: {
+      answered: 1,
+      last_answered_at: "2027-01-27T08:00:00Z",
+      failed: 0,
+      last_failed_at: null,
+    },
     published: nothingPublished,
+    release: nothingReleased,
     ...changes,
   };
 }
@@ -35,11 +72,16 @@ export const unread = (state: Exclude<ListedCall["state"], "read">): Partial<Lis
   caution_score: null,
   flagged: null,
   signals: null,
+  read_at: null,
+  in_time: null,
+  model: null,
+  instructions_hash: null,
 });
 
 export function listing(changes: Partial<LatestCalls> = {}): LatestCalls {
   return {
     group: "validation",
+    quarters: "newest",
     industries: [{ industry: "evtol", companies: 1, unread: 0, unannounced: [] }],
     flag_score: 2,
     weights: {
@@ -49,6 +91,14 @@ export function listing(changes: Partial<LatestCalls> = {}): LatestCalls {
       funding_pressure: 2,
       cautious_tone: 1,
     },
+    looked_for: [
+      "guidance_cut",
+      "cautious_tone",
+      "customer_delay",
+      "milestone_delay",
+      "funding_pressure",
+    ],
+    hand_check: null,
     unreadable: 0,
     calls: [listedCall()],
     ...changes,

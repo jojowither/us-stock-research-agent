@@ -1,11 +1,13 @@
 """The Validation Report: what the validation computes and the page shows."""
 
 from datetime import date
+from decimal import Decimal
 from enum import StrEnum
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from earnings_signals.calls import EpsAgainstEstimate, FiscalQuarter
+from earnings_signals.calls import FiscalQuarter
+from earnings_signals.release_numbers import EpsBasis, OutlookState
 from earnings_signals.signals import Guidance, SignalKind
 from stock_agent.facts import Ticker
 
@@ -57,6 +59,12 @@ class Check(StrEnum):
     WITHOUT_ANNOUNCING_PEERS = "without_announcing_peers"
     # The Peers' mean counts times the share's beta to it.
     BETA_ADJUSTED = "beta_adjusted"
+    # When the release compares no outlook, the baseline's outlook condition is met if the
+    # midpoint for the next quarter's revenue is below the revenue just reported.
+    NEW_PERIOD_OUTLOOK = "new_period_outlook"
+    # The baseline's EPS condition uses the release's non-GAAP figure, or GAAP when there is none,
+    # against the same estimate.
+    RELEASE_EPS = "release_eps"
 
 
 class HorizonReturn(BaseModel):
@@ -87,6 +95,15 @@ class SignalSeen(BaseModel):
     new_in_call: bool
 
 
+class StoredEps(BaseModel):
+    """The outside source's figures for one quarter."""
+
+    reported: Decimal | None = Field(
+        description="Null when the source gives only the estimate: the baseline then has no EPS."
+    )
+    estimated: Decimal
+
+
 class CallResult(BaseModel):
     """One measured call: what the results are made of."""
 
@@ -113,8 +130,21 @@ class CallResult(BaseModel):
         "without a beta."
     )
     signals: list[SignalSeen]
-    eps: EpsAgainstEstimate | None = Field(description="Null when none is stored.")
+    eps: StoredEps | None = Field(description="Null when no estimate is stored.")
     release_guidance: Guidance
+    outlook: OutlookState = Field(
+        description="`release_guidance`, with a New-Period Outlook told from none at all."
+    )
+    next_quarter_change: float | None = Field(
+        description="From the reported quarter's revenue to the midpoint of the next quarter's "
+        "outlook, in percent; null when not known."
+    )
+    release_eps: Decimal | None = Field(
+        description="The Company's own EPS, non-GAAP or else GAAP; null when not known."
+    )
+    release_eps_basis: EpsBasis | None = Field(
+        default=None, description="Which of the two `release_eps` is: `gaap` or `non_gaap`."
+    )
     reaction: float = Field(
         description="The share's Price Change from the last close before the announcement to the "
         "entry day's close, in percent."
@@ -122,6 +152,10 @@ class CallResult(BaseModel):
     reaction_vs_peers: float
     caution_score: int
     avoided_by: list[Rule]
+    # What the baseline does under each of the two Checks that rest on the Release Reading. Null
+    # when a figure it needs is not known: the call is then left out of that Check alone.
+    avoided_with_new_period_outlook: bool | None
+    avoided_with_release_eps: bool | None
     read_at: AwareDatetime
     in_time: bool = Field(
         description="Whether the reading was stored after the announcement and before the entry "
@@ -130,7 +164,7 @@ class CallResult(BaseModel):
     )
     opening_gap: float | None = Field(
         description="Percent from the last close before the announcement to the next open; null "
-        "without that open."
+        "without that open, and when the release came while the market was open."
     )
     cost_percent: float | None = Field(
         description="Estimated cost of buying and selling the share once; null when a "
@@ -158,6 +192,10 @@ class CheckResult(BaseModel):
     check: Check
     # Calls the check can measure.
     calls: int
+    used: int = Field(
+        description="Those of `calls` in which the Check used what it changes. In the others it "
+        "is the main result again, so with 0 it has tested nothing."
+    )
     improvement: Improvement
 
 

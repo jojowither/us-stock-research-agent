@@ -11,7 +11,8 @@ from decimal import Decimal
 from itertools import pairwise
 from statistics import fmean, linear_regression, quantiles
 
-from earnings_signals.calls import EASTERN, EpsResult, eastern_date
+from earnings_signals.calls import EASTERN, EpsResult, eastern_date, reported_earlier
+from stock_agent.db import DailyPrice
 
 # Early closes (13:00, a few days a year) are not modelled: a release between 13:00 and 16:00
 # on one has its reaction measured from the day before.
@@ -98,6 +99,38 @@ def first_open_after(
         (day for day in trading_days if datetime.combine(day, MARKET_OPEN, EASTERN) > announced_at),
         None,
     )
+
+
+def _is_during_trading(trading_days: Sequence[date], announced_at: datetime) -> bool:
+    moment = announced_at.astimezone(EASTERN)
+    return moment.date() in trading_days and MARKET_OPEN <= moment.time() < MARKET_CLOSE
+
+
+def opening_gap(
+    prices: Mapping[date, DailyPrice],
+    trading_days: Sequence[date],
+    announced_at: datetime,
+    eps_result: EpsResult | None,
+) -> float | None:
+    """The Opening Gap in percent, from the close the reaction starts from to the first open after
+    the release.
+
+    None without either price; for a release that came while the market was open, since anyone
+    could trade on it before that open; and when the results were reported on an earlier day than
+    the SEC accepted the release, since that close may already hold the news."""
+    if reported_earlier(eps_result, eastern_date(announced_at)):
+        return None
+    if _is_during_trading(trading_days, announced_at) and not _known_pre_market(
+        announced_at, eps_result
+    ):
+        return None
+    before, _ = reaction_start(trading_days, announced_at, eps_result)
+    opening = first_open_after(trading_days, announced_at, eps_result)
+    start = None if before is None else prices.get(before)
+    end = None if opening is None else prices.get(opening)
+    if start is None or not start.adjusted_close or end is None or not end.adjusted_open:
+        return None
+    return float((end.adjusted_open / start.adjusted_close - 1) * 100)
 
 
 def is_in_time(read_at: datetime, announced_at: datetime, entry: date) -> bool:

@@ -1,6 +1,6 @@
 """signals-update: the daily backup, then one run of the three steps that turn a new Earnings
-Release into a Call Reading: store the announcements, fetch transcripts and EPS results, read the
-calls that are ready."""
+Release into a Call Reading and a Release Reading: store the announcements, fetch transcripts and
+EPS results, read the calls that are ready and their releases."""
 
 import argparse
 import asyncio
@@ -16,7 +16,6 @@ from pydantic import ValidationError
 from earnings_signals import call_ingestion, store
 from earnings_signals.announcement_ingestion import ingest_announcements
 from earnings_signals.call_ingestion import (
-    TRANSCRIPT_EXPECTED_DAYS,
     UNREACHED,
     count_argument,
     ingest_calls,
@@ -37,8 +36,9 @@ from earnings_signals.readings import (
     stored_calls,
     stored_readings,
 )
+from earnings_signals.returns import is_in_time
 from earnings_signals.settings import CallIngestSettings
-from earnings_signals.trading_calendar import in_time_deadline, is_new_call
+from earnings_signals.trading_calendar import entry_day, in_time_deadline, is_new_call
 from stock_agent import answering, backup, db
 from stock_agent.error_text import first_line
 from stock_agent.ingestion import SEC_REQUEST_GAP
@@ -47,6 +47,8 @@ from stock_agent.settings import SecSettings, explain
 
 COMMAND = "signals-update"
 DEFAULT_READINGS = 15
+# How old a call can be for its late transcript to have a line of its own.
+LATE_FOR = timedelta(days=60)
 # Where the developer who runs the command lives.
 TAIWAN = ZoneInfo("Asia/Taipei")
 
@@ -70,7 +72,7 @@ def main(
         prog=COMMAND,
         description="Back up the database when the newest backup is more than 20 hours old, store "
         "new earnings announcements, fetch missing transcripts and EPS results, and read the calls "
-        "that are ready, the calls that can still be read in time first. "
+        "that are ready, the calls that can still be read in time first, and their releases. "
         "Prices have a command of their own, stock-ingest-prices.",
     )
     parser.add_argument(
@@ -78,7 +80,8 @@ def main(
         type=count_argument,
         default=DEFAULT_READINGS,
         metavar="N",
-        help="read at most N calls, which costs money (default: %(default)s)",
+        help="read at most N calls, each with its release, which costs money; the release of a "
+        "call read before counts as one too (default: %(default)s)",
     )
     parser.add_argument(
         "--dry-run",
@@ -139,6 +142,7 @@ def main(
         limit=args.limit,
         dry_run=dry_run,
         estimate_first=True,
+        with_releases=True,
         command=COMMAND,
         sleep=sleep,
         clock=clock,
@@ -166,16 +170,13 @@ def _print_new_calls(settings: UpdateSettings, started: datetime, now: datetime)
     return 0
 
 
-def _recent_calls(conn: psycopg.Connection, started: datetime) -> list[tuple[StoredCall, datetime]]:
-    """The groups' calls announced while a transcript could still be expected, and when. Without a
-    quarter that has no release: it is dated by its 10-Q or 10-K, which can come weeks after the
-    news. Raises Failure."""
-    since = started - timedelta(days=TRANSCRIPT_EXPECTED_DAYS)
+def _announced_calls(conn: psycopg.Connection) -> list[tuple[StoredCall, datetime]]:
+    """The groups' calls and when they were announced. Without a quarter that has no release: it is
+    dated by its 10-Q or 10-K, which can come weeks after the news. Raises Failure."""
     return [
         (call, call.announced_at)
         for call in stored_calls(conn, None)
         if call.announced_at is not None
-        and call.announced_at > since
         and group_of(call.ticker) is not None
         and find_release(conn, call.ticker, call.fiscal_quarter) is not None
     ]
@@ -187,23 +188,31 @@ def _was_new(announced_at: datetime, started: datetime) -> bool:
 
 
 def _found_late(conn: psycopg.Connection, started: datetime) -> list[str]:
-    """The transcripts this run found of calls that were no longer New Calls, without which the
-    source would look faster than it is. Raises Failure."""
-    lines = []
-    for call, announced_at in _recent_calls(conn, started):
+    """The transcripts this run found of calls that were no longer New Calls, however old the call:
+    without them the source would look faster than it is. Those of calls long past are only
+    counted, as a Company's first backfill finds many. Raises Failure."""
+    lines, long_past = [], 0
+    for call, announced_at in _announced_calls(conn):
         if not call.has_transcript or _was_new(announced_at, started):
             continue
         _, found_at = store.transcript_checks(conn, call.ticker)[call.fiscal_quarter]
-        if found_at >= started:
-            found = _found(announced_at, found_at)
-            lines.append(f"{call.ticker} {call.fiscal_quarter}: {found}, after its deadline")
+        if found_at < started:
+            continue
+        if found_at - announced_at > LATE_FOR:
+            long_past += 1
+            continue
+        found = _found(announced_at, found_at)
+        lines.append(f"{call.ticker} {call.fiscal_quarter}: {found}, after its deadline")
+    if long_past:
+        transcripts = "1 transcript" if long_past == 1 else f"{long_past} transcripts"
+        lines.append(f"{transcripts} found of calls announced over {LATE_FOR.days} days ago")
     return lines
 
 
 def _new_calls(conn: psycopg.Connection, started: datetime, now: datetime) -> list[str]:
     """Raises Failure."""
     new = []
-    for call, announced_at in _recent_calls(conn, started):
+    for call, announced_at in _announced_calls(conn):
         if _was_new(announced_at, started):
             deadline = in_time_deadline(announced_at)
             line = _describe(conn, call, announced_at, deadline, now)
@@ -221,7 +230,8 @@ def _describe(
     read_at = store.reading_times(conn, call.ticker).get(call.fiscal_quarter)
     check = store.transcript_checks(conn, call.ticker).get(call.fiscal_quarter)
     if read_at is not None:
-        state = "read in time" if announced_at <= read_at < deadline else "read, but not in time"
+        in_time = is_in_time(read_at, announced_at, entry_day(announced_at))
+        state = "read in time" if in_time else "read, but not in time"
         reading = stored_readings(conn).get((call.ticker, call.fiscal_quarter))
         if reading is not None and not reading.had_previous_call:
             state += ", without the previous call"

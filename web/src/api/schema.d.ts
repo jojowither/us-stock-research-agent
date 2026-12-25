@@ -13,8 +13,7 @@ export interface paths {
         };
         /**
          * Latest Calls
-         * @description The newest call of each Company in the group, read or not, with the published numbers
-         *     around it.
+         * @description Calls of the group with the published numbers around each.
          */
         get: operations["latest_calls_signals_calls_get"];
         put?: never;
@@ -94,6 +93,19 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * Amount
+         * @description US dollars: per share for EPS, a loss below zero.
+         */
+        Amount: {
+            /** Value */
+            value: string;
+            /**
+             * Quote
+             * @description The release's own words that give it, exactly.
+             */
+            quote: string;
+        };
+        /**
          * CallResult
          * @description One measured call: what the results are made of.
          */
@@ -134,9 +146,23 @@ export interface components {
             relative_beta_adjusted: number | null;
             /** Signals */
             signals: components["schemas"]["SignalSeen"][];
-            /** @description Null when none is stored. */
-            eps: components["schemas"]["EpsAgainstEstimate"] | null;
+            /** @description Null when no estimate is stored. */
+            eps: components["schemas"]["StoredEps"] | null;
             release_guidance: components["schemas"]["Guidance"];
+            /** @description `release_guidance`, with a New-Period Outlook told from none at all. */
+            outlook: components["schemas"]["OutlookState"];
+            /**
+             * Next Quarter Change
+             * @description From the reported quarter's revenue to the midpoint of the next quarter's outlook, in percent; null when not known.
+             */
+            next_quarter_change: number | null;
+            /**
+             * Release Eps
+             * @description The Company's own EPS, non-GAAP or else GAAP; null when not known.
+             */
+            release_eps: string | null;
+            /** @description Which of the two `release_eps` is: `gaap` or `non_gaap`. */
+            release_eps_basis?: components["schemas"]["EpsBasis"] | null;
             /**
              * Reaction
              * @description The share's Price Change from the last close before the announcement to the entry day's close, in percent.
@@ -148,6 +174,10 @@ export interface components {
             caution_score: number;
             /** Avoided By */
             avoided_by: components["schemas"]["Rule"][];
+            /** Avoided With New Period Outlook */
+            avoided_with_new_period_outlook: boolean | null;
+            /** Avoided With Release Eps */
+            avoided_with_release_eps: boolean | null;
             /**
              * Read At
              * Format: date-time
@@ -160,7 +190,7 @@ export interface components {
             in_time: boolean;
             /**
              * Opening Gap
-             * @description Percent from the last close before the announcement to the next open; null without that open.
+             * @description Percent from the last close before the announcement to the next open; null without that open, and when the release came while the market was open.
              */
             opening_gap: number | null;
             /**
@@ -222,19 +252,24 @@ export interface components {
          * CallState
          * @enum {string}
          */
-        CallState: "read" | "older_format" | "ready_to_read" | "waiting_for_previous_transcript" | "waiting_for_transcript" | "no_transcript_expected" | "left_out";
+        CallState: "read" | "older_format" | "ready_to_read" | "waiting_for_previous_transcript" | "not_asked_yet" | "waiting_for_transcript" | "no_transcript_expected" | "left_out";
         /**
          * Check
          * @description One thing changed about the main question, at the main horizon and in all weeks. Added
          *     after a first result had been seen (ADR 0008), so none of them replaces the main result.
          * @enum {string}
          */
-        Check: "reaction_only" | "without_announcing_peers" | "beta_adjusted";
+        Check: "reaction_only" | "without_announcing_peers" | "beta_adjusted" | "new_period_outlook" | "release_eps";
         /** CheckResult */
         CheckResult: {
             check: components["schemas"]["Check"];
             /** Calls */
             calls: number;
+            /**
+             * Used
+             * @description Those of `calls` in which the Check used what it changes. In the others it is the main result again, so with 0 it has tested nothing.
+             */
+            used: number;
             improvement: components["schemas"]["Improvement"];
         };
         /**
@@ -273,7 +308,26 @@ export interface components {
              * @description Whether the reading looked for the outlook before a guidance cut. False for one made before that was asked, whose signals then lack it without it being missing.
              */
             earlier_outlook_asked: boolean;
+            /**
+             * Read At
+             * Format: date-time
+             * @description Reading a call again moves it.
+             */
+            read_at: string;
+            /** Model */
+            model: string;
+            /**
+             * Instructions Hash
+             * @description Changes with the reading instructions.
+             */
+            instructions_hash: string;
+            /**
+             * In Time
+             * @description Whether the reading was stored before the deadline, as the validation decides it; false: a backtest. Null when the call has no reading or no known deadline.
+             */
+            in_time: boolean | null;
             published: components["schemas"]["PublishedNumbers"];
+            release: components["schemas"]["ReleaseNumbers"];
         };
         /** EpsAgainstEstimate */
         EpsAgainstEstimate: {
@@ -282,6 +336,12 @@ export interface components {
             /** Estimated */
             estimated: string;
         };
+        /**
+         * EpsBasis
+         * @description Which of the Company's own EPS figures the source's one is.
+         * @enum {string}
+         */
+        EpsBasis: "gaap" | "non_gaap" | "both" | "neither" | "not_known";
         /** Evidence */
         Evidence: {
             /** @description Which of the given texts the quote is copied from. */
@@ -292,6 +352,12 @@ export interface components {
              */
             quote: string;
         };
+        /**
+         * FigureName
+         * @description Every figure of a Release Reading.
+         * @enum {string}
+         */
+        FigureName: "revenue" | "eps_gaap" | "eps_non_gaap" | "next_quarter_revenue" | "next_quarter_eps_gaap" | "next_quarter_eps_non_gaap" | "year_revenue" | "year_eps_gaap" | "year_eps_non_gaap";
         /**
          * Group
          * @enum {string}
@@ -307,6 +373,27 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * HandCheck
+         * @description What a person found missing in the Call Readings of one model and set of instructions.
+         */
+        HandCheck: {
+            /**
+             * Calls
+             * @description Calls checked by hand. They were not chosen at random: calls with a guidance cut or a customer delay are over-represented.
+             */
+            calls: number;
+            /**
+             * Missed
+             * @description Kinds of signal that these calls have and their readings lack, each kind counted once a call.
+             */
+            missed: number;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
         };
         /**
          * HorizonReturn
@@ -372,6 +459,8 @@ export interface components {
         /** LatestCalls */
         LatestCalls: {
             group: components["schemas"]["Group"];
+            /** @description Which calls `calls` holds. */
+            quarters: components["schemas"]["Quarters"];
             /** Industries */
             industries: components["schemas"]["IndustryProgress"][];
             /**
@@ -384,19 +473,26 @@ export interface components {
                 [key: string]: number;
             };
             /**
+             * Looked For
+             * @description The kinds of signal every reading looks for, found or not.
+             */
+            looked_for: components["schemas"]["SignalKind"][];
+            /** @description What a person found missing in the readings that the validated model made under the current instructions; null: not measured. */
+            hand_check: components["schemas"]["HandCheck"] | null;
+            /**
              * Unreadable
              * @description Readings left out: made in an older format.
              */
             unreadable: number;
             /**
              * Calls
-             * @description Each Company's newest call, read or not, newest announcement first; one without an announcement comes last.
+             * @description The calls `quarters` names, newest announcement first; one without an announcement comes last. Only `newest` holds unread calls, one for each Company.
              */
             calls: components["schemas"]["ListedCall"][];
         };
         /**
          * ListedCall
-         * @description A Company's newest call, read or not.
+         * @description One call of the list, read or not.
          */
         ListedCall: {
             /** Ticker */
@@ -431,11 +527,53 @@ export interface components {
              */
             signals: components["schemas"]["CallSignal"][] | null;
             /**
+             * Read At
+             * @description Null unless `state` is `read`. Reading a call again moves it.
+             */
+            read_at: string | null;
+            /**
+             * In Time
+             * @description Whether the reading was stored before the deadline, as the validation decides it; false: a backtest. Null when the call has no reading or no known deadline.
+             */
+            in_time: boolean | null;
+            /**
+             * Model
+             * @description Null unless `state` is `read`.
+             */
+            model: string | null;
+            /**
+             * Instructions Hash
+             * @description Null unless `state` is `read`. Changes with the reading instructions.
+             */
+            instructions_hash: string | null;
+            /**
              * Previous Score
              * @description The previous fiscal quarter's Caution Score; null when that quarter has no readable Call Reading.
              */
             previous_score: number | null;
+            /**
+             * Previous Flagged
+             * @description Null when `previous_score` is.
+             */
+            previous_flagged: boolean | null;
+            transcript_requests: components["schemas"]["TranscriptRequests"];
             published: components["schemas"]["PublishedNumbers"];
+            release: components["schemas"]["ReleaseNumbers"];
+        };
+        /**
+         * Outlook
+         * @description What the release expects of one period; null for a figure it does not give, or one that
+         *     was refused.
+         */
+        Outlook: {
+            /**
+             * Period
+             * @description A quarter like "2027Q4" or a year like "2027".
+             */
+            period: string;
+            revenue?: components["schemas"]["RevenueRange"] | null;
+            eps_gaap?: components["schemas"]["Range"] | null;
+            eps_non_gaap?: components["schemas"]["Range"] | null;
         };
         /**
          * OutlookItem
@@ -443,6 +581,12 @@ export interface components {
          * @enum {string}
          */
         OutlookItem: "revenue" | "margin" | "earnings" | "cash_flow" | "other";
+        /**
+         * OutlookState
+         * @description What the Earnings Release does about the Company's own outlook.
+         * @enum {string}
+         */
+        OutlookState: "raised" | "maintained" | "lowered" | "new_period" | "none" | "not_known";
         /**
          * PeerReturn
          * @description One Peer over the main horizon.
@@ -490,6 +634,21 @@ export interface components {
              */
             reaction_vs_peers?: number | null;
             /**
+             * Reaction Vs Watch Group
+             * @description For a Watch Group call whose `reaction_vs_peers` is null: the reaction minus the mean of the rest of the Watch Group, whose industries differ. Never a comparison with Peers. Null when it is not known.
+             */
+            reaction_vs_watch_group?: number | null;
+            /**
+             * Reaction Days
+             * @description How many Trading Days the reaction covers: 1, or 2 when the news came before a day's close, since the entry is only at the next day's.
+             */
+            reaction_days?: number | null;
+            /**
+             * Opening Gap
+             * @description The part of the reaction that was over before anyone could trade on the news: percent from its starting close to the next open. Null when it is not known, and when the release came while the market was open.
+             */
+            opening_gap?: number | null;
+            /**
              * Reported Earlier
              * @description Whether the results were reported on an earlier day than the SEC accepted the release, so that the reaction may miss the first move.
              * @default false
@@ -497,6 +656,90 @@ export interface components {
             reported_earlier: boolean;
             /** @description For the position asked about, from the 20 Trading Days before the news; null when a price or a volume is missing on any of them. */
             trading_cost?: components["schemas"]["TradingCost"] | null;
+        };
+        /**
+         * Quarters
+         * @description Which of the group's calls are listed.
+         * @enum {string}
+         */
+        Quarters: "newest" | "read" | "flagged";
+        /**
+         * Range
+         * @description What a Company expects, in the units of an Amount; `low` equals `high` for a single figure.
+         *     For "10 billion, plus or minus 2%" they are worked out from the quote, not found in it.
+         */
+        Range: {
+            /** Low */
+            low: string;
+            /** High */
+            high: string;
+            /**
+             * Quote
+             * @description The release's own words that give it, exactly.
+             */
+            quote: string;
+        };
+        /**
+         * ReleaseNumbers
+         * @description What the Release Reading of the release stored now holds, and what follows from it. A null
+         *     figure is not known when `refused` names it or `read_at` is null, and otherwise not in the
+         *     release.
+         */
+        ReleaseNumbers: {
+            /**
+             * Read At
+             * @description Null when there is no Release Reading of the stored release.
+             */
+            read_at?: string | null;
+            /** @description `new_period`: an outlook for a period that had none before, so it is compared with nothing. `none`: the release gives no outlook. */
+            outlook: components["schemas"]["OutlookState"];
+            next_quarter?: components["schemas"]["Outlook"] | null;
+            year?: components["schemas"]["Outlook"] | null;
+            /**
+             * Next Quarter Change
+             * @description From the reported quarter's revenue to the midpoint of the next quarter's outlook, in percent. It includes the season.
+             */
+            next_quarter_change?: number | null;
+            /** @description Of the reported quarter, in whole US dollars. */
+            revenue?: components["schemas"]["RevenueAmount"] | null;
+            eps_gaap?: components["schemas"]["Amount"] | null;
+            eps_non_gaap?: components["schemas"]["Amount"] | null;
+            /** @description Which of the two the reported EPS of the published numbers is. */
+            eps_basis: components["schemas"]["EpsBasis"];
+            /**
+             * Refused
+             * @description Figures the reading gave that did not match their quotes.
+             * @default []
+             */
+            refused: components["schemas"]["FigureName"][];
+        };
+        /**
+         * RevenueAmount
+         * @description Whole US dollars, whatever unit the release uses.
+         */
+        RevenueAmount: {
+            /** Value */
+            value: string;
+            /**
+             * Quote
+             * @description The release's own words that give it, exactly.
+             */
+            quote: string;
+        };
+        /**
+         * RevenueRange
+         * @description Whole US dollars, whatever unit the release uses.
+         */
+        RevenueRange: {
+            /** Low */
+            low: string;
+            /** High */
+            high: string;
+            /**
+             * Quote
+             * @description The release's own words that give it, exactly.
+             */
+            quote: string;
         };
         /**
          * Rule
@@ -566,6 +809,19 @@ export interface components {
          */
         Source: "call" | "previous_call" | "release";
         /**
+         * StoredEps
+         * @description The outside source's figures for one quarter.
+         */
+        StoredEps: {
+            /**
+             * Reported
+             * @description Null when the source gives only the estimate: the baseline then has no EPS.
+             */
+            reported: string | null;
+            /** Estimated */
+            estimated: string;
+        };
+        /**
          * TradingCost
          * @description What one position costs, and how large it is for the share.
          */
@@ -574,6 +830,29 @@ export interface components {
             percent: number;
             /** Share Of Volume */
             share_of_volume: number;
+        };
+        /**
+         * TranscriptRequests
+         * @description What asking the source for one call's transcript has led to.
+         */
+        TranscriptRequests: {
+            /**
+             * Answered
+             * @description How often the source answered. While the call has no transcript, each of them was "it has none".
+             */
+            answered: number;
+            /** Last Answered At */
+            last_answered_at: string | null;
+            /**
+             * Failed
+             * @description Requests without a usable answer, which say nothing.
+             */
+            failed: number;
+            /**
+             * Last Failed At
+             * @description Null also when the source has answered since.
+             */
+            last_failed_at: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -646,6 +925,8 @@ export interface operations {
                 group: components["schemas"]["Group"];
                 /** @description The position the Trading Cost is for. */
                 position_usd?: number;
+                /** @description Each Company's newest call, read or not; or every stored quarter that is read, or that is flagged. */
+                quarters?: components["schemas"]["Quarters"];
             };
             header?: never;
             path?: never;
