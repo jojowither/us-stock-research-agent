@@ -804,3 +804,203 @@ def test_a_stored_row_of_another_form_fails_its_company_alone(nvidia, run, sourc
         "store it again\n"
     )
     assert source.asked == ["NVDA 2027Q3"]
+
+
+# New Calls: a reading of one can still be In Time
+
+# A Wednesday after the close, and the next Trading Day's close, 16:00 in New York.
+JUST_ANNOUNCED = datetime(2026, 12, 16, 21, 5, tzinfo=UTC)
+DEADLINE = datetime(2026, 12, 17, 21, 0, tzinfo=UTC)
+
+
+def test_new_calls_come_before_all_other_work(nvidia, run, source):
+    announce(nvidia, "MSFT", 2, newest=JUST_ANNOUNCED)
+    announce(nvidia, "OKLO", 3, newest=JUST_ANNOUNCED)
+
+    assert run(now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
+
+    assert source.asked == [
+        "MSFT 2027Q3",
+        "MSFT 2027Q2",
+        "OKLO 2027Q3",
+        "OKLO 2027Q2",
+        "MSFT EPS",
+        "NVDA 2027Q3",
+        "NVDA 2027Q2",
+        "NVDA EPS",
+        "NVDA 2027Q1",
+        "MSFT 2027Q1",
+        "NVDA 2026Q4",
+        "MSFT 2026Q4",
+    ]
+
+
+def test_a_new_call_that_failed_before_comes_after_the_others_and_before_older_work(
+    nvidia, run, source
+):
+    announce(nvidia, "MSFT", 2, newest=JUST_ANNOUNCED)
+    with psycopg.connect(nvidia) as conn:
+        asked_at = JUST_ANNOUNCED - timedelta(days=1)
+        store.log_request(conn, 2, "2027Q3", asked_at, answered=False)
+
+    assert run(now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
+
+    assert source.asked[:4] == ["MSFT 2027Q2", "MSFT EPS", "MSFT 2027Q3", "NVDA 2027Q3"]
+
+
+def test_older_work_leaves_a_request_for_each_new_call_without_a_transcript(
+    nvidia, run, source, capsys
+):
+    announce(nvidia, "MSFT", 2, newest=JUST_ANNOUNCED)
+    announce(nvidia, "OKLO", 3, newest=JUST_ANNOUNCED)
+    source.answers["MSFT 2027Q3"] = no_transcript("MSFT", "2027Q3")
+    source.answers["OKLO 2027Q3"] = message("Error Message", "Invalid API call.")
+    # 04:05 and later in New York on the day after, so that all runs share a day's requests.
+    start = JUST_ANNOUNCED + timedelta(hours=12)
+
+    assert run("--limit", "8", now=start) == 1
+
+    # Five requests for the New Calls, one for older work, two kept.
+    assert source.asked == [
+        *["MSFT 2027Q3", "MSFT 2027Q2", "OKLO 2027Q3", "OKLO 2027Q2", "MSFT EPS"],
+        "NVDA 2027Q3",
+    ]
+    kept = "kept 2 requests for 2 new calls whose transcript is still missing; stored "
+    assert capsys.readouterr().out.startswith(kept)
+
+    # Too early to ask for the two again, and still nothing older takes their place.
+    assert run("--limit", "8", now=start + timedelta(hours=1)) == 0
+    assert source.asked == []
+    assert capsys.readouterr().out.startswith(kept)
+
+    source.answers.clear()
+    assert run("--limit", "8", now=start + timedelta(hours=3)) == 0
+    assert source.asked == ["MSFT 2027Q3", "OKLO 2027Q3"]
+    assert "kept" not in capsys.readouterr().out
+
+
+def test_nothing_is_kept_for_a_new_call_whose_transcript_was_found(nvidia, run, source, capsys):
+    announce(nvidia, "MSFT", 2, newest=JUST_ANNOUNCED)
+
+    assert run("--limit", "4", now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
+
+    assert source.asked == ["MSFT 2027Q3", "MSFT 2027Q2", "MSFT EPS", "NVDA 2027Q3"]
+    assert "kept" not in capsys.readouterr().out
+
+
+def test_a_quarter_without_a_release_is_no_new_call(nvidia, run, source, capsys):
+    """Its date is its 10-Q's or 10-K's, so its deadline is not known."""
+    announce(nvidia, "MSFT", 2, newest=JUST_ANNOUNCED)
+    with psycopg.connect(nvidia) as conn:
+        conn.execute("UPDATE earnings.announcements SET release_text = ' ' WHERE cik = 2")
+    source.answers["MSFT 2027Q3"] = no_transcript("MSFT", "2027Q3")
+
+    assert run("--limit", "4", now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
+
+    # The order of older work, with nothing kept back.
+    assert source.asked == ["NVDA 2027Q3", "MSFT 2027Q3", "NVDA 2027Q2", "MSFT 2027Q2"]
+    assert "kept" not in capsys.readouterr().out
+
+    assert run(now=JUST_ANNOUNCED + timedelta(hours=5)) == 0
+    assert "MSFT 2027Q3" not in source.asked
+
+
+def test_no_more_is_kept_than_is_left_of_the_day(nvidia, run, source, capsys):
+    announce(nvidia, "MSFT", 2, newest=JUST_ANNOUNCED)
+    announce(nvidia, "OKLO", 3, newest=JUST_ANNOUNCED)
+    for ticker in ("MSFT", "OKLO"):
+        source.answers[f"{ticker} 2027Q3"] = no_transcript(ticker, "2027Q3")
+
+    assert run("--limit", "6", now=JUST_ANNOUNCED + timedelta(hours=1)) == 0
+
+    assert len(source.asked) == 5
+    assert capsys.readouterr().out.startswith("kept 1 request for 2 new calls ")
+
+
+def test_a_new_calls_refused_item_waits_three_hours_however_often_it_was_refused(
+    earnings_database, run, source
+):
+    announce(earnings_database, "OKLO", 3, newest=JUST_ANNOUNCED, count=1)
+    source.answers["OKLO 2027Q3"] = message("Error Message", "Invalid API call.")
+    asked_after = []
+    for minutes in range(60, 24 * 60, 30):
+        run(now=JUST_ANNOUNCED + timedelta(minutes=minutes))
+        assert len(source.asked) <= 1
+        if source.asked:
+            asked_after.append(minutes / 60)
+
+    assert asked_after == [1, 4, 7, 10, 13, 16, 19, 22]
+
+
+@pytest.mark.parametrize(
+    ("first", "again", "asked"),
+    [
+        (timedelta(hours=1), timedelta(hours=3, seconds=-1), False),
+        (timedelta(hours=1), timedelta(hours=3), True),
+        # From one day into the next in New York: hours count, not dates.
+        (timedelta(hours=6), timedelta(hours=2), False),
+    ],
+)
+def test_a_new_calls_missing_transcript_is_asked_for_again_after_three_hours(
+    earnings_database, run, source, first, again, asked
+):
+    announce(earnings_database, "OKLO", 3, newest=JUST_ANNOUNCED, count=1)
+    source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
+    assert run(now=JUST_ANNOUNCED + first) == 0
+    assert source.asked == ["OKLO 2027Q3"]
+
+    assert run(now=JUST_ANNOUNCED + first + again) == 0
+
+    assert source.asked == (["OKLO 2027Q3"] if asked else [])
+
+
+@pytest.mark.parametrize(
+    ("announced_at", "deadline"),
+    [
+        (JUST_ANNOUNCED, DEADLINE),
+        # 16:05 and 16:00 in New York are an hour earlier in UTC in August.
+        (datetime(2026, 8, 26, 20, 5, tzinfo=UTC), datetime(2026, 8, 27, 20, 0, tzinfo=UTC)),
+    ],
+    ids=["winter", "summer"],
+)
+@pytest.mark.parametrize(
+    ("hours", "seconds", "asked"), [(3, -1, True), (3, 0, False), (2.9, -1, False)]
+)
+def test_the_short_wait_ends_with_the_deadline(
+    earnings_database, run, source, announced_at, deadline, hours, seconds, asked
+):
+    announce(earnings_database, "OKLO", 3, newest=announced_at, count=1)
+    source.answers["OKLO 2027Q3"] = no_transcript("OKLO", "2027Q3")
+    assert run(now=deadline - timedelta(hours=hours, seconds=1)) == 0
+    assert source.asked == ["OKLO 2027Q3"]
+
+    assert run(now=deadline + timedelta(seconds=seconds)) == 0
+    assert source.asked == (["OKLO 2027Q3"] if asked else [])
+
+    # Three days by date after the last request, as for any older call.
+    assert run(now=deadline + timedelta(days=3)) == 0
+    assert source.asked == ["OKLO 2027Q3"]
+
+
+def test_a_new_calls_missing_eps_result_is_asked_for_once(earnings_database, run, source):
+    announce(earnings_database, "NVDA", 1, newest=JUST_ANNOUNCED)
+    source.answers["NVDA 2027Q3"] = no_transcript("NVDA", "2027Q3")
+    source.answers["NVDA EPS"] = httpx.Response(200, json=OLDER_EPS_ONLY)
+    asked = []
+    for hours in range(1, 24, 3):
+        assert run(now=JUST_ANNOUNCED + timedelta(hours=hours)) == 0
+        asked += source.asked
+
+    assert asked.count("NVDA EPS") == 1
+    assert asked.count("NVDA 2027Q3") == 8
+
+
+def test_a_company_announcing_past_the_calendar_fails_alone(nvidia, run, source, capsys):
+    late = datetime(2028, 12, 29, 21, 5, tzinfo=UTC)
+    announce(nvidia, "MSFT", 2, newest=late)
+
+    assert run(now=late + timedelta(hours=1)) == 1
+
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith("signals-ingest-calls: MSFT: the NYSE holidays in trading_calendar.py")
+    assert source.asked[0] == "NVDA 2027Q3"

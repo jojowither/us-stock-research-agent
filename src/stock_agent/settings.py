@@ -144,6 +144,12 @@ class ModelSettings(BaseSettings):
 
     _auth: Auth = PrivateAttr()
 
+    @field_validator("google_api_key", "google_application_credentials", mode="before")
+    @classmethod
+    def blank_is_not_set(cls, value: object) -> object:
+        # `GOOGLE_API_KEY=` copied from .env.example is no key.
+        return None if isinstance(value, str) and not value.strip() else value
+
     @field_validator("stock_agent_model")
     @classmethod
     def must_be_gemini(cls, value: str) -> str:
