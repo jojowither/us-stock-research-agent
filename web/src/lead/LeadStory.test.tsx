@@ -12,9 +12,11 @@ import {
   listing,
   milestoneDelay,
   noLinks,
+  nothingBefore,
   nothingPublished,
   nothingReleased,
   readBefore,
+  revenueAbove,
   unread,
 } from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
@@ -66,6 +68,7 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
     ...readBefore,
     published: nothingPublished,
     release: nothingReleased,
+    outlook_result: nothingBefore,
     ...changes,
   };
 }
@@ -621,6 +624,28 @@ test("a comparison with the Watch Group is never called one with peers", () => {
 test("a Watch Group call without any comparison says so", () => {
   show(listedCall({ group: "watch", published: { ...published, reaction_vs_peers: null } }));
   expect(number("Share’s reaction")).toContain("not known against its peers or the Watch group");
+});
+
+test("what came stands against the outlook before it, beside the new outlook", () => {
+  show(
+    listedCall({
+      outlook_result: { quarter_before: "2026Q3", figures: [revenueAbove], not_compared: null },
+    }),
+  );
+  const labels = [...document.querySelectorAll(".numbers dt")].map((dt) => dt.textContent);
+  expect(labels.slice(0, 2)).toEqual(["Outlook in the release", "Result against the last outlook"]);
+  expect(number("Result against the last outlook")).toBe(
+    "Revenue aboveRevenue USD 43 million, expected USD 38 to 42 million: +7.50% from the middleOutlook from the release of 2026Q3",
+  );
+  expect(screen.getByText("We expected $38 to $42 million.", { exact: false })).toBeTruthy();
+  expect(screen.getByText("Revenue, expected in 2026Q3")).toBeTruthy();
+});
+
+test("a call without a stored announcement has no result to compare", () => {
+  show(listedCall({ announced_at: null, outlook_result: null }));
+  expect(number("Result against the last outlook")).toBe(
+    "not knownThe announcement of this quarter is not stored.",
+  );
 });
 
 test("the release’s own words stand behind its figures", () => {

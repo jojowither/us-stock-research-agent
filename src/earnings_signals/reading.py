@@ -518,9 +518,9 @@ def read_stored_calls(
     """Read the stored calls that are ready, as the options of `signals-read` say, and print what
     was done, failures under `command`'s name. `estimate_first` prints the estimated cost before
     the first request. `with_releases` also reads the Earnings Releases of these calls, then the
-    newest one of each Company expected soon, then those of the calls read before, wherever a
-    Release Reading is missing or outdated. `limit` counts a call and its release as one; see
-    `_plan` for who gets how much of it. Returns the exit code.
+    newest one of each Company expected soon and the one a quarter before it, then those of the
+    calls read before, wherever a Release Reading is missing or outdated. `limit` counts a call and
+    its release as one; see `_plan` for who gets how much of it. Returns the exit code.
 
     Tests replace Langfuse: `span_exporter` receives the traces, and is used only when keys are
     set; `sleep`, which waits before a retry; `clock`; and `today`, whose prices the estimates
@@ -831,6 +831,8 @@ class _Plan:
     releases: list[ReleaseToRead] = field(default_factory=list)
     # How many of the releases are the newest one of a Company expected soon.
     of_expected: int = 0
+    # How many are the one a quarter before that.
+    of_quarter_before: int = 0
     # The names of the releases that failed too often to be tried again.
     given_up: list[str] = field(default_factory=list)
 
@@ -844,7 +846,8 @@ def _plan(
     now: datetime,
 ) -> _Plan:
     """Which of the `ready` calls to read, and which releases: those of these calls, then the newest
-    of each Company expected soon, then those of calls `read_before`, each without a Release Reading
+    of each Company expected soon, then the one a quarter before each, whose outlook the newest is
+    compared with, then those of calls `read_before`, each without a Release Reading
     that counts for this model. The calls leave up to one in EXPECTED_SHARE of the `limit` to the
     expected Companies, except calls that can still be read in time. Raises Failure."""
     counting = {
@@ -865,12 +868,20 @@ def _plan(
             return None
         return ReleaseToRead(company.cik, release)
 
-    expected = {key: release for key in _expected_soon(conn, now) if (release := unread(key))}
+    soon = _expected_soon(conn, now)
+    expected = {key: release for key in soon if (release := unread(key))}
+    # Useless without the newest one, so not paid for when that is missing or given up.
+    before = {
+        key: release
+        for ticker, newest in soon
+        if (ticker, newest) in expected or (ticker, newest) in counting
+        if (release := unread(key := (ticker, previous_quarter(newest))))
+    }
     calls = list(ready[:limit])
     if limit is not None:
         share = limit // EXPECTED_SHARE
         read_with_calls = {_key(call) for call in ready[: limit - share]}
-        kept = min(share, len(expected.keys() - read_with_calls))
+        kept = min(share, len((expected.keys() | before.keys()) - read_with_calls))
         calls = [
             call
             for place, call in enumerate(calls)
@@ -881,15 +892,21 @@ def _plan(
     releases = {key: release for call in calls if (release := unread(key := _key(call)))}
     room = None if limit is None else limit - len(calls)
     called = {_key(call) for call in calls}
-    for key in dict.fromkeys([*expected, *map(_key, read_before)]):
+    for key in dict.fromkeys([*expected, *before, *map(_key, read_before)]):
         if room is not None and room <= 0:
             break
-        if key in called or (release := expected.get(key) or unread(key)) is None:
+        if key in called or (release := unread(key)) is None:
             continue
         releases[key] = release
         if room is not None:
             room -= 1
-    return _Plan(calls, list(releases.values()), len(releases.keys() & expected.keys()), given_up)
+    return _Plan(
+        calls,
+        list(releases.values()),
+        of_expected=len(releases.keys() & expected.keys()),
+        of_quarter_before=len(releases.keys() & before.keys()),
+        given_up=given_up,
+    )
 
 
 def _expected_soon(conn: psycopg.Connection, now: datetime) -> list[_Key]:
@@ -939,6 +956,11 @@ def _estimate_releases(
         if plan.of_expected
         else ""
     )
+    if plan.of_quarter_before:
+        expected += (
+            f", {plan.of_quarter_before} of the quarter before the newest of "
+            f"{'such a Company' if plan.of_quarter_before == 1 else 'such Companies'}"
+        )
     characters = sum(len(release_instructions()) + len(each.prompt()) for each in releases)
     input_tokens = characters // CHARACTERS_PER_TOKEN
     output_tokens = OUTPUT_TOKENS_PER_RELEASE * len(releases)

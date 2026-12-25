@@ -12,6 +12,7 @@ import {
   listing,
   noLinks,
   nothingReleased,
+  revenueAbove,
 } from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
 
@@ -195,6 +196,11 @@ const came: ListedCall = listedCall({
     outlook: "lowered",
     revenue: { value: "43000000", quote: "Revenue was $43.0 million." },
   },
+  outlook_result: {
+    quarter_before: "2026Q3",
+    figures: [revenueAbove, { ...revenueAbove, figure: "eps_gaap", against: "within" }],
+    not_compared: null,
+  },
 });
 const past = (changes: Partial<ExpectedCall> = {}) => expectedCall({ call: came, ...changes });
 const cells = (within_: HTMLElement) =>
@@ -211,7 +217,7 @@ test("after the call the entry that counts stands beside what came, without a ve
     [
       "Results",
       "Above its outlook",
-      "Revenue USD 43 millionEPS 0.12, above the estimate of 0.10, both from Alpha Vantage",
+      "Against its own outlook: Revenue above, GAAP EPS withinRevenue USD 43 millionEPS 0.12, above the estimate of 0.10, both from Alpha Vantage",
     ],
     [
       "New outlook",

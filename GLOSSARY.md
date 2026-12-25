@@ -112,6 +112,10 @@ _Avoid_: Call Reading (that is of the call), guidance, summary
 The first outlook a Company gives for a period, which has no earlier one to be compared with. It is neither raised, maintained nor lowered, and is not the same as a release without any outlook.
 _Avoid_: No outlook, initial guidance, forecast
 
+**Outlook Result**:
+What a Company reported for a Fiscal Quarter against the outlook it gave one quarter before: above, within or below its range, each figure on its own basis. It comes from two Release Readings, is for the reader, and never enters the Caution Score or the baseline.
+_Avoid_: Beat, miss, surprise (those are against analysts' estimates)
+
 **Caution Score**:
 The fixed sum of weights of a Call Reading's signals that are New in the Call. A Company is Flagged when it reaches the threshold.
 _Avoid_: Sentiment score, rating, recommendation

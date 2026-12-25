@@ -212,6 +212,7 @@ def signals_router(database_url: str) -> APIRouter:
                         found.chosen[ticker, call.fiscal_quarter].reading,
                         published,
                     ),
+                    outlook_result=company.outlook_result(call.fiscal_quarter),
                 )
             )
         return calls
