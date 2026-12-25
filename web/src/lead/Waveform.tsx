@@ -42,7 +42,8 @@ export function Waveform({ call }: { call: ListedCall }) {
         <p>
           Drawn from the transcript, not from sound. Tall is long sentences,{" "}
           <Key shade="speech" name="dark" /> is a long speech, <Key name="light" /> the quick
-          exchange, <Key shade="marked" name="red" /> in a frame where a new warning is said.
+          exchange, <Key shade="marked" name="red" /> over the full height where a new warning is
+          said, with the slice’s own height in white.
         </p>
         <p className="waveform-status">
           <Sentence text={status(answer, call)} />
@@ -71,6 +72,9 @@ function status(answer: Answer<typeof SHAPE>, call: ListedCall): string {
   const marked = slices.filter((slice) => slice.new_warning).length;
   if (marked > 0) {
     return `${marked} of ${slices.length} slices ${marked === 1 ? "is" : "are"} marked with a new warning, about ${placesOf(slices)} of the way through.`;
+  }
+  if (call.state === "older_format") {
+    return "Nothing is marked, because the reading is stored in an older format.";
   }
   if (call.signals === null) return "Nothing is marked, because the call is not read.";
   return call.signals.some((signal) => signal.new_in_call)
