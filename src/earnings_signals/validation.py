@@ -532,6 +532,8 @@ RULE_NAMES = {
     Rule.BASELINE_PLUS_SIGNALS: "numbers + signals",
     Rule.SIGNALS_ONLY: "signals only",
 }
+# The main baseline in a sentence.
+PUBLISHED_NUMBERS = "the published numbers"
 CHECK_NAMES = {
     Check.REACTION_ONLY: "Reaction-only baseline",
     Check.WITHOUT_ANNOUNCING_PEERS: "Without announcing Peers",
@@ -588,6 +590,8 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "The Trading Cost does not include the fee for borrowing the shares that a hedge sells.",
         "The avoided mean, the spread and the improvement are before costs. Hedging is assumed to "
         "cost twice the share's own Trading Cost, whatever the Peers' would be.",
+        "A Peer counts as announcing on the day the SEC accepted its release. One that reported by "
+        "the exit day but was accepted after it stays in the Check without announcing Peers.",
         *NOT_CORRECTED_FOR,
     ]
 
@@ -611,12 +615,13 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
         f"- Adding the signals changes the spread by {_number(improvement.spread_change)}, 95% "
         f"interval {_interval(improvement.low, improvement.high)} "
         f"(avoided by the signals alone: {improvement.newly_avoided})",
-        f"  {_improvement_in_words(improvement)}",
+        f"  {_improvement_in_words(improvement, PUBLISHED_NUMBERS)}",
         *_answer(main_results[Rule.BASELINE]),
         *_answer(main_results[Rule.BASELINE_PLUS_SIGNALS]),
         "",
         "Checks: the same question with one thing changed. Added on 2026-12-25, after a first "
-        "result had been seen; none replaces the answer above.",
+        "result had been seen: only calls announced after that date are an honest test of them, "
+        "and none replaces the answer above.",
         *(line for check in report.checks for line in _check_answer(check)),
         "",
         "What adding the signals changes, in points:",
@@ -668,7 +673,8 @@ def _check_answer(result: CheckResult) -> list[str]:
             f": the signals change the spread by {_number(improvement.spread_change)}, 95% "
             f"interval {_interval(improvement.low, improvement.high)}"
         )
-    return [line, f"  {_improvement_in_words(improvement)}"]
+    baseline = "the reaction" if result.check is Check.REACTION_ONLY else PUBLISHED_NUMBERS
+    return [line, f"  {_improvement_in_words(improvement, baseline)}"]
 
 
 TOO_SMALL = (
@@ -684,21 +690,21 @@ TOO_FEW_NEW = (
 )
 
 
-def _improvement_in_words(improvement: Improvement) -> str:
+def _improvement_in_words(improvement: Improvement, baseline: str) -> str:
     if improvement.spread_change is None:
         return TOO_SMALL
     if improvement.newly_avoided == 0:
         return (
-            "The signals changed nothing: they avoided no call that the published numbers had "
-            "not already avoided."
+            f"The signals changed nothing: they avoided no call that {baseline} alone had not "
+            "already avoided."
         )
     if improvement.low is None or improvement.high is None:
         return TOO_FEW_NEW
     if improvement.low <= 0 <= improvement.high:
         return "The interval includes zero, so the change may be chance: no improvement is shown."
     if improvement.low > 0:
-        return "In this sample the signals improved on the numbers; an early indication only."
-    return "In this sample the signals made the result worse than the numbers alone."
+        return f"In this sample the signals improved on {baseline} alone; an early indication only."
+    return f"In this sample the signals made the result worse than {baseline} alone."
 
 
 def _in_words(result: RuleResult) -> str:

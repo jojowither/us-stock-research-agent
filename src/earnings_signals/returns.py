@@ -20,7 +20,8 @@ MARKET_OPEN = time(9, 30)
 
 # With fewer, one Peer's own news would move the mean by more than a fifth.
 MIN_PEERS = 5
-# Daily returns behind a Beta, fixed before any was computed (#78).
+# Daily returns behind a Beta. Fixed on 2026-12-25, after some adjusted figures of the first 8
+# calls had been seen, so only calls announced later are an honest test of it (ADR 0008).
 BETA_DAYS = 120
 
 # Fixed before any result was seen (ADR 0008). Under these counts an interval would look

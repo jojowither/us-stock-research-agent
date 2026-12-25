@@ -465,7 +465,8 @@ def test_signals_that_avoid_weaker_shares_improve_the_spread(conn, capsys):
         "(avoided by the signals alone: 10)"
     )
     assert lines[3] == (
-        "  In this sample the signals improved on the numbers; an early indication only."
+        "  In this sample the signals improved on the published numbers alone; an early "
+        "indication only."
     )
 
 
@@ -886,7 +887,8 @@ def test_the_summary_shows_the_checks_after_the_main_answer(conn, capsys):
     lines = capsys.readouterr().out.splitlines()
     start = lines.index(
         "Checks: the same question with one thing changed. Added on 2026-12-25, after a first "
-        "result had been seen; none replaces the answer above."
+        "result had been seen: only calls announced after that date are an honest test of them, "
+        "and none replaces the answer above."
     )
     assert start == 9
     # No share moved up to its entry day's close in the first week, but later calls react to
@@ -897,13 +899,82 @@ def test_the_summary_shows_the_checks_after_the_main_answer(conn, capsys):
         "change the spread by +"
     )
     assert lines[start + 4] == (
-        "  In this sample the signals improved on the numbers; an early indication only."
+        "  In this sample the signals improved on the published numbers alone; an early "
+        "indication only."
     )
     # No average under the minimum sample.
     assert lines[start + 5 : start + 7] == [
         "- Adjusted for Beta (0 calls, 0 avoided by the signals alone)",
         f"  {validation.TOO_SMALL}",
     ]
+
+
+def test_a_check_under_the_minimum_shows_its_counts_and_no_change(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 12))
+    five_weeks(market)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    # The change is known, but one newly avoided call is too few to show it.
+    without = latest_report(conn).checks[1]
+    assert without.improvement.spread_change is not None
+    lines = capsys.readouterr().out.splitlines()
+    start = lines.index("- Without announcing Peers (10 calls, 1 avoided by the signals alone)")
+    assert lines[start + 1] == f"  {validation.TOO_FEW_NEW}"
+
+
+@pytest.mark.parametrize(
+    ("newly_avoided", "low", "high", "words"),
+    [
+        (0, None, None, "avoided no call that {} alone had not already avoided."),
+        (10, 0.5, 1.5, "the signals improved on {} alone; an early indication only."),
+        (10, -1.5, -0.5, "the signals made the result worse than {} alone."),
+    ],
+)
+def test_the_summary_names_the_baseline_each_check_compares_with(
+    conn, newly_avoided, low, high, words
+):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    market.save_prices()
+    assert validation.main([]) == 0
+    report = latest_report(conn)
+    changed = {"newly_avoided": newly_avoided, "spread_change": 0.0, "low": low, "high": high}
+    for found in report.checks:
+        found.improvement = found.improvement.model_copy(update=changed)
+
+    lines = validation.summarize(report, date(2026, 5, 12)).splitlines()
+
+    start = next(n for n, line in enumerate(lines) if line.startswith("- Reaction-only baseline"))
+    for line, baseline in zip(
+        lines[start + 1 : start + 6 : 2],
+        ("the reaction", "the published numbers", "the published numbers"),
+        strict=True,
+    ):
+        assert line.endswith(words.format(baseline))
+
+
+def test_a_peer_accepted_after_the_exit_day_is_not_announcing_and_the_notes_say_so(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])  # exit 2026-04-14
+    market.announce("AMD", date(2026, 4, 15), guidance=None)
+    conn.execute(
+        "UPDATE earnings.eps_results SET reported_on = reported_on - 1 WHERE cik = %s",
+        [CIKS["AMD"]],
+    )
+    market.step("AMD", date(2026, 4, 8), "1.24")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    call = only_call(conn)
+    assert not any(peer.announced for peer in call.peers)
+    assert call.relative_without_announcing == pytest.approx(-1)
+    assert (
+        "A Peer counts as announcing on the day the SEC accepted its release. One that reported by "
+        "the exit day but was accepted after it stays in the Check without announcing Peers."
+    ) in latest_report(conn).notes
 
 
 GOOD, BAD = (Decimal("1.1"), Decimal(1)), (Decimal("0.9"), Decimal(1))
