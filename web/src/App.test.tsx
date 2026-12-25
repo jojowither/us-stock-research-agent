@@ -2,7 +2,13 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { App } from "./App";
 import { listedCall, listing } from "./testing/invented";
-import { problem, stubApi } from "./testing/stubApi";
+import { problem, stubApi as stubEveryPath } from "./testing/stubApi";
+
+/** Answers the list; what the lead story asks for itself stays on its way (LeadStory.test.tsx). */
+const stubApi: typeof stubEveryPath = (reply) =>
+  stubEveryPath((path, query) =>
+    path === "/signals/calls" ? reply(path, query) : new Promise(() => {}),
+  );
 
 const oneHeading = () => screen.getByRole("heading", { level: 1 }).textContent;
 const position = () => screen.getByRole<HTMLInputElement>("spinbutton", { name: /Position/ });
@@ -49,9 +55,10 @@ test("when the database cannot be reached the page says what to start", async ()
 test("the lead story and the list get the group's calls", async () => {
   const asked = stubApi(() => listing({ calls: [listedCall({ name: "Northlight Nuclear" })] }));
   render(<App />);
-  expect(await screen.findByRole("heading", { level: 1, name: /Northlight Nuclear/ })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: /Northlight Nuclear/ })).toBeTruthy();
+  expect(oneHeading()).toBe("No warning in this call");
   expect(screen.getByRole("region", { name: "All calls" })).toBeTruthy();
-  expect(asked).toEqual(["/signals/calls?group=validation&position_usd=1000000"]);
+  expect(asked[0]).toBe("/signals/calls?group=validation&position_usd=1000000");
 });
 
 test("without any call there is no lead story, and the rest stands", async () => {
