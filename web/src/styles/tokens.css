@@ -1,0 +1,48 @@
+/* The look, chosen in issue #81. src/styles/look.test.ts checks the contrast of each pair. */
+
+@font-face {
+  font-family: "Bodoni Moda";
+  src: url("/fonts/bodoni-moda.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("/fonts/instrument-sans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+
+  --ground: #15171a;
+  --text: #f1f2f4;
+  --soft: #d5d8dd; /* the sentence below a headline */
+  --quiet: #b4b8bf; /* labels and captions */
+  --warning: #ff5c3d; /* marks a warning and nothing else */
+
+  /* The light band of the waveform, and the chosen row of the list. */
+  --light-ground: #f1f2f4;
+  --light-text: #15171a;
+  --light-quiet: #4a4d52;
+  --light-warning: #c42a10;
+  /* The waveform, on the light band: a long speech, the quick exchange, and a slice with a new
+     warning. Red is close to the light shade in brightness, so a marked slice needs a second cue
+     besides its colour, such as an outline of the full height behind the bar. */
+  --wave-speech: #2c3036;
+  --wave-exchange: #858a92;
+  --wave-warning: #e5391b;
+
+  --last-ground: #cf2a10;
+  --last-text: #ffffff;
+
+  --display: "Bodoni Moda", Didot, serif;
+  --sans: "Instrument Sans", system-ui, sans-serif;
+  --small: 15px;
+
+  --edge: max(5vw, 20px); /* between the content and the side of the window */
+  --rule: 1px solid var(--text);
+  --heavy-rule: 6px solid var(--text);
+}

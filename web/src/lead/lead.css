@@ -1,0 +1,278 @@
+.lead {
+  border-top: var(--heavy-rule);
+}
+
+.lead-notice {
+  max-width: none;
+  margin: 0;
+  padding-block: 14px;
+  border-bottom: var(--rule);
+}
+
+.lead-opening {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px 56px;
+  align-items: flex-end;
+  padding-block: 48px 40px;
+}
+
+.lead-words {
+  flex: 999 1 560px;
+  min-width: 0;
+}
+
+.lead-company {
+  margin-bottom: 16px;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.lead-company span {
+  color: var(--quiet);
+}
+
+.lead-standfirst {
+  margin: 24px 0 0;
+  max-width: 46ch;
+  color: var(--soft);
+  font-size: 21px;
+  line-height: 1.45;
+}
+
+.lead-score {
+  flex: 1 1 190px;
+}
+
+.lead-score-number {
+  /* Bodoni's figures fill about 0.7 of the line; the rest would be empty space. */
+  font: 500 clamp(130px, 17vw, 230px) / 0.78 var(--display);
+}
+
+/* A dash is thin: the height of a figure around it would be a hole in the page. */
+.lead-score-none {
+  line-height: 0.3;
+}
+
+.lead-score p {
+  margin: 22px 0 0;
+  font-size: var(--small);
+}
+
+.lead-score p > * {
+  display: block;
+}
+
+/* Below the words, not beside them: the number and what it is stand on one line. */
+@media (max-width: 899px) {
+  .lead-score {
+    display: flex;
+    gap: 24px;
+    align-items: flex-end;
+  }
+}
+
+.flagged,
+.signal-new {
+  color: var(--warning);
+}
+
+.lead-body {
+  display: grid;
+  gap: 56px;
+  padding-block: 48px 56px;
+}
+
+.lead-body > div {
+  min-width: 0;
+}
+
+.lead-body h2 {
+  margin-bottom: 14px;
+  font-size: clamp(32px, 4vw, 40px);
+}
+
+.read-with {
+  margin: 0;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.signal {
+  display: grid;
+  gap: 20px 56px;
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: var(--rule);
+  overflow-wrap: anywhere;
+}
+
+.signal p {
+  margin-bottom: 6px;
+}
+
+.signal-new,
+.signal-known {
+  font-weight: 600;
+}
+
+.signal-known {
+  color: var(--quiet);
+}
+
+.signal h4 {
+  margin: 0;
+  font: 500 25px / 1.15 var(--display);
+}
+
+.signal .signal-explanation {
+  margin-top: 12px;
+}
+
+.signal-quotes,
+.signal-quotes > div {
+  display: grid;
+  gap: 28px 40px;
+  align-content: start;
+  min-width: 0;
+}
+
+.signal figure {
+  margin: 0;
+}
+
+.signal figcaption {
+  margin-bottom: 8px;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.signal blockquote {
+  margin: 0;
+  font: 400 clamp(24px, 2.8vw, 36px) / 1.25 var(--display);
+  text-wrap: pretty;
+}
+
+.outlook-before blockquote,
+.quarter blockquote {
+  font-size: clamp(22px, 2vw, 26px);
+}
+
+.signal blockquote.long {
+  font-size: clamp(20px, 1.75vw, 22px);
+}
+
+.outlook-before blockquote {
+  color: var(--quiet);
+}
+
+.numbers {
+  display: grid;
+  gap: 24px;
+  margin: 24px 0 0;
+}
+
+.numbers > div {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 4px 16px;
+  align-content: start;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: var(--rule);
+}
+
+.numbers dt {
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.numbers dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.numbers strong {
+  display: block;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.numbers strong::first-letter {
+  text-transform: uppercase;
+}
+
+.numbers dd span {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--small);
+}
+
+.earlier {
+  padding-block: 0 64px;
+}
+
+.earlier summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  align-items: baseline;
+  padding-block: 16px;
+  border-top: var(--rule);
+  cursor: pointer;
+}
+
+/* The browser's own triangle goes with `display: flex`. */
+.earlier summary::before {
+  content: "+" / "";
+  width: 16px;
+  font: 500 25px / 1 var(--display);
+}
+
+:is(.earlier, .quarter)[open] > summary::before {
+  content: "–" / "";
+}
+
+.earlier h2 {
+  font-size: clamp(25px, 4vw, 32px);
+}
+
+.quarter > :last-child {
+  margin-bottom: 40px;
+}
+
+/* Room for a second line, so that the page stays where it is when the details arrive. */
+@media (max-width: 639px) {
+  .read-with {
+    min-height: 3em;
+  }
+}
+
+@media (min-width: 640px) {
+  .numbers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .numbers > div {
+    display: block;
+  }
+
+  .numbers strong {
+    margin-top: 4px;
+  }
+}
+
+@media (min-width: 900px) {
+  .signal {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  }
+
+  .signal-quotes.compared {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .numbers {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

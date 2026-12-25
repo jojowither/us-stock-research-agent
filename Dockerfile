@@ -22,6 +22,14 @@ RUN uv sync --frozen --no-default-groups --no-editable --no-cache
 FROM build AS build-ui
 RUN uv sync --frozen --only-group ui --no-cache
 
+# The earnings signals page: only static files leave this stage, so the API image has no Node.
+FROM node:24.18.0-trixie-slim@sha256:ae91dcc111a68c9d2d81ff2a17bda61be126426176fde6fe7d08ab13b7f50573 AS build-web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY web ./
+RUN npm run build
+
 FROM base AS ui
 COPY --from=build-ui /app/.venv ./.venv
 COPY ui ./
@@ -33,6 +41,8 @@ CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=85
 FROM base AS api
 LABEL org.opencontainers.image.source=https://github.com/jojowither/us-stock-research-agent
 COPY --from=build-api /app/.venv ./.venv
+COPY --from=build-web /web/dist ./web
+ENV WEB_DIR=/app/web
 # There is no git in the image, so a trace takes its commit from here.
 ARG GIT_COMMIT=unknown
 ENV STOCK_AGENT_GIT_COMMIT=$GIT_COMMIT

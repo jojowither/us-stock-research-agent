@@ -5,6 +5,9 @@
 !README.md
 !src/
 !ui/
+!web/
 !airflow/dags/
 !airflow/check_dags.py
 **/__pycache__
+web/node_modules
+web/dist

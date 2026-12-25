@@ -1,0 +1,9 @@
+ticker,name,industry,fiscal_quarter,announced_at,state,caution_score,flagged,previous_score,new_signals,known_signals,reported_eps,estimated_eps,reaction_from,entry_day,deadline,reaction_percent,reaction_vs_peers_percent,reported_earlier,position_usd,cost_percent,position_percent_of_volume
+AAA,"Kestrel, ""Air"" Taxi",evtol,2026Q4,2027-01-27T20:20:00-05:00,read,4,True,0,milestone_delay customer_delay,milestone_delay cautious_tone,1.10,1.00,2027-01-27,2027-01-28,2027-01-28T16:00:00-05:00,-10.0,-0.0,False,250000,0.2551957,1.0
+BBB,Société Lunaire,space,2026Q4,2026-07-28T16:05:00-04:00,read,0,False,,none,none,-0.05,0,2026-07-28,2026-07-29,2026-07-29T16:00:00-04:00,3.0000000000000004,5e-05,True,250000,12.5,123456.0
+CCC,=SUM(A1:A2),evtol,2026Q4,2027-01-27T20:20:00-05:00,waiting_for_transcript,,,3,,,,,,2027-01-28,2027-01-28T16:00:00-05:00,,,,250000,,
+DDD,"+Plus Robotics
+Holding",robotics,2026Q4,2027-01-27T20:20:00-05:00,older_format,,,,,,,,,,,,,,250000,,
+FFF,晨星機器人股份有限公司,robotics,2026Q4,2027-01-27T20:20:00.012300-05:00,left_out,,,,,,,,,,,,,,250000,,
+GGG,"CarriageReturn",robotics,2026Q4,2027-01-27T20:20:00-05:00,ready_to_read,,,,,,,,,,,,,,250000,,
+EEE,"@Quantum, Inc.",quantum,2026Q4,,read,1,False,,cautious_tone,none,,,,,,,,,250000,,

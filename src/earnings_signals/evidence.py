@@ -180,16 +180,12 @@ def _quote_problem(evidence: Evidence, texts: CallTexts) -> str | None:
             f"is too short to show anything: quote at least {MIN_QUOTE_WORDS} words and "
             f"{MIN_QUOTE_CHARACTERS} characters."
         )
-    # A quote that starts or ends with a mark cuts no word there.
-    before = BEFORE_QUOTE if quote[0].isalnum() else ""
-    before += BEFORE_DIGIT if quote[0].isdigit() else ""
-    after = AFTER_QUOTE if quote[-1].isalnum() else ""
-    whole = re.compile(before + re.escape(quote) + after)
+    whole = _whole_words(quote)
     turns = [(turn, _plain(turn.text)) for turn in texts.turns(source)]
     speakers = [turn for turn, text in turns if whole.search(text)]
     if source is Source.RELEASE and speakers:
         return None
-    management = {_key(turn.speaker) for turn, _ in turns if _has_management_title(turn)}
+    management = _management_names(texts.turns(source))
     if any(_is_management(turn, management) for turn in speakers):
         return None
     if speakers:
@@ -206,6 +202,56 @@ def _quote_problem(evidence: Evidence, texts: CallTexts) -> str | None:
             "Quote one speaker, without the name."
         )
     return f"is not in {source}. Copy the words exactly as they are there."
+
+
+@dataclass(frozen=True)
+class QuotePlace:
+    """Where a quote stands in a call."""
+
+    # The index of the turn, and of the quote's words in its text split at spaces.
+    turn: int
+    words: range
+
+
+def find_quote(quote: str, turns: Sequence[Turn]) -> QuotePlace | None:
+    """Where management first says the quote, matched as when it was accepted, so that every
+    accepted quote from a call is found; None when management does not say it."""
+    plain = _plain(quote)
+    if not _letters(plain):
+        return None
+    whole = _whole_words(plain)
+    management = _management_names(turns)
+    for index, turn in enumerate(turns):
+        text = _plain(turn.text)
+        if not _is_management(turn, management) or (match := whole.search(text)) is None:
+            continue
+        # _plain joins and drops words made of marks, but keeps every letter and digit. Counting
+        # those leads back to the words of the text as it is stored.
+        word_of_letter = [
+            number for number, word in enumerate(turn.text.split()) for _ in range(_letters(word))
+        ]
+        first = _letters(text[: match.start()])
+        last = first + _letters(match.group()) - 1
+        return QuotePlace(index, range(word_of_letter[first], word_of_letter[last] + 1))
+    return None
+
+
+def _letters(text: str) -> int:
+    """How many letters and digits the text has."""
+    return sum(character.isalnum() for character in text)
+
+
+def _whole_words(quote: str) -> re.Pattern[str]:
+    """Finds a plain quote where it cuts no word or number."""
+    # A quote that starts or ends with a mark cuts no word there.
+    before = BEFORE_QUOTE if quote[0].isalnum() else ""
+    before += BEFORE_DIGIT if quote[0].isdigit() else ""
+    after = AFTER_QUOTE if quote[-1].isalnum() else ""
+    return re.compile(before + re.escape(quote) + after)
+
+
+def _management_names(turns: Sequence[Turn]) -> set[str]:
+    return {_key(turn.speaker) for turn in turns if _has_management_title(turn)}
 
 
 def _is_management(turn: Turn, management: set[str]) -> bool:

@@ -229,3 +229,95 @@ def test_an_unreadable_service_account_key_is_one_line_and_exit_2(
     assert api.main(["--port", "0"]) == 2
 
     assert "cannot be read (Permission denied)" in capsys.readouterr().err
+
+
+@pytest.fixture
+def web_dir(tmp_path):
+    """A built page, next to a file that is none of its business."""
+    (tmp_path / "secret.txt").write_text("hunter2")
+    folder = tmp_path / "dist"
+    (folder / "assets").mkdir(parents=True)
+    (folder / "index.html").write_text("<h1>The page</h1>")
+    (folder / "assets" / "page.js").write_text("let page")
+    (folder / "link.txt").symlink_to(tmp_path / "secret.txt")
+    return folder
+
+
+def test_the_built_page_is_served_beside_the_api(ingest, web_dir):
+    assert ingest("AAPL") == 0
+    app = client(web_dir=web_dir)
+
+    page = app.get("/")
+
+    assert (page.status_code, page.text) == (200, "<h1>The page</h1>")
+    assert page.headers["content-type"].startswith("text/html")
+    assert page.headers["cache-control"] == "no-cache"
+    again = app.get("/", headers={"If-None-Match": page.headers["etag"]})
+    assert (again.status_code, again.headers["cache-control"]) == (304, "no-cache")
+    asset = app.get("/assets/page.js")
+    assert asset.text == "let page"
+    assert "cache-control" not in asset.headers
+    assert app.get("/docs").status_code == 200
+    assert app.get("/health").json() == {"status": "ok"}
+    assert app.post("/ask", json=QUESTION).status_code == 200
+    # The tables are missing, which only the API's own route can say.
+    assert app.get("/signals/validation").status_code == 503
+
+
+def test_without_a_web_dir_there_is_no_page():
+    assert client().get("/").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/none.js",
+        "/assets",
+        "/link.txt",
+        "/%2e%2e/secret.txt",
+        "/..%2fsecret.txt",
+        "/assets/%2e%2e/%2e%2e/secret.txt",
+        "/{outside}",
+        "/%2f{outside}",
+        "/%00",
+    ],
+)
+def test_a_path_that_is_no_file_of_the_page_is_a_404(web_dir, path):
+    outside = web_dir.parent / "secret.txt"
+
+    response = client(web_dir=web_dir).get(path.format(outside=outside))
+
+    assert response.status_code == 404
+    assert "hunter2" not in response.text
+
+
+def test_the_server_serves_the_page_of_web_dir(served, monkeypatch, web_dir):
+    folders = []
+    create_app = api.create_app
+    monkeypatch.setattr(
+        api, "create_app", lambda *a, **k: folders.append(k["web_dir"]) or create_app(*a, **k)
+    )
+
+    monkeypatch.setenv("WEB_DIR", str(web_dir))
+    assert api.main(["--port", "0"]) == 0
+    # `WEB_DIR=` in .env is no folder, not the current one.
+    monkeypatch.setenv("WEB_DIR", " ")
+    assert api.main(["--port", "0"]) == 0
+
+    assert folders == [web_dir, None]
+
+
+@pytest.mark.parametrize("folder", ["none", "empty", "file"])
+def test_a_web_dir_without_a_built_page_is_one_line_and_exit_2(
+    served, monkeypatch, capsys, tmp_path, folder
+):
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("WEB_DIR", str(tmp_path / folder))
+
+    assert api.main(["--port", "0"]) == 2
+
+    assert served == []
+    assert capsys.readouterr().err == (
+        f"stock-api: WEB_DIR: no built page (index.html) in {tmp_path / folder}\n"
+    )

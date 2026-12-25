@@ -16,7 +16,7 @@ from earnings_signals.call_state import CallState, unread_state
 from earnings_signals.calls import FiscalQuarter, previous_quarter
 from earnings_signals.groups import Group, companies, group_of, industry_of
 from earnings_signals.published import PublishedNumbers, published_numbers
-from earnings_signals.readings import find_announcements
+from earnings_signals.readings import find_announcements, find_transcript
 from earnings_signals.signals import (
     FLAG_SCORE,
     WEIGHTS,
@@ -29,6 +29,7 @@ from earnings_signals.signals import (
 )
 from earnings_signals.trading_cost import POSITION_USD
 from earnings_signals.validation_report import ValidationReport
+from earnings_signals.waveform import CallShape, call_shape
 from stock_agent import db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -38,6 +39,7 @@ NO_TABLES = (
     "no earnings data is stored yet; run `uv run signals-ingest-announcements`, "
     "`uv run signals-ingest-calls`, then `uv run signals-read`"
 )
+NO_GROUP = "this Company is in neither group, so its calls are not read"
 NO_REPORT = "no validation has been computed yet; run `uv run signals-validate`"
 OLD_READINGS = (
     "this Company's readings were made in an older format; run `uv run signals-read --redo`"
@@ -302,7 +304,7 @@ def signals_router(database_url: str) -> APIRouter:
         when none has been read yet."""
         ticker = ticker.upper()
         if group_of(ticker) is None:
-            raise HTTPException(404, "this Company is in neither group, so its calls are not read")
+            raise HTTPException(404, NO_GROUP)
         with _earnings_tables(database_url) as conn:
             found = _find_readings(conn, [ticker])
             numbers = published_numbers(conn, find_announcements(conn, ticker), position_usd)
@@ -315,6 +317,28 @@ def signals_router(database_url: str) -> APIRouter:
             )
             for call in found.calls
         ]
+
+    @router.get(
+        "/calls/{ticker}/{fiscal_quarter}/shape",
+        responses={404: {"description": "No transcript, or a Company in neither group."}},
+    )
+    def shape_of_call(ticker: str, fiscal_quarter: FiscalQuarter) -> CallShape:
+        """The shape of one call's text, for a waveform: height is how long the sentences are,
+        shade is whether somebody speaks at length, and a mark is a new warning. It is drawn from
+        the stored transcript, not from sound, and holds none of its words. Without a Call
+        Reading, or with one in an older format, nothing is marked."""
+        ticker = ticker.upper()
+        if group_of(ticker) is None:
+            raise HTTPException(404, NO_GROUP)
+        with _earnings_tables(database_url) as conn:
+            transcript = find_transcript(conn, ticker, fiscal_quarter)
+            read = _find_readings(conn, [ticker]).calls
+        if transcript is None:
+            raise HTTPException(404, f"no transcript of {ticker}'s {fiscal_quarter} call is stored")
+        signals = [
+            s for call in read if call.fiscal_quarter == fiscal_quarter for s in call.signals
+        ]
+        return call_shape(transcript.turns, signals)
 
     @router.get("/validation", responses={404: {"description": "No validation computed yet."}})
     def validation() -> ValidationReport:

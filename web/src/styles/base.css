@@ -1,0 +1,140 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--text);
+  font: 400 16px / 1.5 var(--sans);
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-family: var(--display);
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: clamp(42px, 7.2vw, 96px);
+  font-weight: 600;
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+}
+
+h2 {
+  font-size: 48px;
+  font-weight: 500;
+  line-height: 1.05;
+}
+
+h3 {
+  font-size: 25px;
+  font-weight: 500;
+  line-height: 1.15;
+}
+
+p {
+  margin: 0 0 14px;
+  max-width: 62ch;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 5px;
+}
+
+/* Not the accent: it only marks warnings. */
+a:hover {
+  text-decoration-thickness: 3px;
+}
+
+code {
+  font-size: 0.9em;
+}
+
+button,
+input,
+select {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button[aria-pressed="true"] {
+  background: var(--light-ground);
+  color: var(--light-text);
+}
+
+:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 3px;
+}
+
+/* Content that keeps its distance from the sides, on a ground that reaches them. */
+.band {
+  padding-inline: var(--edge);
+}
+
+/* For a screen reader only. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Data is on its way while the old one still stands. A quick answer never shows it. */
+.under-way {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 1;
+  max-width: none;
+  margin: 0;
+  padding-block: 12px;
+  background: var(--light-ground);
+  color: var(--light-text);
+  font-weight: 600;
+  animation: appear 0s 200ms backwards;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
+
+/* What the page says in place of data, or above data that is not what was asked for. */
+.notice {
+  max-width: none;
+  margin: 0;
+  padding-block: 48px;
+  border-top: var(--heavy-rule);
+  font-size: 21px;
+}
+
+/* biome-ignore-start lint/complexity/noImportantStyles: it must win over every other style. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* biome-ignore-end lint/complexity/noImportantStyles: as above. */

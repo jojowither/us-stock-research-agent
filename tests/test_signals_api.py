@@ -25,7 +25,13 @@ from stock_agent.db import Company, DailyPrice, save_share_prices
 from stock_agent.settings import Settings
 
 READ_AT = datetime(2026, 12, 1, tzinfo=UTC)
-PATHS = ["/signals/calls?group=validation", "/signals/calls/NVDA", "/signals/validation"]
+SHAPE_PATH = "/signals/calls/NVDA/2027Q3/shape"
+PATHS = [
+    "/signals/calls?group=validation",
+    "/signals/calls/NVDA",
+    "/signals/validation",
+    SHAPE_PATH,
+]
 
 
 def must_not_be_called(messages, info):
@@ -778,3 +784,93 @@ def test_a_report_in_an_older_format_is_a_503_naming_the_command(earnings_databa
 
     assert response.status_code == 503
     assert "signals-validate" in response.json()["detail"]
+
+
+@pytest.fixture
+def stored_transcript(earnings_database, transcript) -> Transcript:
+    """CHIPCO's transcript, stored."""
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, transcript, READ_AT)
+    return transcript
+
+
+def test_the_shape_marks_the_new_warnings_and_holds_no_transcript_text(
+    earnings_database, reading, stored_transcript
+):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_reading(conn, 1, reading, READ_AT)
+
+    response = get("/signals/calls/nvda/2027Q3/shape")
+
+    assert response.status_code == 200
+    slices = response.json()["slices"]
+    assert len(slices) == 72
+    # "Thank you for joining." is 4 of the 16 words; the rest is the quote.
+    assert [piece["new_warning"] for piece in slices] == [False] * 18 + [True] * 54
+    # Numbers and flags alone, so no word, name or quote can be in it.
+    assert set(response.json()) == {"slices"}
+    for piece in slices:
+        assert {name: type(value) for name, value in piece.items()} == {
+            "height": float,
+            "long_speech": bool,
+            "new_warning": bool,
+        }
+        assert 0 <= piece["height"] <= 1
+
+
+@pytest.mark.parametrize("old_format", [False, True])
+def test_a_call_without_a_usable_reading_has_a_shape_without_marks(stored_transcript, old_format):
+    if old_format:
+        save_old_format(1, "2027Q3")
+
+    slices = get(SHAPE_PATH).json()["slices"]
+
+    assert len(slices) == 72
+    assert not any(piece["new_warning"] for piece in slices)
+    assert max(piece["height"] for piece in slices) == 1
+
+
+def test_another_quarters_reading_marks_nothing(earnings_database, reading, stored_transcript):
+    other = reading.model_copy(update={"fiscal_quarter": "2027Q2"})
+    with psycopg.connect(earnings_database) as conn:
+        store.save_reading(conn, 1, other, READ_AT)
+
+    assert not any(piece["new_warning"] for piece in get(SHAPE_PATH).json()["slices"])
+
+
+@pytest.mark.parametrize("asked_before", [False, True])
+def test_a_call_without_a_transcript_has_no_shape(earnings_database, transcript, asked_before):
+    if asked_before:
+        # Stored without turns: the source had none.
+        with psycopg.connect(earnings_database) as conn:
+            store.save_transcript(conn, 1, transcript.model_copy(update={"turns": []}), READ_AT)
+
+    response = get(SHAPE_PATH)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "no transcript of NVDA's 2027Q3 call is stored"
+
+
+def test_a_company_in_neither_group_has_no_shape(earnings_database):
+    response = get("/signals/calls/WMT/2027Q3/shape")
+
+    assert response.status_code == 404
+    assert "in neither group" in response.json()["detail"]
+
+
+def test_a_shape_is_only_asked_for_a_fiscal_quarter(earnings_database):
+    assert get("/signals/calls/NVDA/latest/shape").status_code == 422
+
+
+def test_a_transcript_in_an_older_format_is_a_503_naming_the_command(earnings_database):
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute(
+            "INSERT INTO earnings.transcripts (cik, fiscal_quarter, turns, fetched_at) "
+            "VALUES (1, '2027Q3', %s, now())",
+            (Jsonb([{"old": 1}]),),
+        )
+
+    response = get(SHAPE_PATH)
+
+    assert response.status_code == 503
+    assert "signals-ingest-calls NVDA" in response.json()["detail"]

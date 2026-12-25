@@ -51,6 +51,7 @@
 | 10 | 看得到每一場的驗證：逐筆報酬與同業、訊號當時是否來得及、每檔估算的交易成本；訊號旁邊附上 EPS、股價反應與下修前的展望（[#76](https://github.com/jojowither/us-stock-research-agent/issues/76)） | 回測、LLM 結構化輸出 | ✅ |
 | 11 | 來得及的判讀：列出每家公司最新公布的法說會與判讀期限，一個指令 `signals-update` 完成抓取與判讀，驗證旁邊多三項更嚴格的檢查，CSV 與成本補齊（[#78](https://github.com/jojowither/us-stock-research-agent/issues/78)） | 回測、資料排程與額度管理 | ✅ |
 | 12 | 資料備份：一個指令 `stock-backup` 把整個資料庫和手動標註存成一個檔案，每份都先試還原再留下；`signals-update` 每天自動備份，還原時不會蓋掉現有資料（[#80](https://github.com/jojowither/us-stock-research-agent/issues/80)） | Postgres 備份與還原、Docker | ✅ |
+| 13 | 法說會訊號的新網頁：財經雜誌風格的深色頁面，最新的警訊當頭條，用逐字稿畫出整場法說會的聲波並標出警訊位置；列表可篩選、可分享網址、可下載 CSV，由 API 直接提供（[#81](https://github.com/jojowither/us-stock-research-agent/issues/81)） | React、TypeScript、Vite、OpenAPI 產生型別 | ✅ |
 
 ## 之後再排
 

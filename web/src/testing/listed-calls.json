@@ -1,0 +1,293 @@
+{
+  "group": "watch",
+  "industries": [
+    {
+      "industry": "evtol",
+      "companies": 2,
+      "unread": 1,
+      "unannounced": []
+    },
+    {
+      "industry": "space",
+      "companies": 1,
+      "unread": 0,
+      "unannounced": []
+    },
+    {
+      "industry": "robotics",
+      "companies": 3,
+      "unread": 3,
+      "unannounced": []
+    },
+    {
+      "industry": "quantum",
+      "companies": 1,
+      "unread": 0,
+      "unannounced": []
+    }
+  ],
+  "flag_score": 2,
+  "weights": {
+    "guidance_cut": 3,
+    "customer_delay": 2,
+    "milestone_delay": 2,
+    "funding_pressure": 2,
+    "cautious_tone": 1
+  },
+  "unreadable": 1,
+  "calls": [
+    {
+      "ticker": "AAA",
+      "name": "Kestrel, \"Air\" Taxi",
+      "industry": "evtol",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-28T01:20:00Z",
+      "state": "read",
+      "caution_score": 4,
+      "flagged": true,
+      "signals": [
+        {
+          "kind": "milestone_delay",
+          "new_in_call": true,
+          "explanation": "Made up.",
+          "evidence": [
+            {
+              "source": "call",
+              "quote": "Made up words."
+            }
+          ],
+          "lowered": null,
+          "earlier_outlook": null
+        },
+        {
+          "kind": "customer_delay",
+          "new_in_call": true,
+          "explanation": "Made up.",
+          "evidence": [
+            {
+              "source": "call",
+              "quote": "Made up words."
+            }
+          ],
+          "lowered": null,
+          "earlier_outlook": null
+        },
+        {
+          "kind": "milestone_delay",
+          "new_in_call": true,
+          "explanation": "Made up.",
+          "evidence": [
+            {
+              "source": "call",
+              "quote": "Made up words."
+            }
+          ],
+          "lowered": null,
+          "earlier_outlook": null
+        },
+        {
+          "kind": "milestone_delay",
+          "new_in_call": false,
+          "explanation": "Made up.",
+          "evidence": [
+            {
+              "source": "call",
+              "quote": "Made up words."
+            }
+          ],
+          "lowered": null,
+          "earlier_outlook": null
+        },
+        {
+          "kind": "cautious_tone",
+          "new_in_call": false,
+          "explanation": "Made up.",
+          "evidence": [
+            {
+              "source": "call",
+              "quote": "Made up words."
+            }
+          ],
+          "lowered": null,
+          "earlier_outlook": null
+        }
+      ],
+      "previous_score": 0,
+      "published": {
+        "eps": {
+          "reported": "1.10",
+          "estimated": "1.00"
+        },
+        "reaction_from": "2027-01-27",
+        "entry_day": "2027-01-28",
+        "deadline": "2027-01-28T16:00:00-05:00",
+        "reaction": -10.0,
+        "reaction_vs_peers": -0.0,
+        "reported_earlier": false,
+        "trading_cost": {
+          "percent": 0.2551957,
+          "share_of_volume": 1.0
+        }
+      }
+    },
+    {
+      "ticker": "BBB",
+      "name": "Société Lunaire",
+      "industry": "space",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2026-07-28T20:05:00Z",
+      "state": "read",
+      "caution_score": 0,
+      "flagged": false,
+      "signals": [],
+      "previous_score": null,
+      "published": {
+        "eps": {
+          "reported": "-0.05",
+          "estimated": "0"
+        },
+        "reaction_from": "2026-07-28",
+        "entry_day": "2026-07-29",
+        "deadline": "2026-07-29T16:00:00-04:00",
+        "reaction": 3.0000000000000004,
+        "reaction_vs_peers": 5e-5,
+        "reported_earlier": true,
+        "trading_cost": {
+          "percent": 12.5,
+          "share_of_volume": 123456.0
+        }
+      }
+    },
+    {
+      "ticker": "CCC",
+      "name": "=SUM(A1:A2)",
+      "industry": "evtol",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-28T01:20:00Z",
+      "state": "waiting_for_transcript",
+      "caution_score": null,
+      "flagged": null,
+      "signals": null,
+      "previous_score": 3,
+      "published": {
+        "eps": null,
+        "reaction_from": null,
+        "entry_day": "2027-01-28",
+        "deadline": "2027-01-28T16:00:00-05:00",
+        "reaction": null,
+        "reaction_vs_peers": null,
+        "reported_earlier": false,
+        "trading_cost": null
+      }
+    },
+    {
+      "ticker": "DDD",
+      "name": "+Plus Robotics\nHolding",
+      "industry": "robotics",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-28T01:20:00Z",
+      "state": "older_format",
+      "caution_score": null,
+      "flagged": null,
+      "signals": null,
+      "previous_score": null,
+      "published": {
+        "eps": null,
+        "reaction_from": null,
+        "entry_day": null,
+        "deadline": null,
+        "reaction": null,
+        "reaction_vs_peers": null,
+        "reported_earlier": false,
+        "trading_cost": null
+      }
+    },
+    {
+      "ticker": "FFF",
+      "name": "晨星機器人股份有限公司",
+      "industry": "robotics",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-28T01:20:00.012300Z",
+      "state": "left_out",
+      "caution_score": null,
+      "flagged": null,
+      "signals": null,
+      "previous_score": null,
+      "published": {
+        "eps": null,
+        "reaction_from": null,
+        "entry_day": null,
+        "deadline": null,
+        "reaction": null,
+        "reaction_vs_peers": null,
+        "reported_earlier": false,
+        "trading_cost": null
+      }
+    },
+    {
+      "ticker": "GGG",
+      "name": "Carriage\rReturn",
+      "industry": "robotics",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-28T01:20:00.000000Z",
+      "state": "ready_to_read",
+      "caution_score": null,
+      "flagged": null,
+      "signals": null,
+      "previous_score": null,
+      "published": {
+        "eps": null,
+        "reaction_from": null,
+        "entry_day": null,
+        "deadline": null,
+        "reaction": null,
+        "reaction_vs_peers": null,
+        "reported_earlier": false,
+        "trading_cost": null
+      }
+    },
+    {
+      "ticker": "EEE",
+      "name": "@Quantum, Inc.",
+      "industry": "quantum",
+      "group": "watch",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": null,
+      "state": "read",
+      "caution_score": 1,
+      "flagged": false,
+      "signals": [
+        {
+          "kind": "cautious_tone",
+          "new_in_call": true,
+          "explanation": "Made up.",
+          "evidence": [
+            {
+              "source": "call",
+              "quote": "Made up words."
+            }
+          ],
+          "lowered": null,
+          "earlier_outlook": null
+        }
+      ],
+      "previous_score": null,
+      "published": {
+        "eps": null,
+        "reaction_from": null,
+        "entry_day": null,
+        "deadline": null,
+        "reaction": null,
+        "reaction_vs_peers": null,
+        "reported_earlier": false,
+        "trading_cost": null
+      }
+    }
+  ]
+}

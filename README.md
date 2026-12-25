@@ -24,7 +24,8 @@ It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](
 
 ```mermaid
 flowchart LR
-    page["Web page<br/>(Streamlit)"] -->|HTTP| api["API<br/>(FastAPI)"]
+    page["Web pages<br/>(Streamlit)"] -->|HTTP| api["API<br/>(FastAPI)"]
+    signals["Earnings signals page<br/>(React)"] -->|HTTP| api
     cli["CLI"] --> agent
     api --> agent["Agent<br/>(Pydantic AI)"]
     agent <--> gemini["Gemini"]
@@ -40,7 +41,7 @@ flowchart LR
 ```
 
 - **CLI** (`stock-agent`) takes one question, prints the answer and its Sources, and exits.
-- **API** (`stock-api`, [FastAPI](https://fastapi.tiangolo.com/)) answers one question per request. It responds once the whole answer has passed the output validators, so it never shows text that is later rejected. The **web page** (`ui/`, [Streamlit](https://streamlit.io/)) calls it over HTTP.
+- **API** (`stock-api`, [FastAPI](https://fastapi.tiangolo.com/)) answers one question per request. It responds once the whole answer has passed the output validators, so it never shows text that is later rejected. The **web page** (`ui/`, [Streamlit](https://streamlit.io/)) calls it over HTTP. It also serves the **earnings signals page** (`web/`, [React](https://react.dev/)) and that page's data.
 - **Agent** ([Pydantic AI](https://ai.pydantic.dev/) + Gemini) decides which Financial Facts and prices to look up and writes the answer. Output validators reject any Financial Fact, Share Price or Price Change the tools did not return.
 - **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads from Postgres. It exposes four tools. `get_financial_fact(ticker, metric, fiscal_year?)` returns Financial Facts. `search_filings(ticker, query)` returns the five Passages of the Company's latest 10-K that best match the query, by hybrid search: meaning (pgvector embeddings) and words (Postgres full-text search), fused by rank. Only Item 1A Risk Factors is ingested so far, so text questions are about a Company's risks. An output validator rejects any citation of a Passage the search did not return. `get_share_price(ticker, date?)` returns a Trading Day's Share Price (the last Trading Day on or before the date, or the latest stored one), and `get_price_change(ticker, start, end)` the percentage change in Adjusted Close, which counts dividends as reinvested. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
 - **Tracing** ([Langfuse](https://langfuse.com/), optional): each run sends one trace with every model request (tokens, latency) and tool call. The agent's instructions live in `src/stock_agent/instructions.txt`; merging a change to `main` makes CI push them to Langfuse as the new production prompt, and each trace links to the version it used. See [ADR 0004](docs/adr/0004-git-owns-the-prompt-langfuse-serves-it.md).
@@ -124,7 +125,8 @@ Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KE
 In the browser, with the API and the page in containers:
 
 ```bash
-# Page at http://localhost:8501, API docs at http://localhost:8000/docs
+# Questions at http://localhost:8501, earnings signals at http://localhost:8000,
+# API docs at http://localhost:8000/docs
 GIT_COMMIT=$(git rev-parse HEAD) docker compose --profile app up -d --build
 docker compose stop api ui   # Postgres keeps running
 ```
@@ -147,7 +149,9 @@ The list holds the newest announced call of every Company, read or not, with the
 
 Only calls announced after the model's knowledge cutoff count, since a model may remember what a share did after an older one. That leaves few calls, so "no difference shown" is a likely and honest result. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
 
-![The Earnings signals page with made-up Companies, scores and quotes](docs/images/earnings-signals.jpg)
+The page at <http://localhost:8000> leads with one call, told like a story: a headline by fixed rules, the score, the quotes word for word and the published numbers. The band below the headline is the call itself, drawn from its transcript: tall is long sentences, dark is a long speech, and red is where a new warning is said. The Streamlit pages at <http://localhost:8501> show the same signals as a plain table, and the validation.
+
+![The earnings signals page with made-up Companies, scores and quotes](docs/images/earnings-signals.jpg)
 
 It needs `ALPHA_VANTAGE_KEY`, a free [Alpha Vantage](https://www.alphavantage.co/support/#api-key) key for personal use, besides the settings above. One command does the daily work, and `--dry-run` shows what it would do without asking any source or model:
 
@@ -241,6 +245,15 @@ uv run ruff format --check .
 uv run pyright
 ```
 
-Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database, run the backup clients in its container with `docker`, and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same four commands on every pull request, plus a gitleaks scan of the full history, and builds the API, page and Airflow images, starts the first two and checks the DAGs. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
+The earnings signals page needs [Node.js](https://nodejs.org/) 24 only to work on it; the image builds it by itself. In `web/`:
+
+```bash
+npm ci --ignore-scripts
+npm run dev         # http://localhost:5173, with the data of a running stock-api
+npm run lint && npm run typecheck && npm test
+npm run types       # after a change to the API's answers
+```
+
+Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database, run the backup clients in its container with `docker`, and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same commands on every pull request, plus a gitleaks scan of the full history, and builds the API, page and Airflow images, starts the first two and checks the DAGs. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
 
 A pull request that changes the instructions, the agent, the data server, the facts model, prompt handling, the evaluation, `evals/` or `uv.lock` also runs `stock-eval` against the real model (the `eval` job in `.github/workflows/ci.yml`), once the `check` job has passed; it can be started by hand from the Actions tab (the CI workflow), and never runs on a push to `main`. That job runs in the GitHub Environment `eval`, which holds its secrets: `GOOGLE_SERVICE_ACCOUNT_KEY` (the service account's JSON key), and `EVAL_LANGFUSE_PUBLIC_KEY` and `EVAL_LANGFUSE_SECRET_KEY` (a Langfuse key with the Developer permission preset).
