@@ -5,12 +5,11 @@ import pytest
 
 from earnings_signals.calls import EASTERN
 from earnings_signals.trading_calendar import (
-    HOLIDAYS,
-    LISTED_UNTIL,
     entry_day,
     in_time_deadline,
     is_new_call,
 )
+from stock_agent.market_calendar import HOLIDAYS, LISTED_UNTIL
 from stock_agent.passing import Failure
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -70,7 +69,7 @@ def test_an_old_call_is_not_new_whether_or_not_its_year_is_listed():
 
 
 def test_a_day_past_the_calendar_names_the_file_to_extend():
-    with pytest.raises(Failure, match=r"trading_calendar\.py.*2029-01-01"):
+    with pytest.raises(Failure, match=r"market_calendar\.py.*2029-01-01"):
         entry_day(datetime(LISTED_UNTIL.year, 12, 29, 21, 5, tzinfo=UTC))
 
 

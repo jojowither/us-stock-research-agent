@@ -64,6 +64,7 @@ from earnings_signals.returns import (
     reaction_start,
     spread,
     spread_interval,
+    trading_days_of,
 )
 from earnings_signals.signals import (
     VALIDATED_FROM,
@@ -340,7 +341,7 @@ def _load(conn: psycopg.Connection) -> Stored:
         eps_answers={ticker: store.eps_answers(conn, ticker) for ticker in tickers},
         prices=prices,
         closes={ticker: closes_of(days) for ticker, days in prices.items()},
-        trading_days=sorted({day for days in prices.values() for day in days}),
+        trading_days=trading_days_of(prices),
         undated_readings=len(readings.keys() - dated),
         held=store.held_transcripts(conn, tickers),
         doubted=store.doubted_transcripts(conn),

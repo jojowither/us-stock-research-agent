@@ -1,13 +1,20 @@
 """Seam: one Company's price Ingestion, as an Airflow task runs it. Its failure says
 whether waiting could help: a passing one is retried, a lasting one is not."""
 
+from datetime import date
+from decimal import Decimal
+
 import httpx
 import psycopg
 import pytest
 from conftest import AAPL_PRICES, tiingo_day
+from fastmcp import Client
 from test_price_ingestion import share_price
 
 from stock_agent import db, price_ingestion
+from stock_agent.db import DailyPrice
+from stock_agent.mcp_server import mcp
+from stock_agent.prices import GET_SHARE_PRICE_TOOL
 
 pytestmark = pytest.mark.anyio
 
@@ -305,3 +312,104 @@ def test_an_odd_split_factor_costs_nothing(apple, tiingo, tiingo_prices):
     tiingo_prices["AAPL"] = [tiingo_day("2026-06-30", 10.0, 10.0) | {"splitFactor": "n/a"}]
 
     assert price_ingestion.ingest_company("AAPL", transport=tiingo).endswith("1 Trading Days")
+
+
+CHRISTMAS_EVE = tiingo_day("2026-12-24", 11.0, 11.0)
+# As Tiingo sent it for half of the Companies.
+CHRISTMAS = tiingo_day("2026-12-25", 11.0, 11.0) | {"volume": 0}
+
+
+def stored_rows(database: str) -> list[date]:
+    """Every row there is, whatever the readers make of it."""
+    with psycopg.connect(database) as conn:
+        rows = conn.execute("SELECT trading_day FROM share_prices ORDER BY 1").fetchall()
+    return [day for (day,) in rows]
+
+
+def test_a_row_for_a_day_the_market_was_closed_is_not_stored(
+    apple, empty_database, tiingo, tiingo_prices
+):
+    tiingo_prices["AAPL"] = [
+        CHRISTMAS_EVE,
+        CHRISTMAS,
+        tiingo_day("2026-12-26", 11.0, 11.0),  # a Saturday
+    ]
+
+    stored = price_ingestion.ingest_company("AAPL", transport=tiingo)
+
+    assert stored == "AAPL: stored the prices of 1 Trading Days"
+    assert stored_rows(empty_database) == [date(2026, 12, 24)]
+
+
+def test_only_rows_of_closed_days_are_no_prices(apple, tiingo, tiingo_prices):
+    tiingo_prices["AAPL"] = [CHRISTMAS]
+
+    with pytest.raises(price_ingestion.PriceIngestionFailure, match="Tiingo has no prices for it"):
+        price_ingestion.ingest_company("AAPL", transport=tiingo)
+
+
+@pytest.fixture
+def christmas_stored(apple, empty_database):
+    """The closed day is in the table, as an earlier version left it."""
+    with psycopg.connect(empty_database) as conn:
+        [cik] = conn.execute("SELECT cik FROM companies").fetchone() or [None]
+        assert cik is not None
+        eleven = Decimal("11.0")
+        prices = [
+            DailyPrice(date(2026, 12, 24), eleven, eleven, eleven, 1000),
+            DailyPrice(date(2026, 12, 25), eleven, eleven, eleven, 0),
+        ]
+        db.save_share_prices(conn, cik, prices)
+
+
+@pytest.mark.parametrize("still_sent", [True, False])
+def test_the_next_ingestion_removes_a_closed_day_and_misses_nothing(
+    christmas_stored, empty_database, tiingo, tiingo_prices, still_sent
+):
+    tiingo_prices["AAPL"] = [
+        CHRISTMAS_EVE,
+        *([CHRISTMAS] if still_sent else []),
+        tiingo_day("2026-12-28", 12.0, 12.0),
+    ]
+
+    stored = price_ingestion.ingest_company("AAPL", transport=tiingo)
+
+    assert stored == "AAPL: stored the prices of 2 Trading Days"
+    assert stored_rows(empty_database) == [date(2026, 12, 24), date(2026, 12, 28)]
+
+
+async def test_a_closed_day_stored_before_is_never_read(christmas_stored, empty_database):
+    async with Client(mcp) as client:
+        latest = await client.call_tool(GET_SHARE_PRICE_TOOL, {"ticker": "AAPL"})
+    assert latest.structured_content is not None
+    assert latest.structured_content["trading_day"] == "2026-12-24"
+    with psycopg.connect(empty_database) as conn:
+        assert db.stored_trading_days(conn, "AAPL") == (date(2026, 12, 24), date(2026, 12, 24))
+        [history] = db.newest_trading_days(conn)
+    assert history.newest == date(2026, 12, 24)
+
+
+@pytest.mark.parametrize(
+    ("close", "volume", "is_refused"),
+    [
+        pytest.param(11.0, 0, False, id="nothing was traded"),
+        pytest.param(11.0, 5, True, id="traded at the same close"),
+        pytest.param(11.5, 0, True, id="another close"),
+    ],
+)
+def test_a_row_without_any_trade_can_be_taken_back(
+    apple, tiingo, tiingo_prices, close, volume, is_refused
+):
+    """As after a closure nobody planned, which the calendar does not have."""
+    idle = tiingo_day("2026-12-23", close, close) | {"volume": volume}
+    others = [tiingo_day("2026-12-22", 11.0, 11.0), CHRISTMAS_EVE]
+    tiingo_prices["AAPL"] = [others[0], idle, others[1]]
+    price_ingestion.ingest_company("AAPL", transport=tiingo)
+    tiingo_prices["AAPL"] = others
+
+    if is_refused:
+        with pytest.raises(price_ingestion.PriceIngestionFailure, match="lacks 1 of the 3"):
+            price_ingestion.ingest_company("AAPL", transport=tiingo)
+    else:
+        stored = price_ingestion.ingest_company("AAPL", transport=tiingo)
+        assert stored.splitlines()[0] == "AAPL: stored the prices of 2 Trading Days"

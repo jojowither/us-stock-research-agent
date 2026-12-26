@@ -100,6 +100,8 @@ Each Company prints how many Trading Days of prices it stored: one Tiingo reques
 
 A history that lacks a stored Trading Day is refused: the Company keeps its previous prices and fails, without a retry in Airflow. If the loss is right, accept it with `uv run stock-ingest-prices AAPL --accept-lost-days`. A missing Trading Day since 2026-01-01 and an Adjusted Close that jumps without the Share Price, jumps by half and back the next day, or was not restated for a split that Tiingo names, are stored with a warning; so is a move of both closes by a quarter and back, which leaves nothing out, and one beyond a factor of 2. A return that needs such a doubtful price is shown as not known.
 
+A row for a day the US market was closed is not stored, and one stored before is not read. The holidays are listed in `src/stock_agent/market_calendar.py` until 2028.
+
 ## Schedule Ingestion with Airflow (optional)
 
 [Airflow](https://airflow.apache.org/) runs Ingestion on a schedule, on your machine only. It starts only when asked, so a plain `docker compose up` still starts Postgres alone:

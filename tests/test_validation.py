@@ -2546,3 +2546,69 @@ def test_a_call_read_while_its_first_days_could_be_seen_is_named(conn, day, minu
 
     note = note_starting(latest_report(conn), "Read after the close the validation enters at")
     assert note.endswith(f"on the signal card too: {named}.")
+
+
+def idle_row(conn: psycopg.Connection, ticker: str, day: date) -> None:
+    """A row as Tiingo sends for a closed day: the close of the day before, and no volume."""
+    conn.execute(
+        """
+        INSERT INTO share_prices (cik, trading_day, share_price, adjusted_close, volume)
+        SELECT cik, %(day)s, share_price, adjusted_close, 0 FROM share_prices
+        WHERE cik = %(cik)s AND trading_day < %(day)s ORDER BY trading_day DESC LIMIT 1
+        ON CONFLICT (cik, trading_day) DO UPDATE
+        SET share_price = excluded.share_price, adjusted_close = excluded.adjusted_close, volume = 0
+        """,
+        {"cik": CIKS[ticker], "day": day},
+    )
+
+
+# Announced on Wednesday, entry on Thursday; the Monday after is Memorial Day.
+BEFORE_MEMORIAL_DAY, MEMORIAL_DAY = date(2026, 5, 20), date(2026, 5, 25)
+
+
+def exit_day(conn: psycopg.Connection) -> date:
+    assert validation.main([]) == 0
+    return only_call(conn).main.exit_day
+
+
+def test_a_return_across_a_holiday_does_not_count_it_as_a_trading_day(conn):
+    market = Market(conn, last=date(2026, 6, 5))
+    market.announce("NVDA", BEFORE_MEMORIAL_DAY)
+    market.save_prices()
+    assert exit_day(conn) == date(2026, 5, 29)
+
+    # Half of the Companies have a row for it.
+    for ticker in [*CIKS][::2]:
+        idle_row(conn, ticker, MEMORIAL_DAY)
+
+    assert exit_day(conn) == date(2026, 5, 29)
+
+
+def test_a_day_without_any_trade_at_all_is_no_trading_day(conn, capsys):
+    market = Market(conn, last=date(2026, 6, 5))
+    market.announce("NVDA", BEFORE_MEMORIAL_DAY)
+    market.save_prices()
+    closed = date(2026, 5, 27)
+    halted = [*CIKS][1:]
+    for ticker in halted:
+        idle_row(conn, ticker, closed)
+    # One share was traded, so the market was open.
+    assert exit_day(conn) == date(2026, 5, 29)
+
+    idle_row(conn, [*CIKS][0], closed)
+
+    assert exit_day(conn) == date(2026, 6, 1)
+
+
+def test_the_summary_ends_the_prices_before_a_holiday(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 22))
+    market.announce("NVDA", MONDAYS[0])
+    market.save_prices()
+    for ticker in CIKS:
+        idle_row(conn, ticker, MEMORIAL_DAY)
+
+    assert validation.main([]) == 0
+
+    printed = capsys.readouterr().out
+    assert "2026-05-22" in printed
+    assert "2026-05-25" not in printed

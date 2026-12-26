@@ -19,11 +19,12 @@ from pydantic import (
     WrapValidator,
 )
 
-from earnings_signals.trading_calendar import LISTED_FROM, missing_trading_days
+from earnings_signals.trading_calendar import missing_trading_days
 from stock_agent import db
 from stock_agent.db import Company, DailyPrice, StoredHistory
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
+from stock_agent.market_calendar import LISTED_FROM, is_market_closed
 from stock_agent.passing import Failure, database_passes, status_passes
 from stock_agent.price_checks import find_doubts, find_large_moves, find_swings, lost_days
 from stock_agent.settings import PriceIngestSettings, explain
@@ -289,8 +290,6 @@ def _ingest(
     PriceIngestionFailure, also when that would lose stored days: a full history never gets
     shorter, so the answer is cut short or has a gap."""
     days = _history(tiingo, company.ticker)
-    if not days:
-        raise PriceIngestionFailure("Tiingo has no prices for it")
     prices = [
         DailyPrice(
             day.date.date(),
@@ -301,7 +300,10 @@ def _ingest(
             None if day.split_factor == 1 else day.split_factor,
         )
         for day in days
+        if not is_market_closed(day.date.date())
     ]
+    if not prices:
+        raise PriceIngestionFailure("Tiingo has no prices for it")
     try:
         # In a savepoint of its own, as every Company's work is.
         with conn.transaction():

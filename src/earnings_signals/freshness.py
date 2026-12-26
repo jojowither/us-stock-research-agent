@@ -10,8 +10,9 @@ from pydantic import BaseModel, Field
 from earnings_signals import store
 from earnings_signals.calls import EASTERN, TAIWAN, eastern_date
 from earnings_signals.groups import Group, companies
-from earnings_signals.trading_calendar import LISTED_FROM, is_trading_day, missing_trading_days
+from earnings_signals.trading_calendar import is_trading_day, missing_trading_days
 from stock_agent.facts import Ticker
+from stock_agent.market_calendar import LISTED_FROM
 
 LOOK_EVERY = timedelta(hours=24)
 # A line names the Companies up to this many, and otherwise only counts them.

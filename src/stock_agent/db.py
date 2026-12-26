@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
 from stock_agent.filing_text import Passage
+from stock_agent.market_calendar import HOLIDAY_LIST, IS_TRADING_DAY
 
 
 @dataclass(frozen=True)
@@ -374,12 +375,12 @@ def newest_trading_days(conn: psycopg.Connection) -> list[StoredHistory]:
     lacks the open or volume come last: they are asked for on every run, and must not take the
     others' turn."""
     rows = conn.execute(
-        """
+        f"""
         SELECT ticker, newest.trading_day,
                newest.adjusted_open IS NOT NULL AND newest.volume IS NOT NULL AS complete
         FROM companies LEFT JOIN LATERAL (
             SELECT trading_day, adjusted_open, volume FROM share_prices
-            WHERE share_prices.cik = companies.cik
+            WHERE share_prices.cik = companies.cik AND {IS_TRADING_DAY}
             ORDER BY trading_day DESC LIMIT 1
         ) AS newest ON true
         ORDER BY EXISTS (
@@ -390,15 +391,26 @@ def newest_trading_days(conn: psycopg.Connection) -> list[StoredHistory]:
                  newest.trading_day NULLS FIRST,
                  complete DESC,
                  ticker
-        """
+        """,
+        {"holidays": HOLIDAY_LIST},
     ).fetchall()
     return [StoredHistory(*row) for row in rows]
 
 
 def price_days(conn: psycopg.Connection, cik: int) -> list[date]:
-    """The days the Company has a price of, oldest first."""
+    """The Trading Days whose prices the Company must not lose, oldest first: without those on which
+    nothing was traded and the close stayed the same. The source sends such a row for a halted share
+    or a closed market, and may take it back."""
     rows = conn.execute(
-        "SELECT trading_day FROM share_prices WHERE cik = %s ORDER BY trading_day", (cik,)
+        f"""
+        SELECT trading_day FROM (
+            SELECT trading_day,
+                   volume = 0 AND share_price = lag(share_price) OVER (ORDER BY trading_day) AS idle
+            FROM share_prices WHERE cik = %(cik)s AND {IS_TRADING_DAY}
+        ) days
+        WHERE idle IS NOT TRUE ORDER BY trading_day
+        """,
+        {"cik": cik, "holidays": HOLIDAY_LIST},
     ).fetchall()
     return [day for (day,) in rows]
 
@@ -435,15 +447,15 @@ def last_price_on_or_before(
     """The Company's prices on the last Trading Day on or before `day` (the latest stored
     Trading Day when `day` is None), or None when no Trading Day is stored there."""
     row = conn.execute(
-        """
+        f"""
         SELECT s.trading_day, s.share_price, s.adjusted_close
         FROM share_prices s JOIN companies c USING (cik)
-        WHERE c.ticker = %(ticker)s
+        WHERE c.ticker = %(ticker)s AND {IS_TRADING_DAY}
           AND (%(day)s::date IS NULL OR s.trading_day <= %(day)s::date)
         ORDER BY s.trading_day DESC
         LIMIT 1
         """,
-        {"ticker": ticker, "day": day},
+        {"ticker": ticker, "day": day, "holidays": HOLIDAY_LIST},
     ).fetchone()
     return None if row is None else DailyPrice(*row)
 
@@ -451,11 +463,11 @@ def last_price_on_or_before(
 def stored_trading_days(conn: psycopg.Connection, ticker: str) -> tuple[date, date] | None:
     """The first and last Trading Day the Company has prices for, or None when it has none."""
     row = conn.execute(
-        """
+        f"""
         SELECT min(s.trading_day), max(s.trading_day)
         FROM share_prices s JOIN companies c USING (cik)
-        WHERE c.ticker = %s
+        WHERE c.ticker = %(ticker)s AND {IS_TRADING_DAY}
         """,
-        (ticker,),
+        {"ticker": ticker, "holidays": HOLIDAY_LIST},
     ).fetchone()
     return None if row is None or row[0] is None else (row[0], row[1])

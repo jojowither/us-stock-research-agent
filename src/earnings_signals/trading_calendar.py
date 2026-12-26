@@ -6,45 +6,9 @@ from datetime import date, datetime, timedelta
 
 from earnings_signals.calls import EASTERN, eastern_date
 from earnings_signals.returns import MARKET_CLOSE
+from stock_agent.market_calendar import LISTED_FROM, LISTED_UNTIL, is_market_closed
 from stock_agent.passing import Failure
 
-# Checked on 2026-12-25 against https://www.nyse.com/markets/hours-calendars. New Year's Day 2028
-# is a Saturday, and the NYSE then closes on no other day for it.
-HOLIDAYS = frozenset(
-    {
-        date(2026, 1, 1),
-        date(2026, 1, 19),
-        date(2026, 2, 16),
-        date(2026, 4, 3),
-        date(2026, 5, 25),
-        date(2026, 6, 19),
-        date(2026, 7, 3),
-        date(2026, 9, 7),
-        date(2026, 11, 26),
-        date(2026, 12, 25),
-        date(2027, 1, 1),
-        date(2027, 1, 18),
-        date(2027, 2, 15),
-        date(2027, 3, 26),
-        date(2027, 5, 31),
-        date(2027, 6, 18),
-        date(2027, 7, 5),
-        date(2027, 9, 6),
-        date(2027, 11, 25),
-        date(2027, 12, 24),
-        date(2028, 1, 17),
-        date(2028, 2, 21),
-        date(2028, 4, 14),
-        date(2028, 5, 29),
-        date(2028, 6, 19),
-        date(2028, 7, 4),
-        date(2028, 9, 4),
-        date(2028, 11, 23),
-        date(2028, 12, 25),
-    }
-)
-LISTED_FROM = date(2026, 1, 1)
-LISTED_UNTIL = date(2028, 12, 31)
 # Longer than any weekend with holidays beside it, so an older call's deadline is certainly over.
 NEVER_NEW_AFTER = timedelta(days=10)
 
@@ -53,10 +17,10 @@ def is_trading_day(day: date) -> bool:
     """Raises Failure for a day whose holidays nobody has listed."""
     if not LISTED_FROM <= day <= LISTED_UNTIL:
         raise Failure(
-            f"the NYSE holidays in trading_calendar.py cover {LISTED_FROM} to {LISTED_UNTIL}, "
+            f"the NYSE holidays in market_calendar.py cover {LISTED_FROM} to {LISTED_UNTIL}, "
             f"not {day}; add that year first"
         )
-    return day.weekday() < 5 and day not in HOLIDAYS
+    return not is_market_closed(day)
 
 
 def missing_trading_days(stored: Collection[date], until: date) -> list[date]:

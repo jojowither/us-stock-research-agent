@@ -308,7 +308,7 @@ def test_an_announcement_after_the_calendar_is_a_503_naming_the_file(save, path)
     response = get(path)
 
     assert response.status_code == 503
-    assert "trading_calendar.py" in response.json()["detail"]
+    assert "market_calendar.py" in response.json()["detail"]
     assert "\n" not in response.json()["detail"]
 
 

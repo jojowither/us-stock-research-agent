@@ -246,6 +246,7 @@ jobs:
             src/stock_agent/ingestion.py
             src/stock_agent/instructions.txt
             src/stock_agent/judge.py
+            src/stock_agent/market_calendar.py
             src/stock_agent/mcp_server.py
             src/stock_agent/passages.py
             src/stock_agent/passing.py

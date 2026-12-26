@@ -240,3 +240,16 @@ def test_when_all_are_old_the_command_says_since_when(conn):
         "Warning: share prices end on 2026-12-11, but 2026-12-14 was the last finished Trading "
         "Day; run `uv run stock-ingest-prices`.",
     ]
+
+
+def test_a_row_for_a_holiday_is_no_price_day(conn):
+    christmas = date(2026, 12, 25)
+    for ticker in CIKS:
+        days_of(conn, ticker, christmas - timedelta(days=1), christmas)
+
+    found = find_freshness(conn, datetime(2026, 12, 26, 12, tzinfo=UTC))
+
+    assert found.prices_until == date(2026, 12, 24)
+    assert freshness.describe(found)[1] == (
+        "Share prices since 2026-01-01 are complete up to 2026-12-24."
+    )
