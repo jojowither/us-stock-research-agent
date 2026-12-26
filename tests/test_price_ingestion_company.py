@@ -218,7 +218,8 @@ async def test_a_gap_and_a_jump_are_stored_with_a_warning_each(
     tiingo_prices["AAPL"] = days
     warnings = [
         "AAPL: warning: check the adjusted close of 2026-06-30: it jumps where the close does "
-        "not, or jumps back the next day; returns that need it are not shown",
+        "not, jumps back the next day, or was not restated for a split; returns that need it are "
+        "not shown",
         "AAPL: warning: Tiingo has no price for 2026-07-01",
     ]
 
@@ -279,3 +280,28 @@ def test_a_swing_of_both_closes_is_one_warning_and_a_doubted_day_not_two(
     ]
     [doubted] = stored(1000.0)
     assert "check the adjusted close of 2026-07-01" in doubted
+
+
+def test_a_split_not_restated_is_doubted_when_named_and_only_a_warning_when_not(
+    apple, tiingo, tiingo_prices
+):
+    def stored(factor: float) -> list[str]:
+        tiingo_prices["AAPL"] = [
+            tiingo_day("2026-06-30", 100.0, 100.0),
+            tiingo_day("2026-07-01", 10.0, 10.0) | {"splitFactor": factor},
+            tiingo_day("2026-07-02", 10.5, 10.5),
+        ]
+        return price_ingestion.ingest_company("AAPL", transport=tiingo).splitlines()[1:]
+
+    [named] = stored(10.0)
+    assert named.startswith("AAPL: warning: check the adjusted close of 2026-07-01")
+    assert stored(1.0) == [
+        "AAPL: warning: check the closes of 2026-07-01: both moved by more than a factor of 2, as "
+        "in a split that the source names nowhere or in a real crash; nothing is left out"
+    ]
+
+
+def test_an_odd_split_factor_costs_nothing(apple, tiingo, tiingo_prices):
+    tiingo_prices["AAPL"] = [tiingo_day("2026-06-30", 10.0, 10.0) | {"splitFactor": "n/a"}]
+
+    assert price_ingestion.ingest_company("AAPL", transport=tiingo).endswith("1 Trading Days")

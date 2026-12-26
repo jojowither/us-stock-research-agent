@@ -883,7 +883,9 @@ def daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[Dai
 def _daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[tuple[Any, ...]]:
     return conn.execute(
         """
-        SELECT s.trading_day, s.share_price, s.adjusted_close, s.adjusted_open, s.volume
+        SELECT s.trading_day, s.share_price, s.adjusted_close, s.adjusted_open, s.volume,
+               -- Read as JSON, which has no such key before the next price Ingestion adds it.
+               (to_jsonb(s) ->> 'split_factor')::numeric
         FROM share_prices s JOIN companies c USING (cik)
         WHERE c.ticker = %s AND s.trading_day >= %s
         ORDER BY s.trading_day

@@ -22,6 +22,9 @@ REVERSED_MOVE = log(1.5)
 REVERSED_LEFT = 0.25
 # From here on a move that is taken back is worth a look, though a real share can make it.
 SWING = 0.25
+# Beyond this in one day a split nobody restated is as likely as a real move. Size alone leaves
+# nothing out: without the real crashes the calls that were left would look too good.
+LARGE_MOVE = log(2)
 
 
 @dataclass(frozen=True)
@@ -75,13 +78,13 @@ def find_doubts(prices: Iterable[DailyPrice]) -> Doubts:
     days, breaks = set(), set()
     index = 0
     while index < len(moves):
-        day, adjusted, share = moves[index]
+        day, adjusted, share, split = moves[index]
         # In a split it is the Share Price that moves more.
         unshared = abs(adjusted - share) >= UNSHARED_DIFFERENCE and abs(adjusted) > abs(share)
         if _is_taken_back(moves, index) and (unshared or abs(adjusted) >= REVERSED_MOVE):
             days.add(day)
             index += 1  # The way back is the same error.
-        elif unshared:
+        elif unshared or _lacks_split(adjusted, share, split):
             breaks.add(day)
         index += 1
     return Doubts(frozenset(days), frozenset(breaks))
@@ -94,7 +97,7 @@ def find_swings(prices: Iterable[DailyPrice]) -> frozenset[date]:
     found = set()
     index = 0
     while index < len(moves):
-        day, adjusted, _ = moves[index]
+        day, adjusted, *_ = moves[index]
         if abs(exp(adjusted) - 1) >= SWING and _is_taken_back(moves, index):
             found.add(day)
             index += 1
@@ -102,8 +105,36 @@ def find_swings(prices: Iterable[DailyPrice]) -> frozenset[date]:
     return frozenset(found)
 
 
-def _moves(prices: Iterable[DailyPrice]) -> list[tuple[date, float, float]]:
-    """Each day's change of the Adjusted Close and of the Share Price, as logarithms."""
+def find_large_moves(prices: Iterable[DailyPrice]) -> frozenset[date]:
+    """The days on which both closes moved the same way beyond LARGE_MOVE, without a move the
+    next day took back: that one is doubted already."""
+    moves = _moves(prices)
+    found = set()
+    index = 0
+    while index < len(moves):
+        day, adjusted, share, _ = moves[index]
+        if min(abs(adjusted), abs(share)) > LARGE_MOVE and adjusted * share > 0:
+            if _is_taken_back(moves, index):
+                index += 1
+            else:
+                found.add(day)
+        index += 1
+    return frozenset(found)
+
+
+def _lacks_split(adjusted: float, share: float, split: float) -> bool:
+    """Whether the source names a split and gives an Adjusted Close that moves by it like the Share
+    Price, instead of restating the closes before."""
+    moves_together = abs(adjusted - share) < abs(split) / 2
+    return moves_together and abs(adjusted + split) < abs(adjusted)
+
+
+type Move = tuple[date, float, float, float]
+
+
+def _moves(prices: Iterable[DailyPrice]) -> list[Move]:
+    """Each day's change of the Adjusted Close and of the Share Price, and its split factor, all as
+    logarithms."""
     # A price of zero counts as no price wherever returns are computed.
     known = [price for price in prices if price.share_price > 0 and price.adjusted_close > 0]
     return [
@@ -111,12 +142,13 @@ def _moves(prices: Iterable[DailyPrice]) -> list[tuple[date, float, float]]:
             day.trading_day,
             log(day.adjusted_close / before.adjusted_close),
             log(day.share_price / before.share_price),
+            log(day.split_factor or 1),
         )
         for before, day in pairwise(known)
     ]
 
 
-def _is_taken_back(moves: list[tuple[date, float, float]], index: int) -> bool:
+def _is_taken_back(moves: list[Move], index: int) -> bool:
     """Whether the next day nearly undoes the move."""
     if index + 1 == len(moves):
         return False

@@ -1,5 +1,6 @@
 """Seam: what a Company's prices show to be wrong. Every price is made up."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -12,6 +13,7 @@ from stock_agent.price_checks import (
     closes_of,
     doubts_of,
     find_doubts,
+    find_large_moves,
     find_swings,
     lost_days,
 )
@@ -113,6 +115,46 @@ def test_a_swing_is_found_and_not_doubted(prices, swings):
     assert find_doubts(prices) == Doubts()
 
 
+def split(factor: str, *prices: tuple[float, float]) -> list[DailyPrice]:
+    """A history whose source names a split on the second day."""
+    days = history(*prices)
+    days[1] = replace(days[1], split_factor=Decimal(factor))
+    return days
+
+
+@pytest.mark.parametrize(
+    ("prices", "is_doubted"),
+    [
+        pytest.param(split("10", (100, 100), (10.2, 10.2)), True, id="not restated"),
+        pytest.param(split("0.1", (10, 10), (97, 97)), True, id="a reverse split, not restated"),
+        pytest.param(split("1.05", (100, 100), (95, 95)), True, id="a small one, not restated"),
+        pytest.param(split("10", (100, 10), (10.2, 10.2)), False, id="restated"),
+        pytest.param(split("1.5", (100, 66.7), (45, 45)), False, id="restated, with a crash"),
+        pytest.param(split("10", (100, 100), (101, 101)), False, id="neither close moved by it"),
+    ],
+)
+def test_a_named_split_is_doubted_when_the_closes_before_were_not_restated(prices, is_doubted):
+    assert find_doubts(prices) == Doubts(breaks=frozenset({day(1)} if is_doubted else ()))
+
+
+@pytest.mark.parametrize(
+    ("prices", "large"),
+    [
+        pytest.param(history(100, 10, 11), {day(1)}, id="down"),
+        pytest.param(history(100, 210, 205), {day(1)}, id="up"),
+        pytest.param(history(100, 55, 50), set(), id="within a factor of 2"),
+        pytest.param(history((100, 10), (10, 10)), set(), id="a restated split"),
+    ],
+)
+def test_a_large_move_is_found_and_not_doubted(prices, large):
+    assert find_large_moves(prices) == large
+    assert find_doubts(prices) == Doubts()
+
+
+def test_a_doubted_day_and_the_way_back_are_no_large_moves():
+    assert find_large_moves(history(100, 1000, 101, 102)) == set()
+
+
 def test_a_wrong_day_only_spoils_changes_that_start_or_end_on_it():
     doubts = Doubts(days=frozenset({day(2)}))
 
@@ -158,3 +200,10 @@ def test_lost_days_are_counted_and_dated():
     assert lost_days(stored, [day(3)]) == (
         "3 of the 4 stored Trading Days, 2026-06-01 to 2026-06-03"
     )
+
+
+def test_closes_that_part_ways_are_doubted_and_no_large_move():
+    apart = history(100, (40, 250), (40, 250))
+
+    assert find_large_moves(apart) == set()
+    assert find_doubts(apart).breaks == {day(1)}

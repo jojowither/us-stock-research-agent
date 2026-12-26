@@ -69,3 +69,14 @@ BEGIN
     END IF;
 END
 $$;
+-- Added later too: what the source says one share became on that day; null when it names no split.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_attribute
+        WHERE attrelid = 'share_prices'::regclass AND attname = 'split_factor' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE share_prices ADD COLUMN split_factor numeric;
+    END IF;
+END
+$$;

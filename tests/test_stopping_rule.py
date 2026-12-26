@@ -652,6 +652,7 @@ def measured_call(result: CallResult) -> MeasuredCall:
         has_unstated_eps=False,
         eps_changed=False,
         announcement_changed=False,
+        large_moves=frozenset(),
         model="made-up",
     )
 
