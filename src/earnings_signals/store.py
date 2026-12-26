@@ -12,7 +12,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
-from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from earnings_signals.calls import (
     Announcement,
@@ -23,6 +23,8 @@ from earnings_signals.calls import (
     Turn,
     eastern_date,
 )
+from earnings_signals.expectations import NewExpectation, WrittenExpectation
+from earnings_signals.hand_check import HandCheck, LockedAnswers
 from earnings_signals.held_transcript import (
     RULE,
     RULES,
@@ -63,20 +65,6 @@ class RequestHistory:
     # All of them, "it has none" included.
     answers: int
     failures: int
-
-
-class HandCheck(BaseModel):
-    """What a person found missing in the Call Readings of one model and set of instructions."""
-
-    calls: int = Field(
-        description="Calls checked by hand. They were not chosen at random: calls with a "
-        "guidance cut or a customer delay are over-represented."
-    )
-    missed: int = Field(
-        description="Kinds of signal that these calls have and their readings lack, each kind "
-        "counted once a call."
-    )
-    checked_at: AwareDatetime
 
 
 def apply_schema(conn: psycopg.Connection) -> None:
@@ -810,11 +798,70 @@ def release_failures(
     return {(cik, quarter, accession): tries for cik, quarter, accession, tries in rows}
 
 
+def save_expectation(
+    conn: psycopg.Connection, cik: int, new: NewExpectation, written_at: datetime
+) -> None:
+    """Add an entry to the log, beside any made before. Raises Failure without its table."""
+    if not _exists(conn, "earnings.expectations"):
+        raise Failure("the log has no table yet; run `uv run signals-update`, which makes it")
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.expectations
+                (cik, fiscal_quarter, results, next_outlook, confidence, note, written_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                cik,
+                new.fiscal_quarter,
+                new.results,
+                new.next_outlook,
+                new.confidence,
+                new.note,
+                written_at,
+            ),
+        )
+
+
+def find_expectations(
+    conn: psycopg.Connection, tickers: list[str] | None = None
+) -> dict[CallKey, list[WrittenExpectation]]:
+    """Every entry of `tickers` or of all Companies, by ticker and Fiscal Quarter, in the order
+    they were stored. `expectations.judge` says which counts."""
+    if not _exists(conn, "earnings.expectations"):
+        return {}
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT c.ticker, e.fiscal_quarter, e.results, e.next_outlook, e.confidence, e.note,
+                   e.written_at
+            FROM earnings.expectations e JOIN companies c USING (cik)
+            WHERE %(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s)
+            ORDER BY e.id
+            """,
+            {"tickers": tickers},
+        ).fetchall()
+    found: dict[CallKey, list[WrittenExpectation]] = {}
+    for row in rows:
+        entry = WrittenExpectation.model_validate(row)
+        found.setdefault((row["ticker"], row["fiscal_quarter"]), []).append(entry)
+    return found
+
+
 def _exists(conn: psycopg.Connection, table: str) -> bool:
     """Whether a table or view that came after the others is there. The API, a dry run and
     `signals-validate` read a database whose schema only the commands that store bring up to
     date."""
     return conn.execute("SELECT to_regclass(%s)", (table,)).fetchone() != (None,)
+
+
+def _has_column(conn: psycopg.Connection, table: str, column: str) -> bool:
+    """The same for a column that came later; False also without the table."""
+    query = """
+        SELECT FROM pg_attribute
+        WHERE attrelid = to_regclass(%s) AND attname = %s AND NOT attisdropped
+    """
+    return conn.execute(query, (table, column)).fetchone() is not None
 
 
 def save_hand_check(
@@ -824,26 +871,101 @@ def save_hand_check(
     with conn.transaction():
         conn.execute(
             """
-            INSERT INTO earnings.hand_checks (model, instructions_hash, calls, missed, checked_at)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO earnings.hand_checks (
+                model, instructions_hash, calls, agreed, flagged, flagged_agreed, missed, added,
+                checked_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (model, instructions_hash) DO UPDATE
-            SET calls = EXCLUDED.calls, missed = EXCLUDED.missed, checked_at = EXCLUDED.checked_at
+            SET calls = EXCLUDED.calls, agreed = EXCLUDED.agreed, flagged = EXCLUDED.flagged,
+                flagged_agreed = EXCLUDED.flagged_agreed, missed = EXCLUDED.missed,
+                added = EXCLUDED.added, checked_at = EXCLUDED.checked_at
             """,
-            (model, instructions_hash, check.calls, check.missed, check.checked_at),
+            (
+                model,
+                instructions_hash,
+                check.calls,
+                check.agreed,
+                check.flagged,
+                check.flagged_agreed,
+                check.missed,
+                check.added,
+                check.checked_at,
+            ),
         )
 
 
 def find_hand_check(
     conn: psycopg.Connection, model: str, instructions_hash: str
 ) -> HandCheck | None:
-    if not _exists(conn, "earnings.hand_checks"):
+    if not _has_column(conn, "earnings.hand_checks", "agreed"):
         return None
     with conn.cursor(row_factory=class_row(HandCheck)) as cursor:
         return cursor.execute(
-            "SELECT calls, missed, checked_at FROM earnings.hand_checks"
-            " WHERE model = %s AND instructions_hash = %s",
+            "SELECT calls, agreed, flagged, flagged_agreed, missed, added, checked_at"
+            " FROM earnings.hand_checks WHERE model = %s AND instructions_hash = %s",
             (model, instructions_hash),
         ).fetchone()
+
+
+def lock_answers(conn: psycopg.Connection, answers: Sequence[LockedAnswers]) -> None:
+    """Store blind answers for good, all or none; the database refuses to change them."""
+    with conn.transaction():
+        for locked in answers:
+            conn.execute(
+                """
+                INSERT INTO earnings.blind_answers (
+                    cik, fiscal_quarter, texts_hash, answers, exported_at, locked_at,
+                    answers_hash
+                )
+                VALUES (
+                    (SELECT cik FROM companies WHERE ticker = %s), %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    locked.ticker,
+                    locked.fiscal_quarter,
+                    locked.texts_hash,
+                    Jsonb(locked.model_dump(mode="json")["answers"]),
+                    locked.exported_at,
+                    locked.locked_at,
+                    locked.digest,
+                ),
+            )
+
+
+def locked_answers(conn: psycopg.Connection) -> dict[CallKey, LockedAnswers]:
+    """Every locked blind answer. Raises Failure for one that this version cannot read, or that no
+    longer matches its hash."""
+    if not _exists(conn, "earnings.blind_answers"):
+        return {}
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT c.ticker, a.fiscal_quarter, a.texts_hash, a.answers, a.exported_at,
+                   a.locked_at, a.answers_hash
+            FROM earnings.blind_answers a JOIN companies c USING (cik)
+            ORDER BY c.ticker, a.fiscal_quarter
+            """
+        ).fetchall()
+    found = {}
+    for row in rows:
+        digest = row.pop("answers_hash")
+        try:
+            locked = LockedAnswers.model_validate(row)
+        except ValidationError:
+            raise Failure(
+                f"the locked answers of {row['ticker']} {row['fiscal_quarter']} do not have the "
+                "form this version reads, for example because the kinds of signal have changed "
+                "since; use the version that locked them"
+            ) from None
+        if locked.digest != digest:
+            raise Failure(
+                f"the locked answers of {locked.ticker} {locked.fiscal_quarter} no longer match "
+                "their hash, so they were changed in the database; restore a backup"
+            )
+        found[locked.ticker, locked.fiscal_quarter] = locked
+    return found
 
 
 @dataclass(frozen=True)

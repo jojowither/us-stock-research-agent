@@ -346,7 +346,8 @@ def table_row(call: ListedCall) -> dict[str, object]:
     return {
         "Company": f"{call.ticker} · {call.name}",
         "Announced": day_of(call.announced_at),
-        "State": call.state_in_words,
+        "State": call.state_in_words
+        + ("" if reading is None or call.doubt is None else ", transcript in doubt"),
         "Score": None if reading is None else reading.score,
         "Previous score": NOT_THERE if call.previous_score is None else str(call.previous_score),
         "Flagged": NOT_THERE if reading is None else "Yes" if reading.flagged else "No",

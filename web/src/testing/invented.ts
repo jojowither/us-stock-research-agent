@@ -4,10 +4,14 @@ import type {
   CallSignal,
   ComingCall,
   ComingCalls,
+  ExpectedCall,
+  FigureResult,
   Freshness,
   Hold,
+  JudgedExpectation,
   LatestCalls,
   ListedCall,
+  OutlookResult,
   PublishedNumbers,
   ReleaseNumbers,
 } from "../api/api";
@@ -34,10 +38,29 @@ export const nothingPublished: PublishedNumbers = { reported_earlier: false };
 
 /** What the API says of a release without a Release Reading. */
 export const nothingReleased: ReleaseNumbers = {
+  is_outdated: false,
   outlook: "not_known",
   eps_basis: "not_known",
   eps_basis_not_stated: [],
   refused: [],
+};
+
+/** A quarter whose release came without the one before it stored. */
+export const nothingBefore: OutlookResult = {
+  quarter_before: "2026Q3",
+  figures: [],
+  not_compared: "no_release_before",
+};
+
+/** Revenue of 43 million, for which 38 to 42 million were expected. */
+export const revenueAbove: FigureResult = {
+  figure: "revenue",
+  expected: { low: "38000000", high: "42000000", quote: "We expected $38 to $42 million." },
+  reported: "43000000",
+  against: "above",
+  percent_from_midpoint: 7.5,
+  usd_from_midpoint: null,
+  not_compared: null,
 };
 
 /** The only reading of its call, which counts. */
@@ -94,9 +117,16 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     },
     published: nothingPublished,
     release: nothingReleased,
+    outlook_result: nothingBefore,
     ...changes,
   };
 }
+
+export const doubt: NonNullable<ListedCall["doubt"]> = {
+  reason: "no_closing_words",
+  what: "the transcript may be cut off",
+  why: "it has no closing words at its end",
+};
 
 export const HOLD: Hold = {
   fiscal_quarter: "2026Q4",
@@ -183,6 +213,32 @@ export function comingCalls(changes: Partial<ComingCalls> = {}): ComingCalls {
     calls: [comingCall()],
     without_estimate: [],
     not_listed: [],
+    ...changes,
+  };
+}
+
+/** An entry that counts, written two days before `comingCall`'s estimated day. */
+export function entry(changes: Partial<JudgedExpectation> = {}): JudgedExpectation {
+  return {
+    results: "above",
+    next_outlook: "worse",
+    confidence: "medium",
+    note: "",
+    written_at: "2027-01-24T01:00:00Z",
+    standing: "counts",
+    ...changes,
+  };
+}
+
+/** What was expected of `comingCall`, which is not announced yet. */
+export function expectedCall(changes: Partial<ExpectedCall> = {}): ExpectedCall {
+  return {
+    ticker: "KAT",
+    name: "Kestrel Air Taxi",
+    group: "validation",
+    fiscal_quarter: "2026Q4",
+    entries: [entry()],
+    call: null,
     ...changes,
   };
 }

@@ -1,6 +1,7 @@
 """A Call Reading: the Call Signals a model found in an Earnings Call, and the fixed formula
 that scores them (ADR 0008)."""
 
+from collections.abc import Set
 from datetime import date
 from enum import StrEnum
 
@@ -105,10 +106,18 @@ WEIGHTS = {
 FLAG_SCORE = 2
 
 
+def score_of(new_kinds: Set[SignalKind]) -> int:
+    """The summed weights of the kinds that are new in the call, whoever found them."""
+    return sum(WEIGHTS[kind] for kind in new_kinds)
+
+
+def reaches_flag(score: int) -> bool:
+    return score >= FLAG_SCORE
+
+
 def caution_score(reading: CallReading) -> int:
-    """The summed weights of the kinds that are new in the call."""
-    return sum(WEIGHTS[kind] for kind in {s.kind for s in reading.signals if s.new_in_call})
+    return score_of({s.kind for s in reading.signals if s.new_in_call})
 
 
 def is_flagged(reading: CallReading) -> bool:
-    return caution_score(reading) >= FLAG_SCORE
+    return reaches_flag(caution_score(reading))

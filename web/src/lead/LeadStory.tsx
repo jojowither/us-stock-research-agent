@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { type LatestCalls, type ListedCall, useApi } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
+import { ExpectedOfCall } from "../expectations/ExpectedOfCall";
 import { ReadingNotes, TranscriptNote } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { TimelinessTag } from "../TimelinessTag";
@@ -61,6 +62,7 @@ export function LeadStory(props: LeadStoryProps) {
               </p>
             )}
             <h1 id="lead-title">{headline(call, weights)}</h1>
+            <TranscriptNote call={call} className="lead-doubt" />
             <p className="lead-standfirst">
               {/* A model's words are shown exactly, never through Sentence. */}
               {next ? (
@@ -70,7 +72,6 @@ export function LeadStory(props: LeadStoryProps) {
                 "No warning was found in this call, so there is no quote to show.")
               )}
             </p>
-            <TranscriptNote call={call} />
           </div>
           <Score call={call} flagScore={flag_score} />
         </div>
@@ -88,14 +89,12 @@ export function LeadStory(props: LeadStoryProps) {
           <div>
             <h2>The published numbers</h2>
             <Numbers
-              announcedAt={call.announced_at}
-              group={call.group}
-              published={call.published}
-              release={call.release}
+              call={call}
               isCallRead={call.state === "read"}
               positionUsd={positionUsd}
               previousScore={call.previous_score}
             />
+            <ExpectedOfCall ticker={call.ticker} quarter={call.fiscal_quarter} />
           </div>
         </div>
       </section>

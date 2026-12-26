@@ -1,5 +1,6 @@
 """The API's earnings signals endpoints: stored Call Readings and the Validation Report, read
-from Postgres without calling a model."""
+from Postgres without calling a model, and the log of what the developer expected, the one thing
+that is written."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,8 +15,17 @@ from pydantic import BaseModel, Field, ValidationError
 from earnings_signals import store
 from earnings_signals.calls import FiscalQuarter
 from earnings_signals.coming_calls import ComingCalls, find_coming_calls
+from earnings_signals.expectation_log import (
+    ExpectationLog,
+    ExpectedCall,
+    NotComing,
+    add_expectation,
+    find_expectations,
+)
+from earnings_signals.expectations import NewExpectation
 from earnings_signals.freshness import Freshness, find_freshness
 from earnings_signals.groups import Group, companies, group_of, industry_of
+from earnings_signals.hand_check import HandCheck
 from earnings_signals.held_transcript import in_words
 from earnings_signals.listed_calls import (
     CompanyCall,
@@ -28,6 +38,7 @@ from earnings_signals.listed_calls import (
     listed_calls,
     stored_company,
 )
+from earnings_signals.local_only import LocalRoute
 from earnings_signals.published import PublishedNumbers, published_numbers
 from earnings_signals.readings import find_transcript, instructions_hash
 from earnings_signals.signals import FLAG_SCORE, VALIDATED_MODEL, WEIGHTS, SignalKind
@@ -89,9 +100,9 @@ class LatestCalls(BaseModel):
     looked_for: list[SignalKind] = Field(
         description="The kinds of signal every reading looks for, found or not."
     )
-    hand_check: store.HandCheck | None = Field(
-        description="What a person found missing in the readings that the validated model made "
-        "under the current instructions; null: not measured."
+    hand_check: HandCheck | None = Field(
+        description="How far a person who had not seen them agreed with the readings that the "
+        "validated model made under the current instructions; null: not measured."
     )
     unreadable: int = Field(description="Readings left out: made in an older format.")
     calls: list[ListedCall] = Field(
@@ -219,6 +230,7 @@ def signals_router(database_url: str) -> APIRouter:
                         found.chosen[ticker, call.fiscal_quarter].reading,
                         published,
                     ),
+                    outlook_result=company.outlook_result(call.fiscal_quarter),
                 )
             )
         return calls
@@ -262,6 +274,35 @@ def signals_router(database_url: str) -> APIRouter:
         Companies for which either is behind."""
         with _earnings_tables(database_url) as conn:
             return find_freshness(conn, datetime.now(UTC))
+
+    own_log = APIRouter(route_class=LocalRoute)
+
+    @own_log.get("/expectations")
+    def expectations() -> ExpectationLog:
+        """What the developer wrote down before each announcement, with every entry, and what
+        came."""
+        with _earnings_tables(database_url) as conn:
+            return find_expectations(conn)
+
+    @own_log.post(
+        "/expectations",
+        status_code=201,
+        responses={
+            403: {"description": "Sent from another website, or not to this machine's own name."},
+            409: {"description": "The call is announced already, or not among the coming ones."},
+            415: {"description": "Not sent as application/json."},
+        },
+    )
+    def write_expectation(new: NewExpectation) -> ExpectedCall:
+        """Add an entry for a coming call, at the server's time. None is ever changed or removed:
+        a changed mind is another entry."""
+        with _earnings_tables(database_url) as conn:
+            try:
+                return add_expectation(conn, new, datetime.now(UTC))
+            except NotComing as error:
+                raise HTTPException(409, str(error)) from error
+
+    router.include_router(own_log)
 
     @router.get("/validation", responses={404: {"description": "No validation computed yet."}})
     def validation() -> ValidationReport:

@@ -110,6 +110,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/signals/expectations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Expectations
+         * @description What the developer wrote down before each announcement, with every entry, and what
+         *     came.
+         */
+        get: operations["expectations_signals_expectations_get"];
+        put?: never;
+        /**
+         * Write Expectation
+         * @description Add an entry for a coming call, at the server's time. None is ever changed or removed:
+         *     a changed mind is another entry.
+         */
+        post: operations["write_expectation_signals_expectations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/signals/validation": {
         parameters: {
             query?: never;
@@ -479,7 +505,16 @@ export interface components {
             in_time: boolean | null;
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
+            /** @description What the Company reported against the outlook it gave one quarter before, for the reader only. Null when the call's announcement is not stored. */
+            outlook_result: components["schemas"]["OutlookResult"] | null;
         };
+        /** @enum {string} */
+        ComparedFigure: "revenue" | "eps_gaap" | "eps_non_gaap";
+        /**
+         * Confidence
+         * @enum {string}
+         */
+        Confidence: "low" | "medium" | "high";
         /**
          * Coverage
          * @description How many of the calls announced in one week by one industry were read. Which transcripts are
@@ -516,6 +551,11 @@ export interface components {
          * @enum {string}
          */
         Doubt: "may_be_other_quarter" | "company_not_named" | "no_closing_words";
+        /**
+         * EntryStanding
+         * @enum {string}
+         */
+        EntryStanding: "counts" | "replaced" | "late" | "not_known";
         /** EpsAgainstEstimate */
         EpsAgainstEstimate: {
             /** Reported */
@@ -555,12 +595,68 @@ export interface components {
              */
             quote: string;
         };
+        /** ExpectationLog */
+        ExpectationLog: {
+            /**
+             * Calls
+             * @description Those not announced yet first, then the newest announcement first.
+             */
+            calls: components["schemas"]["ExpectedCall"][];
+        };
+        /**
+         * ExpectedCall
+         * @description One call that something was expected of.
+         */
+        ExpectedCall: {
+            /** Ticker */
+            ticker: string;
+            /** Name */
+            name: string;
+            group: components["schemas"]["Group"];
+            /** Fiscal Quarter */
+            fiscal_quarter: string;
+            /**
+             * Entries
+             * @description Every entry, the last written first.
+             */
+            entries: components["schemas"]["JudgedExpectation"][];
+            /** @description What came: the call with its release and the share's reaction. Null until its announcement is stored, which is often days after the event. */
+            call: components["schemas"]["ListedCall"] | null;
+        };
         /**
          * FigureName
          * @description Every figure of a Release Reading.
          * @enum {string}
          */
         FigureName: "revenue" | "eps_gaap" | "eps_non_gaap" | "next_quarter_revenue" | "next_quarter_eps_gaap" | "next_quarter_eps_non_gaap" | "year_revenue" | "year_eps_gaap" | "year_eps_non_gaap";
+        /**
+         * FigureResult
+         * @description One figure of the outlook, and what came.
+         */
+        FigureResult: {
+            figure: components["schemas"]["ComparedFigure"];
+            /** @description From the release one quarter before; null when it was refused. */
+            expected: components["schemas"]["Range"] | null;
+            /**
+             * Reported
+             * @description From the quarter's own release, in US dollars.
+             */
+            reported: string | null;
+            /** @description Where the reported figure lies; exactly on an end of the range is `within`. A smaller loss than expected is `above`. Null for the reason in `not_compared`. */
+            against: components["schemas"]["ResultAgainst"] | null;
+            /**
+             * Percent From Midpoint
+             * @description For revenue: from the middle of the outlook to the reported figure.
+             */
+            percent_from_midpoint: number | null;
+            /**
+             * Usd From Midpoint
+             * @description The same for EPS, in US dollars.
+             */
+            usd_from_midpoint: string | null;
+            /** @description `outlook_refused` and `result_refused`: the figure did not match its quote. `scope_changed`: the outlook was more than 40% above or below the quarter it was given in. `scope_not_checked`: the release before has no known revenue above zero or no known revenue outlook, so that cannot be told. `result_not_read`: there is no reading of the quarter's own release. `result_outdated`: its reading is outdated and is made again by `signals-update`. `not_in_release`: none was found there; EPS on the other basis does not count. `share_split`, of EPS alone: the shares were split between the two announcements. `split_not_checked`: the stored prices between them are missing or do not settle it. */
+            not_compared: components["schemas"]["NoResult"] | null;
+        };
         /**
          * Freshness
          * @description Until when the announcements and prices of both groups are stored.
@@ -627,24 +723,65 @@ export interface components {
         };
         /**
          * HandCheck
-         * @description What a person found missing in the Call Readings of one model and set of instructions.
+         * @description How far a person agreed with the Call Readings of one model and set of instructions.
          */
         HandCheck: {
             /**
              * Calls
-             * @description Calls checked by hand. They were not chosen at random: calls with a guidance cut or a customer delay are over-represented.
+             * @description Calls a person judged before seeing the model's signals. They were not chosen at random: the first ones hold every call that was flagged then.
              */
             calls: number;
             /**
+             * Agreed
+             * @description Of these, the calls where the person's answers and the reading lead to the same flag, flagged or not.
+             */
+            agreed: number;
+            /**
+             * Flagged
+             * @description Of `calls`, those that the model's reading flags.
+             */
+            flagged: number;
+            /**
+             * Flagged Agreed
+             * @description Of `flagged`, those that the person's answers flag as well.
+             */
+            flagged_agreed: number;
+            /**
              * Missed
-             * @description Kinds of signal that these calls have and their readings lack, each kind counted once a call.
+             * @description Kinds of signal that the person found in these calls and the readings lack, each kind counted once a call.
              */
             missed: number;
             /**
+             * Added
+             * @description Kinds of signal that the readings list and the person did not find, each kind counted once a call.
+             */
+            added: number;
+            /**
              * Checked At
              * Format: date-time
+             * @description When the latest of the answers were locked.
              */
             checked_at: string;
+            /**
+             * Flagged Needed
+             * @description With fewer `flagged` than this, nothing can be concluded about flagged calls.
+             */
+            readonly flagged_needed: number;
+            /**
+             * Agreed By Finding Nothing
+             * @description The calls that somebody who finds no signal in any call would have agreed on. With few flagged calls it is nearly as high as `agreed`, which then says little.
+             */
+            readonly agreed_by_finding_nothing: number;
+            /**
+             * Agreed Low
+             * @description Lower end of the exact 95% interval of the share agreed, 0 to 1.
+             */
+            readonly agreed_low: number;
+            /**
+             * Agreed High
+             * @description Upper end of the same interval.
+             */
+            readonly agreed_high: number;
         };
         /**
          * HeldCall
@@ -802,6 +939,28 @@ export interface components {
              */
             unannounced: string[];
         };
+        /** JudgedExpectation */
+        JudgedExpectation: {
+            /** @description The results against the Company's own outlook for the quarter; `no_outlook`: it gave none. */
+            results: components["schemas"]["ResultsExpected"];
+            /** @description The tone of the new outlook. */
+            next_outlook: components["schemas"]["NextOutlook"];
+            /** @description How sure the writer is. */
+            confidence: components["schemas"]["Confidence"];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Written At
+             * Format: date-time
+             * @description By the server's clock.
+             */
+            written_at: string;
+            /** @description `counts`: the last one written before the results were out, as far as is known now. `replaced`: a later one counts. `late`: the results may have been out. `not_known`: the call is dated only by its 10-Q or 10-K, which can come weeks after the results. */
+            standing: components["schemas"]["EntryStanding"];
+        };
         /** LatestCalls */
         LatestCalls: {
             group: components["schemas"]["Group"];
@@ -823,7 +982,7 @@ export interface components {
              * @description The kinds of signal every reading looks for, found or not.
              */
             looked_for: components["schemas"]["SignalKind"][];
-            /** @description What a person found missing in the readings that the validated model made under the current instructions; null: not measured. */
+            /** @description How far a person who had not seen them agreed with the readings that the validated model made under the current instructions; null: not measured. */
             hand_check: components["schemas"]["HandCheck"] | null;
             /**
              * Unreadable
@@ -936,7 +1095,48 @@ export interface components {
             transcript_requests: components["schemas"]["TranscriptRequests"];
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
+            /** @description What the Company reported against the outlook it gave one quarter before, for the reader only. Null when the call's announcement is not stored. */
+            outlook_result: components["schemas"]["OutlookResult"] | null;
         };
+        /**
+         * NewExpectation
+         * @description An entry to add. It has no time: the server's clock gives it one.
+         */
+        NewExpectation: {
+            /** @description The results against the Company's own outlook for the quarter; `no_outlook`: it gave none. */
+            results: components["schemas"]["ResultsExpected"];
+            /** @description The tone of the new outlook. */
+            next_outlook: components["schemas"]["NextOutlook"];
+            /** @description How sure the writer is. */
+            confidence: components["schemas"]["Confidence"];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Ticker */
+            ticker: string;
+            /** Fiscal Quarter */
+            fiscal_quarter: string;
+        };
+        /**
+         * NextOutlook
+         * @description The tone of the outlook the Company will give for the time after.
+         * @enum {string}
+         */
+        NextOutlook: "better" | "same" | "worse";
+        /**
+         * NoResult
+         * @description Why one figure is not compared.
+         * @enum {string}
+         */
+        NoResult: "outlook_refused" | "scope_changed" | "scope_not_checked" | "result_not_read" | "result_outdated" | "result_refused" | "not_in_release" | "share_split" | "split_not_checked";
+        /**
+         * NoResults
+         * @description Why there is no outlook to compare anything with.
+         * @enum {string}
+         */
+        NoResults: "no_release_before" | "before_not_read" | "before_outdated" | "no_outlook";
         /**
          * NotCompared
          * @description Why an outlook with known figures is not compared with the quarter just reported.
@@ -964,6 +1164,25 @@ export interface components {
          * @enum {string}
          */
         OutlookItem: "revenue" | "margin" | "earnings" | "cash_flow" | "other";
+        /**
+         * OutlookResult
+         * @description What the Company reported against the outlook it gave one quarter before. It enters neither
+         *     the Caution Score nor the baseline.
+         */
+        OutlookResult: {
+            /**
+             * Quarter Before
+             * @description The quarter whose release gave the outlook.
+             */
+            quarter_before: string;
+            /**
+             * Figures
+             * @description Revenue, GAAP EPS and non-GAAP EPS, each only when that outlook gave it. Empty for the reason in `not_compared`.
+             */
+            figures: components["schemas"]["FigureResult"][];
+            /** @description `no_release_before`: no Earnings Release is stored for the quarter before. `before_not_read`: there is no reading of it. `before_outdated`: its reading is outdated and is made again by `signals-update`. `no_outlook`: no revenue or EPS outlook for this quarter was found in it. */
+            not_compared: components["schemas"]["NoResults"] | null;
+        };
         /**
          * OutlookState
          * @description What the Earnings Release does about the Company's own outlook.
@@ -1133,9 +1352,15 @@ export interface components {
         ReleaseNumbers: {
             /**
              * Read At
-             * @description Null when there is no Release Reading of the stored release.
+             * @description Null when no Release Reading of the stored release counts.
              */
             read_at?: string | null;
+            /**
+             * Is Outdated
+             * @description One of it is stored, but made by another model, under other instructions or in an older format, so nothing of it is given until `signals-update` reads the release again. False with a null `read_at`: the release was never read.
+             * @default false
+             */
+            is_outdated: boolean;
             /** @description `new_period`: an outlook for a period that had none before, so it is compared with nothing. `none`: the release gives no outlook. */
             outlook: components["schemas"]["OutlookState"];
             next_quarter?: components["schemas"]["Outlook"] | null;
@@ -1171,6 +1396,18 @@ export interface components {
              */
             gives_outlook?: boolean | null;
         };
+        /**
+         * ResultAgainst
+         * @description Where a reported figure lies; a figure exactly on an end of the range is within it.
+         * @enum {string}
+         */
+        ResultAgainst: "above" | "within" | "below";
+        /**
+         * ResultsExpected
+         * @description The coming results against the Company's own outlook for the quarter.
+         * @enum {string}
+         */
+        ResultsExpected: "above" | "within" | "below" | "no_outlook";
         /**
          * RevenueAmount
          * @description Whole US dollars, whatever unit the release uses.
@@ -1674,6 +1911,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Freshness"];
+                };
+            };
+            /** @description The earnings data cannot be read; `detail` says why. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    expectations_signals_expectations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpectationLog"];
+                };
+            };
+            /** @description The earnings data cannot be read; `detail` says why. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    write_expectation_signals_expectations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewExpectation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpectedCall"];
+                };
+            };
+            /** @description Sent from another website, or not to this machine's own name. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The call is announced already, or not among the coming ones. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not sent as application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             /** @description The earnings data cannot be read; `detail` says why. */

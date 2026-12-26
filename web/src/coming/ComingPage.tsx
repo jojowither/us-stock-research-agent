@@ -9,6 +9,9 @@ import {
   useApi,
 } from "../api/api";
 import { csvAddress } from "../csv";
+import { ExpectationOf } from "../expectations/ExpectationOf";
+import { PastExpectations } from "../expectations/PastExpectations";
+import { inShort, useExpectations } from "../expectations/useExpectations";
 import { FreshnessNotice } from "../FreshnessNotice";
 import { goTo } from "../goTo";
 import { Masthead } from "../Masthead";
@@ -60,6 +63,7 @@ function Coming({ coming }: { coming: ComingCalls }) {
   const { calls, withoutEstimate, industry } = shownOf(coming, choices);
   const { as_of, days_ahead, days_overdue, flag_score } = coming;
   const { company } = choices;
+  const expectations = useExpectations();
 
   // Only for the address the page was opened with, not for each Company opened on it. The browser
   // looked for the mark (#) before the cards were there.
@@ -156,11 +160,20 @@ function Coming({ coming }: { coming: ComingCalls }) {
               headingId={headingOf(call.ticker)}
               isOpen={opened.includes(call.ticker)}
               toggle={() => toggle(call.ticker)}
-            />
+              expectation={inShort(expectations, call)}
+            >
+              <ExpectationOf call={call} expectations={expectations} />
+            </ComingCard>
           ))}
         </section>
       ))}
       <WithoutEstimate companies={withoutEstimate} />
+      <PastExpectations
+        expectations={expectations}
+        coming={coming.calls}
+        group={choices.group}
+        industry={industry}
+      />
       <div className="band coming-notes">
         <p>
           A company is listed from {days_ahead} days before its estimated day until it announces, or
@@ -221,7 +234,7 @@ function reactionInShort(past: PastReaction, last: ComingCall["last_call"]): str
   ].join(", ");
 }
 
-/** "Score 3, flagged, outdated". */
+/** "Score 3, flagged, in doubt, outdated". */
 function scoreInShort(call: ComingCall["last_call"]): string {
   if (call === null) return "Not known";
   if (call.state === "older_format") return STATES.older_format;
@@ -229,6 +242,7 @@ function scoreInShort(call: ComingCall["last_call"]): string {
   return [
     `Score ${call.caution_score}`,
     ...(call.flagged ? ["flagged"] : []),
+    ...(call.doubt ? ["in doubt"] : []),
     ...(isOutdated(call) ? ["outdated"] : []),
   ].join(", ");
 }

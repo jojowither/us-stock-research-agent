@@ -52,6 +52,8 @@
 
 .coming-index a span > :nth-child(2) {
   flex: none;
+  max-width: 65%;
+  text-align: right;
 }
 
 .coming-index a > :last-child > :first-child {
@@ -366,8 +368,13 @@
 
 @media (max-width: 1399px) {
   .coming-card {
-    grid-template-areas: "company last guided" "when last reactions" "more last reactions" "details details details";
+    /* The result under the outlook makes that column the longest, so nothing stands below it but
+       what is as wide as two. */
+    grid-template-areas:
+      "company last guided" "when last guided" "more last guided" ". reactions reactions"
+      "details details details";
     grid-template-columns: 5fr 7fr 9fr;
+    grid-template-rows: auto auto 1fr auto auto;
   }
 }
 

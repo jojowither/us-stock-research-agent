@@ -2,7 +2,7 @@
 
 import { epsRange, usd, usdRange } from "../amounts";
 import type { EpsAgainstEstimate, ReleaseNumbers } from "../api/api";
-import { change } from "../words";
+import { change, upperFirst } from "../words";
 
 /** A line that the reader should not pass over. */
 export interface Stressed {
@@ -110,6 +110,10 @@ const NOT_SETTLED = "Raised or lowered: not settled yet, the call is not read.";
 export const WITHOUT_TOTALS =
   "The release gives an outlook, but no total revenue or EPS was found in it.";
 
+/** Why nothing is said of a release that was read once, unlike one that never was. */
+export const outdatedReading = (release = "the release") =>
+  `the reading of ${release} is outdated, and signals-update reads it again`;
+
 export interface OutlookSaid {
   /** `none` and `not_known` are different answers; `given` is one nobody could compare. */
   state: "none" | "compared" | "given" | "not_known";
@@ -122,7 +126,7 @@ export interface OutlookSaid {
 /** The one place that decides what is known of an outlook. Only a read call can tell whether it
  * was raised or lowered. */
 export function outlookSaid(release: ReleaseNumbers, isCallRead: boolean): OutlookSaid {
-  const { outlook, next_quarter, year, refused, read_at, gives_outlook } = release;
+  const { outlook, next_quarter, year, refused, read_at, is_outdated, gives_outlook } = release;
   if (outlook === "none") {
     return {
       state: "none",
@@ -140,7 +144,8 @@ export function outlookSaid(release: ReleaseNumbers, isCallRead: boolean): Outlo
   const compared = COMPARED[outlook];
   if (compared) {
     const words: OutlookSaid["words"] = [compared];
-    if (!isRead) words.push("Its figures have not been read.");
+    if (is_outdated) words.push(`Its figures are not shown: ${outdatedReading()}.`);
+    else if (!isRead) words.push("Its figures have not been read.");
     else if (!gives(next_quarter) && !gives(year) && !isRefused) {
       // It is about margins, or in words only.
       words.push("No revenue or EPS figure was found for the next quarter or the year.");
@@ -163,7 +168,9 @@ export function outlookSaid(release: ReleaseNumbers, isCallRead: boolean): Outlo
   }
   const why = isRead
     ? "The reading of the release does not settle it."
-    : "There is no reading of a release for this call.";
+    : is_outdated
+      ? `${upperFirst(outdatedReading())}.`
+      : "There is no reading of a release for this call.";
   return { state: "not_known", words: [NOT_KNOWN, why], figuresKnown: false };
 }
 
@@ -210,12 +217,13 @@ export function epsLines(
   eps: EpsAgainstEstimate | null | undefined,
   release: ReleaseNumbers,
 ): Line[] {
-  const { eps_gaap, eps_non_gaap, eps_basis, refused, read_at } = release;
+  const { eps_gaap, eps_non_gaap, eps_basis, refused, read_at, is_outdated } = release;
   const lines: Line[] = eps
     ? againstEstimate(eps)
     : [NOT_KNOWN, "No reported figure with an estimate is known for this announcement."];
   if (read_at == null) {
-    return [...lines, "The company’s own figures: not known, without a reading of its release"];
+    const why = is_outdated ? outdatedReading("its release") : "without a reading of its release";
+    return [...lines, `The company’s own figures: not known, ${why}`];
   }
   const own = (figure: typeof eps_gaap, name: Refused) =>
     figure?.value ?? (refused.includes(name) ? NOT_KNOWN : "none found in the release");

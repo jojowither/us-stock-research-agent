@@ -92,6 +92,21 @@ def test_an_unread_call_is_listed_with_its_state_and_no_score(api):
     assert list(table["Reaction"]) == [-10.0, -10.0]
 
 
+def test_a_score_from_a_doubted_transcript_is_marked_in_the_list(api):
+    doubt = {
+        "reason": "no_closing_words",
+        "what": "the transcript may be cut off",
+        "why": "it has no closing words at its end",
+    }
+    api.serve("/signals/calls", listing(call(doubt=doubt), unread(doubt=doubt)))
+    api.serve("/signals/calls/NVDA", [])
+    api.serve("/signals/calls/AMD", [])
+
+    table = open_page(SIGNALS).dataframe[0].value
+
+    assert list(table["State"]) == ["Read, transcript in doubt", "Waits for its transcript"]
+
+
 @pytest.mark.parametrize(
     ("state", "said", "command"),
     [

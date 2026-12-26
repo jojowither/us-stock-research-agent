@@ -58,7 +58,7 @@ def as_before_the_logs(conn: psycopg.Connection) -> None:
         DROP TABLE earnings.call_reading_log, earnings.release_reading_log,
             earnings.source_history, earnings.transcript_verdicts,
             earnings.transcript_doubts CASCADE;
-        DROP FUNCTION earnings.refuse_change;
+        DROP FUNCTION earnings.refuse_change CASCADE;  -- With the triggers of other tables.
         DROP FUNCTION earnings.keep_version CASCADE;
         ALTER TABLE earnings.eps_results DROP COLUMN fetched_at;
     """)

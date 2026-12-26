@@ -1664,6 +1664,10 @@ def test_the_newest_releases_of_expected_companies_are_read_the_soonest_first(re
         "AMD 2026Q3",
         "OKLO 2026Q3",
         "MU 2026Q3",
+        # Then one release back of each, and only then those of the calls read before.
+        "AMD 2026Q2",
+        "OKLO 2026Q2",
+        "MU 2026Q2",
         "NVDA 2027Q3",
         "NVDA 2027Q2",
         "NVDA 2027Q1",
@@ -1680,8 +1684,8 @@ def test_the_release_of_a_chosen_call_comes_before_those_of_expected_companies(t
 
     assert read_with_releases(FakeGemini(found()), releases, concurrency=1) == 0
 
-    assert releases_asked(releases)[-1] == "AMD 2026Q3"
-    assert len(releases.requests) == 4
+    assert releases_asked(releases)[-2:] == ["AMD 2026Q3", "AMD 2026Q2"]
+    assert len(releases.requests) == 5
 
 
 def test_an_expected_company_whose_newest_quarter_has_no_release_has_none_to_read(three_calls):
@@ -1707,29 +1711,29 @@ def store_calls(database: str, number: int, announced_at: datetime) -> None:
 @pytest.mark.parametrize(
     ("limit", "expected", "calls_read", "expected_read"),
     [
-        (6, 4, 4, 2),  # a third is kept for them, the first two
-        (6, 1, 5, 1),  # no more is kept than there are
-        (6, 0, 6, 0),
-        (2, 4, 2, 0),
-        (None, 4, 8, 4),
+        # A third is kept for them, the newest release of each first.
+        (6, 4, 4, ["AMD 2026Q3", "INTC 2026Q3"]),
+        (6, 1, 4, ["AMD 2026Q3", "AMD 2026Q2"]),
+        (9, 1, 7, ["AMD 2026Q3", "AMD 2026Q2"]),  # no more is kept than there are
+        (6, 0, 6, []),
+        (2, 4, 2, []),
+        (None, 2, 8, ["AMD 2026Q3", "INTC 2026Q3", "AMD 2026Q2", "INTC 2026Q2"]),
     ],
 )
 def test_calls_that_are_too_late_leave_a_third_of_the_limit_to_expected_companies(
     earnings_database, limit, expected, calls_read, expected_read
 ):
-    store_calls(earnings_database, 8, NOW - timedelta(days=40))
+    store_calls(earnings_database, 9 if limit == 9 else 8, NOW - timedelta(days=40))
     for cik, ticker in enumerate(["AMD", "INTC", "MU", "TXN"][:expected], start=2):
         announce_a_year(earnings_database, ticker, cik, cik)
     gemini, releases = FakeGemini(found()), FakeGemini(figures())
 
-    assert read_with_releases(gemini, releases, limit=limit) == 0
+    assert read_with_releases(gemini, releases, limit=limit, concurrency=1) == 0
 
     assert len(gemini.requests) == calls_read
     others = [name for name in releases_asked(releases) if not name.startswith("NVDA")]
-    assert (
-        sorted(others) == ["AMD 2026Q3", "INTC 2026Q3", "MU 2026Q3", "TXN 2026Q3"][:expected_read]
-    )
-    assert len(releases.requests) == calls_read + expected_read
+    assert others == expected_read
+    assert len(releases.requests) == calls_read + len(expected_read)
 
 
 def test_a_call_that_can_still_be_read_in_time_leaves_its_place_to_no_release(earnings_database):
@@ -1743,8 +1747,10 @@ def test_a_call_that_can_still_be_read_in_time_leaves_its_place_to_no_release(ea
     assert "AMD 2026Q3" not in releases_asked(releases)
 
 
-def test_an_expected_companys_own_call_leaves_its_place_to_no_release(earnings_database):
-    """Its release is read with it, so nothing has to be kept for it."""
+def test_an_expected_companys_own_call_keeps_a_place_only_for_the_release_before(
+    earnings_database,
+):
+    """Its own release is read with it, so nothing has to be kept for that one."""
     announce_a_year(earnings_database, "AMD", 2, 1)
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 2, call("2026Q3", "A call.", ticker="AMD"), NOW)
@@ -1756,8 +1762,9 @@ def test_an_expected_companys_own_call_leaves_its_place_to_no_release(earnings_d
 
     assert read_with_releases(gemini, releases, limit=3) == 0
 
-    assert len(gemini.requests) == len(releases.requests) == 3
-    assert "AMD 2026Q3" in releases_asked(releases)
+    assert len(gemini.requests) == 2
+    assert len(releases.requests) == 3
+    assert {"AMD 2026Q3", "AMD 2026Q2"} < set(releases_asked(releases))
 
 
 def test_a_release_read_with_its_call_is_counted_once(earnings_database):
@@ -1784,7 +1791,10 @@ def test_a_dry_run_says_how_many_releases_are_of_expected_companies(read_before,
 
     assert releases.requests == []
     out = capfd.readouterr().out
-    assert "Would read 4 releases, 1 of a Company expected to announce soon.\n" in out
+    assert (
+        "Would read 5 releases, 1 of a Company expected to announce soon, 1 of the quarter before "
+        "the newest of such a Company.\n"
+    ) in out
     assert out.count("about USD") == 2
 
     announce_a_year(read_before, "INTC", 4, 2)
@@ -1799,10 +1809,54 @@ def test_an_expected_companys_release_that_failed_twice_is_left_alone(earnings_d
     for code in (1, 1, 0):
         assert read_with_releases(FakeGemini(found()), releases) == code
 
-    assert len(releases.requests) == 2
+    # Without the newest release the one before has nothing to be compared with.
+    assert sorted(releases_asked(releases)) == ["AMD 2026Q2"] * 2 + ["AMD 2026Q3"] * 2
     assert "failures, until the release, the model or the instructions change: AMD 2026Q3" in (
         capfd.readouterr().out
     )
+
+
+def test_a_release_before_that_failed_twice_is_not_paid_for_again(earnings_database, capfd):
+    announce_a_year(earnings_database, "AMD", 2, 1)
+    with psycopg.connect(earnings_database) as conn:
+        for _ in range(2):
+            store.add_release_failure(
+                conn,
+                2,
+                "2026Q2",
+                accession_number="2-2026Q2",
+                model=DEFAULT_MODEL,
+                instructions_hash=release_instructions_hash(),
+            )
+    releases = FakeGemini(figures())
+
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    assert releases_asked(releases) == ["AMD 2026Q3"]
+    assert "instructions change: AMD 2026Q2\n" in capfd.readouterr().out
+
+
+def test_the_release_before_is_read_once_the_newest_is(earnings_database):
+    """A run without room for it leaves it to the next one, and never reads it twice."""
+    announce_a_year(earnings_database, "AMD", 2, 1)
+    asked = []
+    for _ in range(3):
+        releases = FakeGemini(figures())
+        assert read_with_releases(FakeGemini(found()), releases, limit=1) == 0
+        asked.append(releases_asked(releases))
+
+    assert asked == [["AMD 2026Q3"], ["AMD 2026Q2"], []]
+
+
+def test_with_a_quarter_missing_before_the_newest_no_older_release_is_read(earnings_database):
+    announce_a_year(earnings_database, "AMD", 2, 1)
+    with psycopg.connect(earnings_database) as conn:
+        conn.execute("DELETE FROM earnings.announcements WHERE fiscal_quarter = '2026Q2'")
+    releases = FakeGemini(figures())
+
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    assert releases_asked(releases) == ["AMD 2026Q3"]
 
 
 # What Gemini sends when an answer reached the limit while the model was still thinking.

@@ -64,7 +64,14 @@ class ReleaseNumbers(BaseModel):
     release."""
 
     read_at: datetime | None = Field(
-        default=None, description="Null when there is no Release Reading of the stored release."
+        default=None,
+        description="Null when no Release Reading of the stored release counts.",
+    )
+    is_outdated: bool = Field(
+        default=False,
+        description="One of it is stored, but made by another model, under other instructions or "
+        "in an older format, so nothing of it is given until `signals-update` reads the release "
+        "again. False with a null `read_at`: the release was never read.",
     )
     outlook: OutlookState = Field(
         description="`new_period`: an outlook for a period that had none before, so it is "
@@ -111,12 +118,15 @@ def release_numbers(
     guidance: Guidance | None,
     source_eps: Decimal | None,
     release: Announcement | None,
+    *,
+    is_outdated: bool = False,
 ) -> ReleaseNumbers:
     """`reading` as `current_reading` gives it, `guidance` as for `outlook_state`, the reported
-    EPS of the outside source, and the release that was read."""
+    EPS of the outside source, and the release that was read. `is_outdated` tells why `reading` is
+    None."""
     outlook, basis = outlook_state(guidance, reading), eps_basis(source_eps, reading)
     if reading is None:
-        return ReleaseNumbers(outlook=outlook, eps_basis=basis)
+        return ReleaseNumbers(is_outdated=is_outdated, outlook=outlook, eps_basis=basis)
     return ReleaseNumbers(
         read_at=reading.read_at,
         outlook=outlook,

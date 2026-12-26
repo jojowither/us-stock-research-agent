@@ -5,11 +5,13 @@ import { Page } from "../Page";
 import {
   comingCall,
   comingCalls,
+  doubt,
   HOLD,
   listedCall,
   milestoneDelay,
   nothingReleased,
   readBefore,
+  revenueAbove,
   unread,
 } from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
@@ -157,6 +159,33 @@ test("a row says what the last call warned of, in management's words", async () 
   expect(card("Kestrel Air Taxi").querySelector(".flagged")?.textContent).toBe("3");
 });
 
+test("the last quarter's result stands under the outlook for the coming one, read or not", async () => {
+  const outlook_result = {
+    quarter_before: "2026Q2",
+    figures: [revenueAbove],
+    not_compared: null,
+  };
+  await open([
+    comingCall({ last_call: lastCall({ release: outlook, outlook_result }) }),
+    comingCall({ ...waiting, last_call: lastCall({ ...unread("not_asked_yet"), outlook_result }) }),
+  ]);
+  for (const name of ["Kestrel Air Taxi", "Orbital Freight"]) {
+    expect(part(name, /^2026Q3 against its outlook$/)).toBe(
+      "Revenue aboveRevenue USD 43 million, expected USD 38 to 42 million: +7.50% from the middleOutlook from the release of 2026Q2",
+    );
+  }
+  const guided = card("Kestrel Air Taxi").querySelector(".coming-guided");
+  expect([...(guided?.querySelectorAll("dt") ?? [])].map((dt) => dt.textContent)).toEqual([
+    "Guided for 2026Q4",
+    "2026Q3 against its outlook",
+  ]);
+});
+
+test("a last quarter that is not announced has no result", async () => {
+  await open([comingCall({ last_call: null })]);
+  expect(card("Kestrel Air Taxi").textContent).not.toContain("against its outlook");
+});
+
 test("a read call without a warning says so, and shows its 0", async () => {
   await open([comingCall()]);
   const last = part("Kestrel Air Taxi", /Last call/);
@@ -212,6 +241,11 @@ test("the outlook for the quarter now coming stands in the row", async () => {
 const nextQuarter = outlook.next_quarter;
 test.each<[string, Partial<ReleaseNumbers>, string]>([
   ["not read", { read_at: null, next_quarter: null }, "Lowered, its figures have not been read"],
+  [
+    "outdated",
+    { read_at: null, is_outdated: true, next_quarter: null },
+    "Lowered, its figures are not shown: the reading of the release is outdated, and signals-update reads it again",
+  ],
   ["refused", { next_quarter: null, refused: ["next_quarter_revenue"] }, "Revenue not known"],
   [
     "no outlook at all",
@@ -626,6 +660,16 @@ test("an outdated reading and one in an older format are not taken for a current
   expect(missing()).toContain(
     "Last call not read: NEW. Reading outdated: KAT. Reading in an older format: ORB.",
   );
+});
+
+test("a doubted transcript is said beside the score of the last call", async () => {
+  await open([{ ...warned, last_call: { ...warned.last_call, doubt } as ListedCall }]);
+  const index = screen.getByRole("navigation", { name: "Companies at a glance" });
+  expect(index.textContent).toContain("Score 3, flagged, in doubt");
+  expect(part("Kestrel Air Taxi", /Last call/)).toContain(
+    "Transcript in doubt: the transcript may be cut off, as it has no closing words at its end",
+  );
+  expect(missing()).toContain("Transcript in doubt: KAT.");
 });
 
 test("the * is explained where it stands", async () => {

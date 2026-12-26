@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
-from pydantic import BaseModel, ValidationError
+from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
 
 from earnings_signals import macro_events, stopping_rule, store, trading_calendar
 from earnings_signals.call_ingestion import EPS_EXPECTED_DAYS, EPS_RECHECK_DAYS
@@ -290,7 +290,7 @@ def _validate(conn: psycopg.Connection) -> str:
         announced_calls(stored),
         known,
         made,
-        _transcript_notes(stored),
+        [*_transcript_notes(stored), *_held_later_notes(conn, stored, calls)],
     )
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
@@ -644,6 +644,14 @@ NOT_COUNTED = {
     Standing.HELD_TRANSCRIPT: "read from a held transcript",
     Standing.HELD_PREVIOUS_TRANSCRIPT: "read with a held transcript as the previous call",
 }
+HELD = "the transcript is held"
+PREVIOUS_HELD = "the previous call's transcript is held"
+LEFT_OUT_BY_A_HOLD = {
+    HELD,
+    PREVIOUS_HELD,
+    NOT_COUNTED[Standing.HELD_TRANSCRIPT],
+    NOT_COUNTED[Standing.HELD_PREVIOUS_TRANSCRIPT],
+}
 
 
 def _usable_reading(
@@ -655,7 +663,7 @@ def _usable_reading(
     chosen = stored.readings.get((ticker, quarter))
     # One made from a good version still counts.
     if (ticker, quarter) in stored.held and not (chosen is not None and chosen.counts):
-        raise Unmeasurable("the transcript is held")
+        raise Unmeasurable(HELD)
     if chosen is None:
         raise Unmeasurable("no reading")
     if chosen.reading is None:
@@ -669,7 +677,7 @@ def _usable_reading(
         raise Unmeasurable("no earnings release to compare with")
     if not chosen.reading.had_previous_call:
         if (ticker, previous_quarter(quarter)) in stored.held:
-            raise Unmeasurable("the previous call's transcript is held")
+            raise Unmeasurable(PREVIOUS_HELD)
         raise Unmeasurable("no previous call to compare with")
     return chosen.reading, chosen
 
@@ -823,6 +831,7 @@ def build_report(
         ),
         notes=[
             *_notes(calls),
+            _selection_note(announced),
             *transcript_notes,
             *_check_notes(checks, results),
             *NOT_CORRECTED_FOR,
@@ -997,6 +1006,10 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "Not In Time, so a backtest (the reading was not stored between the announcement and the "
         "close the validation enters at, so nobody could have acted on it): "
         f"{sum(not call.result.in_time for call in calls)} of {len(calls)}.",
+        "Read after the close the validation enters at but before that of the fifth Trading Day, "
+        "so whoever chose which calls to read could already see their first days' returns. They "
+        "count all the same, on the signal card too: "
+        f"{_calls_with(calls, _was_read_within_the_days)}.",
         "Without a known Trading Cost, so a mean after costs that would include one is not given: "
         f"{sum(call.result.cost_percent is None for call in calls)} of {len(calls)}.",
         f"The Trading Cost is a rule of thumb for a position of USD {POSITION_USD:,}, from the "
@@ -1009,6 +1022,113 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         "A Check that measures fewer calls than the main result differs from it in its calls too, "
         "not only in its rule.",
     ]
+
+
+def _selection_note(announced: Collection[AnnouncedCall]) -> str:
+    return (
+        "The calls read are no random sample of those announced: dates decide which transcripts "
+        "are fetched first, and some calls have none. The result says nothing about the unread "
+        f"ones. Read: {sum(call.read for call in announced)} of {len(announced)} announced calls."
+    )
+
+
+class MeasuredBefore(BaseModel):
+    """What an earlier Validation Report holds of one call; the fields a spread needs."""
+
+    class Main(BaseModel):
+        relative: float
+
+    announced_at: AwareDatetime
+    main: Main
+    avoided_by: list[Rule]
+
+
+class _SpreadThen(BaseModel):
+    """One line of an earlier report's results."""
+
+    rule: Rule
+    weeks: Weeks
+    trading_days: int
+    spread: float | None
+
+
+def _held_later_notes(
+    conn: psycopg.Connection, stored: Stored, calls: Sequence[MeasuredCall]
+) -> list[str]:
+    """Names the calls that an earlier report measured and that are left out now because of a hold:
+    whoever holds a transcript then can already know the return."""
+    left_out = {
+        (ticker, announcement.fiscal_quarter)
+        for ticker, announcements in stored.announcements.items()
+        for announcement in announcements
+        if _rests_on_a_held_transcript(stored, announcement)
+    }
+    rows = conn.execute(
+        """
+        SELECT DISTINCT ON (call ->> 'ticker', call ->> 'fiscal_quarter')
+            call ->> 'ticker', call ->> 'fiscal_quarter', created_at, call, report -> 'results'
+        FROM earnings.validation_reports, jsonb_path_query(report, '$.measured[*]') AS call
+        ORDER BY call ->> 'ticker', call ->> 'fiscal_quarter', created_at DESC
+        """
+    ).fetchall()
+    found = [row for row in rows if (row[0], row[1]) in left_out]
+    if not found:
+        return []
+    names = ", ".join(
+        f"{ticker} {quarter} (last measured in the report of {created_at.astimezone(UTC):%Y-%m-%d})"
+        for ticker, quarter, created_at, *_ in found
+    )
+    said = (
+        "Left out because of a Held Transcript only after an earlier report had measured them, so "
+        f"when their return was already known: {names}. "
+    )
+    try:
+        before = [MeasuredBefore.model_validate(row[3]) for row in found]
+    except ValidationError:
+        _, _, created_at, _, results = max(found, key=lambda row: row[2])
+        return [
+            f"{said}The result with them cannot be computed from that report. Its own "
+            f"{MAIN_HORIZON}-day spreads on {created_at.astimezone(UTC):%Y-%m-%d} were: "
+            f"{_spreads_then(results)}."
+        ]
+    parts = []
+    for rule in Rule:
+        without = _outcomes(list(calls), rule, Weeks.ALL, MAIN_HORIZON)
+        those = [
+            Outcome(eastern_date(call.announced_at), rule in call.avoided_by, call.main.relative)
+            for call in before
+        ]
+        parts.append(
+            f"{RULE_NAMES[rule]} {_number(spread([*without, *those]))} with them and "
+            f"{_number(spread(without))} without"
+        )
+    return [
+        f"{said}The {MAIN_HORIZON}-day spread, with their figures from that report: "
+        f"{'; '.join(parts)}."
+    ]
+
+
+def _rests_on_a_held_transcript(stored: Stored, announcement: Announcement) -> bool:
+    try:
+        _usable_reading(stored, announcement)
+    except Unmeasurable as reason:
+        return str(reason) in LEFT_OUT_BY_A_HOLD
+    return False
+
+
+def _spreads_then(results: object) -> str:
+    try:
+        spreads = TypeAdapter(list[_SpreadThen]).validate_python(results)
+    except ValidationError:
+        return "not known"
+    return (
+        "; ".join(
+            f"{RULE_NAMES[found.rule]} {_number(found.spread)}"
+            for found in spreads
+            if (found.weeks, found.trading_days) == (Weeks.ALL, MAIN_HORIZON)
+        )
+        or "not known"
+    )
 
 
 def _transcript_notes(stored: Stored) -> list[str]:
@@ -1026,6 +1146,10 @@ def _transcript_notes(stored: Stored) -> list[str]:
             f"only after its verdict, which stands: {doubted}."
         )
     return notes
+
+
+def _was_read_within_the_days(call: MeasuredCall) -> bool:
+    return not call.result.in_time and read_before_the_result(call.result)
 
 
 # A note names the calls it counts up to this many.

@@ -109,6 +109,35 @@ CREATE TABLE IF NOT EXISTS earnings.release_reading_log (
     PRIMARY KEY (cik, fiscal_quarter, read_at)
 );
 
+-- What the developer expected of a call, written down before it was announced. The server sets the
+-- time; expectations.py decides which entry counts.
+CREATE TABLE IF NOT EXISTS earnings.expectations (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cik bigint NOT NULL REFERENCES companies (cik),
+    fiscal_quarter text NOT NULL,
+    results text NOT NULL,
+    next_outlook text NOT NULL,
+    confidence text NOT NULL,
+    note text NOT NULL CHECK (char_length(note) <= 500),
+    written_at timestamptz NOT NULL
+);
+
+-- What a person answered about a call before the model's signals were shown: yes or no for each
+-- kind, and no word of the call. Locked like the logs of readings.
+CREATE TABLE IF NOT EXISTS earnings.blind_answers (
+    cik bigint NOT NULL REFERENCES companies (cik),
+    fiscal_quarter text NOT NULL,
+    -- Names the texts the person read.
+    texts_hash text NOT NULL,
+    answers jsonb NOT NULL,
+    -- When the sheet that asked was written: later ones hold only readings made after it.
+    exported_at timestamptz NOT NULL,
+    locked_at timestamptz NOT NULL,
+    -- Of the columns above, the Company's aside.
+    answers_hash text NOT NULL,
+    PRIMARY KEY (cik, fiscal_quarter)
+);
+
 -- Every value a source ever gave for a transcript, an announcement or an EPS result: one that
 -- changed adds a row, the same one again adds nothing. Filled by triggers, so that nothing that
 -- writes to the three tables can forget it.
@@ -236,14 +265,17 @@ BEGIN
 END
 $$;
 
--- The logs prove when a signal existed, and the history what a source sent, so the database itself
--- refuses to change them, whoever asks. This stops a mistake, not an owner who drops the trigger first.
+-- The logs prove when a signal or an expectation existed, the reports what was found and decided,
+-- and the history what a source sent, so the database itself refuses to change them, whoever asks.
+-- This stops a mistake, not an owner who drops the trigger first.
 DO $$
 DECLARE
     log regclass;
 BEGIN
     FOREACH log IN ARRAY ARRAY[
         'earnings.call_reading_log', 'earnings.release_reading_log',
+        'earnings.validation_reports', 'earnings.expectations',
+        'earnings.blind_answers',
         'earnings.source_history', 'earnings.transcript_verdicts'
     ]::regclass[] LOOP
         IF NOT EXISTS (
@@ -318,16 +350,38 @@ CREATE TABLE IF NOT EXISTS earnings.release_failures (
     PRIMARY KEY (cik, fiscal_quarter)
 );
 
--- The counts of the hand check of the Call Readings, and none of its words: the sheet itself
--- quotes transcripts and stays on the machine it was filled in on.
+-- The counts of the hand check of the Call Readings, and none of its words: the sheets quote
+-- transcripts and stay on the machine they were filled in on.
 CREATE TABLE IF NOT EXISTS earnings.hand_checks (
     model text NOT NULL,
     instructions_hash text NOT NULL,
     calls integer NOT NULL,
+    agreed integer NOT NULL,
+    flagged integer NOT NULL,
+    flagged_agreed integer NOT NULL,
     missed integer NOT NULL,
+    added integer NOT NULL,
     checked_at timestamptz NOT NULL,
     PRIMARY KEY (model, instructions_hash)
 );
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_attribute
+        WHERE attrelid = 'earnings.hand_checks'::regclass AND attname = 'agreed'
+            AND NOT attisdropped
+    ) THEN
+        -- Until 2026-12-26 the person saw the model's answers first. No such check was ever
+        -- stored. Were there one, NOT NULL would refuse the columns: better than deleting it.
+        ALTER TABLE earnings.hand_checks
+            ADD COLUMN agreed integer NOT NULL,
+            ADD COLUMN flagged integer NOT NULL,
+            ADD COLUMN flagged_agreed integer NOT NULL,
+            ADD COLUMN added integer NOT NULL;
+    END IF;
+END
+$$;
 
 -- When the SEC was last asked for each Company's announcements and all it had was stored, also when
 -- there was nothing new: the announcements themselves do not show that anybody looked.

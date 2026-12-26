@@ -151,13 +151,17 @@ The page names the newest flagged calls of any quarter first. Its list holds the
 
 **Coming calls**, at <http://localhost:8000/?page=coming>, is for preparing the week. It lists the Companies of both groups expected to announce in the next 14 days, each with what the last call warned of, the outlook given for the quarter now coming, and the share's last reactions one by one. The day is an estimate, the same quarter's announcement a year ago plus 364 days. It is usually right within a week, but a Company can come much earlier. A last call that was not read says why and never shows a score. The page has filters and a CSV of its own, and the front page names the next few.
 
+On each card you can write down what you expect before the announcement: the results against the Company's own outlook, the tone of the new outlook, how sure you are, and a note. The server sets the time, and an entry is never changed or deleted; a changed mind is another entry, and the last one before the results counts. An entry made when the results may have been out is marked late, also when the release is stored only days afterwards. After the call the entry stands beside what came, without a score of you. This is the only thing the page writes: `POST /signals/expectations` takes JSON alone, only from the page itself and only under the name `localhost` or `127.0.0.1`. The first `signals-update` after an upgrade makes its table.
+
+Both pages also set the last results against the Company's own outlook of one quarter before: above, within or below its range, and how far from its middle. GAAP EPS is compared with GAAP only. Where nothing can be compared, such as when the release before was not read or has no known revenue, or for EPS after a share split, the page says why. It is for the reader and changes no score.
+
 A second, smaller reading takes the outlook and the EPS figures from the earnings release alone, each with its quote. Code refuses a figure that is not in its quote, or a quote that is not in the release; it is then shown as not known. Which period and basis a figure has, and whether it is the whole Company's, is the model's word unless the text near it says otherwise; so is an answer that the release gives none. The reading never changes a score. It is there because the source's EPS is often not the Company's own, and because a first outlook for a new period would otherwise look like none. The Validation page lists every measured call with its Peers' returns, an estimated trading cost, and whether its signals existed before the entry day's close; a call read later is a backtest and is labelled as one. Five Checks ask the same question with one thing changed: a baseline that looks at the reaction alone, Peers without those that announce in the same days, an adjustment for Beta, a first outlook below the quarter just reported, and EPS from the release. Each says how many calls it really tested. Both pages offer their tables as CSV.
 
 One more Check, the **Increment**, measures what the signals add: among the calls the published numbers keep, the mean return of those not flagged minus that of the flagged ones. Above zero, the signals found laggards the numbers had missed. The page also shows when the score is judged. The stopping rule, **confirmed by the developer on 2026-12-26**, allows one decision, at 20 calls that only the signals avoid, all announced after 2026-12-25. If the lower end of the Increment's 95% interval is then above zero, the score stays as a filter; otherwise it is retired and the quotes stay. With 20 calls in too few weeks for an interval, the decision waits for one; without one by 2028-12-31, the answer is "could not be measured". Only calls known on the day that allowed the decision count, so it does not matter when the command is run. Only calls read before the close of their fifth Trading Day count, so nobody can choose what to read by the finished result. Being retired does not prove the score useless: with a true effect of 3 points that would happen about half of the time.
 
 Only calls announced after the model's knowledge cutoff count, since a model may remember what a share did after an older one. That leaves few calls, so "no difference shown" is a likely and honest result. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
 
-The page at <http://localhost:8000> leads with one call, told like a story: a headline by fixed rules, the score, the quotes word for word and the published numbers. The band below the headline is the call itself, drawn from its transcript: tall is long sentences, dark is a long speech, and red is where a new warning is said. The Streamlit pages at <http://localhost:8501> show the same signals as a plain table, and the validation.
+The page at <http://localhost:8000> leads with one call, never one whose transcript is in doubt while another read one is not, told like a story: a headline by fixed rules, the score, the quotes word for word and the published numbers. The band below the headline is the call itself, drawn from its transcript: tall is long sentences, dark is a long speech, and red is where a new warning is said. The Streamlit pages at <http://localhost:8501> show the same signals as a plain table, and the validation.
 
 ![The earnings signals page with made-up Companies, scores and quotes](docs/images/earnings-signals.jpg)
 
@@ -167,7 +171,7 @@ It needs `ALPHA_VANTAGE_KEY`, a free [Alpha Vantage](https://www.alphavantage.co
 uv run signals-update                 # the first three steps below in one run; reads at most 15 calls, and their releases
 ```
 
-It fetches calls that can still be read in time first, then the last two transcripts of the Companies expected within 21 days, and asks again for a new call's transcript when 3 hours have passed. Of those Companies it also reads the newest release, whether or not the call is read, because the page of coming calls shows the outlook it gave for the coming quarter; up to a third of the 15 readings is kept for them. It prints the estimated cost before it reads, and ends with a line for each new call. The steps by themselves, in order:
+It fetches calls that can still be read in time first, then the last two transcripts of the Companies expected within 21 days, and asks again for a new call's transcript when 3 hours have passed. Of those Companies it also reads the newest release, whether or not the call is read, because the page of coming calls shows the outlook it gave for the coming quarter. When there is room it reads the release one quarter before too, to compare the outlook with what came. Up to a third of the 15 readings is kept for them. It prints the estimated cost before it reads, and ends with a line for each new call. The steps by themselves, in order:
 
 ```bash
 uv run signals-ingest-announcements   # earnings releases and their times, from the SEC
@@ -187,7 +191,9 @@ uv run signals-read                   # reads each complete call with Gemini; co
 uv run signals-validate               # after stock-ingest-prices has stored the shares' prices
 ```
 
-To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. To check the readings by hand, `uv run signals-label export` writes a random sample with the texts into `local/`, which git ignores, and `uv run signals-label score` compares your answers with the model's and stores the counts, without any text, for the page. Transcripts and prices never enter git.
+To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. Transcripts and prices never enter git.
+
+To check the readings by hand, `uv run signals-label export` writes a sheet of 40 calls and their texts into `local/`, which git ignores. It asks whether each call has each kind of signal and whether it is new there, and shows nothing of the model's answers. `uv run signals-label score` locks the finished answers in the database, prints how often you and the model agree on whether a call would be flagged, and stores the counts, without any text, for the page. It also writes `local/quotes.yaml`, where you say whether the model's quotes are right. Run `export` again later to add calls, drawn at random from those read since the last export.
 
 ### A wrong transcript is held
 
@@ -217,6 +223,16 @@ docker compose --profile airflow up -d --build   # if you use Airflow
 ```
 
 The next run of `signals-update`, `signals-read` or one of the ingestion steps makes the logs and copies the readings of the two old tables, `earnings.readings` and `earnings.release_readings`, with their own times. The old tables stay as they were, and nothing writes to them any more. Drop them only when all of these hold: no older version runs anywhere, each of their rows is in the logs, and a [backup](#back-up-and-restore) made since then holds the logs. A backup from before the logs brings the old tables back, and the next command copies them again.
+
+### Let somebody else check the validation
+
+```bash
+uv run signals-export ~/validation-2026-12-26   # a new or empty directory that git does not track
+```
+
+It writes the newest Validation Report's measured calls, their Peers' returns, the published numbers behind the baseline and the result as CSV files, with `DESCRIPTION.txt` on every column. `python3 -I recompute.py` in that directory computes the 5-day result and the Increment again from the files alone; it needs only Python 3.9 or newer. There is no transcript, quote or price in it. The returns and the EPS still come from sources for your own use, so ask what their terms allow before you pass the files on.
+
+`SHA256SUMS` holds a hash of each file, and `reading_log.csv` one of each stored reading. By themselves they prove little: whoever holds the database can rewrite rows and hashes together. So keep an earlier export where you cannot change it, for example with somebody else. `python3 -I recompute.py EARLIER_EXPORT` then lists each reading that was changed, deleted, or slipped in with an earlier time since. The database also refuses to change or delete a stored Validation Report, as it does for the readings.
 
 ### Daily backup
 

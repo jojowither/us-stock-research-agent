@@ -33,6 +33,7 @@ signals-read = "earnings_signals.reading:main"
 signals-replay-releases = "earnings_signals.release_replay:main"
 signals-label = "earnings_signals.labelling:main"
 signals-validate = "earnings_signals.validation:main"
+signals-export = "earnings_signals.validation_export:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

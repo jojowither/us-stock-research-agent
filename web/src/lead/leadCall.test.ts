@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { LatestCalls, ListedCall, Quarters } from "../api/api";
-import { listedCall, listing, unread } from "../testing/invented";
+import { doubt, listedCall, listing, unread } from "../testing/invented";
 import {
   type CallsAnswer,
   findLead,
@@ -20,6 +20,18 @@ test("without a choice the newest flagged, read or announced call leads", () => 
   expect(leadCall([waiting, quiet])).toBe(quiet);
   expect(leadCall([waiting])).toBe(waiting);
   expect(leadCall([])).toBeUndefined();
+});
+
+test("a call whose transcript is in doubt leads only when every read call is one", () => {
+  const cutOff = listedCall({ ticker: "CUT", doubt });
+  const warned = { ...flagged, doubt };
+  expect(leadCall([cutOff, quiet])).toBe(quiet);
+  expect(leadCall([warned, cutOff, quiet])).toBe(quiet);
+  expect(leadCall([warned, quiet, older])).toBe(older);
+  // An unread call has no score to doubt, and never leads instead of a read one.
+  expect(leadCall([waiting, cutOff, warned])).toBe(warned);
+  expect(leadCall([waiting, cutOff])).toBe(cutOff);
+  expect(leadCall([{ ...waiting, doubt }, quiet])).toBe(quiet);
 });
 
 function answered(

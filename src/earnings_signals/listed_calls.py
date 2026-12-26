@@ -3,7 +3,7 @@ Read from Postgres, without calling a model."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import psycopg
 from pydantic import BaseModel, Field
@@ -15,9 +15,16 @@ from earnings_signals.call_state import (
     transcript_requests,
     unread_state,
 )
-from earnings_signals.calls import Announcement, FiscalQuarter, next_quarter, previous_quarter
+from earnings_signals.calls import (
+    Announcement,
+    FiscalQuarter,
+    eastern_date,
+    next_quarter,
+    previous_quarter,
+)
 from earnings_signals.groups import Group, group_of, industry_of
 from earnings_signals.held_transcript import WHAT, WHY, Doubt, HoldReason
+from earnings_signals.outlook_result import OutlookResult, outlook_result
 from earnings_signals.published import PublishedNumbers, published_numbers
 from earnings_signals.reading_log import (
     RESTS_ON_A_HELD_ONE,
@@ -32,7 +39,9 @@ from earnings_signals.readings import (
 )
 from earnings_signals.release_numbers import ReleaseNumbers, release_numbers
 from earnings_signals.release_reading import ReleaseReading, current_reading
+from earnings_signals.share_split import was_split
 from earnings_signals.signals import CallReading, CallSignal, Guidance, caution_score, is_flagged
+from stock_agent.db import DailyPrice
 from stock_agent.facts import Ticker
 
 IN_TIME = (
@@ -42,6 +51,11 @@ IN_TIME = (
 READ_AT = (
     "When the reading shown was made. Reading the call again moves it only when that reading does "
     "not count (`record.standing`)."
+)
+
+OUTLOOK_RESULT = (
+    "What the Company reported against the outlook it gave one quarter before, for the reader "
+    "only. Null when the call's announcement is not stored."
 )
 
 
@@ -133,6 +147,7 @@ class CompanyCall(ReadCall):
     in_time: bool | None = Field(description=IN_TIME)
     published: PublishedNumbers
     release: ReleaseNumbers
+    outlook_result: OutlookResult | None = Field(description=OUTLOOK_RESULT)
 
 
 class ListedCall(BaseModel):
@@ -190,6 +205,7 @@ class ListedCall(BaseModel):
     transcript_requests: TranscriptRequests
     published: PublishedNumbers
     release: ReleaseNumbers
+    outlook_result: OutlookResult | None = Field(description=OUTLOOK_RESULT)
 
 
 @dataclass(frozen=True)
@@ -335,6 +351,7 @@ def listed_calls(
                 release=company.release_numbers(
                     quarter, None if chosen is None else chosen.reading, published
                 ),
+                outlook_result=company.outlook_result(quarter),
             )
         )
     return sorted(listed, key=_rank)
@@ -371,6 +388,8 @@ class StoredCompany:
     # Oldest first.
     announcements: list[Announcement]
     release_readings: dict[store.CallKey, ChosenReading[ReleaseReading]]
+    # Oldest first, from before the first announcement on.
+    prices: list[DailyPrice]
 
     def announcement(self, quarter: FiscalQuarter) -> Announcement | None:
         return next((a for a in self.announcements if a.fiscal_quarter == quarter), None)
@@ -381,24 +400,73 @@ class StoredCompany:
         """What is known of the quarter's release; `call` is None when it is not read."""
         announcement = self.announcement(quarter)
         accession = None if announcement is None else announcement.accession_number
-        chosen = self.release_readings.get((self.ticker, quarter))
         # Read without the release, or with one replaced since, it says nothing of this one; the
         # validation leaves such a call out.
         is_of_it = call is not None and call.had_release and call.release_accession == accession
         return release_numbers(
-            # Not one that does not count: it would be shown as what the release says.
-            current_reading(
-                chosen.reading if chosen is not None and chosen.counts else None, accession
-            ),
+            self._release_reading(quarter),
             call.release_guidance if call is not None and is_of_it else None,
             None if published.eps is None else published.eps.reported,
             announcement,
+            is_outdated=self._is_outdated(quarter),
         )
+
+    def outlook_result(self, quarter: FiscalQuarter) -> OutlookResult | None:
+        """What came against the outlook of the quarter before; None when `quarter` is not
+        announced."""
+        announced = self.announcement(quarter)
+        if announced is None:
+            return None
+        before = previous_quarter(quarter)
+        announced_before = self.announcement(before)
+        return outlook_result(
+            quarter,
+            self._release_reading(before),
+            self._release_reading(quarter),
+            # A quarter dated by its 10-Q or 10-K is stored with an empty release.
+            before_is_stored=announced_before is not None
+            and bool(announced_before.release_text.strip()),
+            was_split=None
+            if announced_before is None
+            else was_split(
+                self.prices,
+                eastern_date(announced_before.announced_at),
+                eastern_date(announced.announced_at),
+            ),
+            before_is_outdated=self._is_outdated(before),
+            now_is_outdated=self._is_outdated(quarter),
+        )
+
+    def _release_reading(self, quarter: FiscalQuarter) -> ReleaseReading | None:
+        """The one that counts of the release stored now. Another would be shown as what the
+        release says."""
+        announcement = self.announcement(quarter)
+        chosen = self.release_readings.get((self.ticker, quarter))
+        return current_reading(
+            chosen.reading if chosen is not None and chosen.counts else None,
+            None if announcement is None else announcement.accession_number,
+        )
+
+    def _is_outdated(self, quarter: FiscalQuarter) -> bool:
+        """Whether the release stored now was read, but no reading of it counts. One of a release
+        replaced since is not of it; one in an older format no longer says of which it was."""
+        announcement = self.announcement(quarter)
+        chosen = self.release_readings.get((self.ticker, quarter))
+        if announcement is None or chosen is None or chosen.counts:
+            return False
+        reading = chosen.reading
+        return reading is None or reading.release_accession == announcement.accession_number
 
 
 def stored_company(conn: psycopg.Connection, ticker: Ticker) -> StoredCompany:
+    announcements = find_announcements(conn, ticker)
+    first = min((eastern_date(a.announced_at) for a in announcements), default=None)
     return StoredCompany(
-        ticker, find_announcements(conn, ticker), chosen_release_readings(conn, [ticker])
+        ticker,
+        announcements,
+        chosen_release_readings(conn, [ticker]),
+        # A few days more, for a first announcement on a day without trading.
+        [] if first is None else store.daily_prices(conn, ticker, first - timedelta(days=7)),
     )
 
 

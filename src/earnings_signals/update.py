@@ -77,7 +77,8 @@ def main(
         "that are ready, the calls that can still be read in time first, and their releases. The "
         "newest release of a Company expected to announce within "
         f"{EXPECTED_DAYS_AHEAD} days is read even when its call is not: it holds the outlook for "
-        "the coming quarter. "
+        "the coming quarter. So is the release one quarter before it, whose outlook its results "
+        "are compared with. "
         "Prices have a command of their own, stock-ingest-prices.",
     )
     parser.add_argument(

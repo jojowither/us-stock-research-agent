@@ -1,14 +1,15 @@
-import type { Group, PublishedNumbers, ReleaseNumbers } from "../api/api";
+import type { Group, ListedCall, PublishedNumbers } from "../api/api";
 import { day, isoDateIn, newYorkDate, timeLeft, useNow } from "../time";
 import { change } from "../words";
+import { resultLines, resultQuotes } from "./outlookResult";
 import { epsLines, type Line, NOT_KNOWN, outlookLines, releaseQuotes } from "./releaseWords";
 import { shorten } from "./Signals";
 
 export interface NumbersProps {
-  announcedAt: string | null;
-  group: Group;
-  published: PublishedNumbers;
-  release: ReleaseNumbers;
+  call: Pick<
+    ListedCall,
+    "announced_at" | "group" | "published" | "release" | "fiscal_quarter" | "outlook_result"
+  >;
   isCallRead: boolean;
   /** The position the trading cost is for. */
   positionUsd: number;
@@ -17,20 +18,21 @@ export interface NumbersProps {
 }
 
 /** The numbers around a call: first what the market and the Company said, then the frame. */
-export function Numbers(props: NumbersProps) {
-  const { announcedAt, group, published, release, isCallRead, positionUsd, previousScore } = props;
+export function Numbers({ call, isCallRead, positionUsd, previousScore }: NumbersProps) {
+  const { announced_at, group, published, release, outlook_result } = call;
   const now = useNow();
-  const quotes = releaseQuotes(release);
+  const quotes = [...releaseQuotes(release), ...resultQuotes(outlook_result)];
   return (
     <>
       <dl className="numbers">
         <Entry label="Outlook in the release" lines={outlookLines(release, { isCallRead })} />
+        <Entry label="Result against the last outlook" lines={resultLines(call)} />
         <Entry label="Earnings per share" lines={epsLines(published.eps, release)} />
         <Entry label="Share’s reaction" lines={reaction(published, group)} />
         <Entry label="Deadline to be read in time" lines={deadline(published, now)} />
         <Entry
           label="Announced"
-          lines={[announcedAt === null ? NOT_KNOWN : day(newYorkDate(announcedAt))]}
+          lines={[announced_at === null ? NOT_KNOWN : day(newYorkDate(announced_at))]}
         />
         <Entry
           label="Entry day"
@@ -46,7 +48,7 @@ export function Numbers(props: NumbersProps) {
           <summary>The release’s own words for these figures</summary>
           <dl>
             {quotes.map(({ name, quote }) => (
-              <div key={quote}>
+              <div key={`${name} ${quote}`}>
                 <dt>{name}</dt>
                 <dd>“{shorten(quote)}”</dd>
               </div>

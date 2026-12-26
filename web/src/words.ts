@@ -3,6 +3,8 @@
 import type { CallState, Group, Hold, ListedCall, TranscriptRequests } from "./api/api";
 import { taiwanDay } from "./time";
 
+export const upperFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
 export const GROUPS: Record<Group, string> = {
   validation: "Validation group",
   watch: "Watch group",

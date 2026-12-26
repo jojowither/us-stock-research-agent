@@ -10,17 +10,19 @@ from signals_api_fixtures import READ_AT, get
 from signals_fixtures import as_before_the_logs, change_log
 
 from earnings_signals import store
+from earnings_signals.hand_check import HandCheck
 from earnings_signals.readings import instructions_hash
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_reading import (
     Amount,
     Outlook,
+    Range,
     ReleaseReading,
     RevenueAmount,
     RevenueRange,
 )
 from earnings_signals.signals import VALIDATED_MODEL, CallReading, Guidance, SignalKind
-from stock_agent.db import Company
+from stock_agent.db import Company, DailyPrice, save_share_prices
 
 DELAY, TONE = SignalKind.CUSTOMER_DELAY, SignalKind.CAUTIOUS_TONE
 
@@ -170,6 +172,7 @@ def release_reading(release_reading) -> ReleaseReading:
 
 NOTHING_READ = {
     "read_at": None,
+    "is_outdated": False,
     "next_quarter": None,
     "year": None,
     "next_quarter_change": None,
@@ -240,6 +243,8 @@ def test_a_corrected_release_puts_its_release_reading_out_of_date(
         store.save_announcement(conn, 1, corrected)
 
     assert [call["release"]["read_at"] for call in both()] == [None, None]
+    # The corrected release itself was never read.
+    assert [call["release"]["is_outdated"] for call in both()] == [False, False]
 
 
 @pytest.mark.parametrize("other", ["model", "instructions_hash"])
@@ -250,7 +255,29 @@ def test_figures_of_a_release_reading_that_does_not_count_are_not_shown_as_curre
         made = release_reading.model_copy(update={other: "other"})
         store.save_release_reading(conn, 1, made)
 
-    assert [call["release"] for call in both()] == [NOTHING_READ | {"outlook": "maintained"}] * 2
+    outdated = NOTHING_READ | {"is_outdated": True, "outlook": "maintained"}
+    assert [call["release"] for call in both()] == [outdated] * 2
+
+
+def test_a_release_reading_in_an_older_format_is_outdated(stored_call, release_reading):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, release_reading)
+        change_log(conn, "UPDATE earnings.release_reading_log SET reading = '{}'")
+
+    for call in both():
+        assert (call["release"]["read_at"], call["release"]["is_outdated"]) == (None, True)
+
+
+def test_an_outdated_reading_of_a_release_replaced_since_is_none_of_the_new_one(
+    stored_call, announcement, release_reading
+):
+    corrected = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        made = release_reading.model_copy(update={"instructions_hash": "other"})
+        store.save_release_reading(conn, 1, made)
+        store.save_announcement(conn, 1, corrected)
+
+    assert [call["release"]["is_outdated"] for call in both()] == [False, False]
 
 
 def test_a_call_reading_of_a_release_replaced_since_says_nothing_about_the_new_one(
@@ -267,6 +294,170 @@ def test_a_call_reading_of_a_release_replaced_since_says_nothing_about_the_new_o
     assert [call["release"]["outlook"] for call in both()] == ["none"] * 2
 
 
+@pytest.fixture
+def quarter_before(earnings_database, announcement, release_reading):
+    """Store the release of 2027Q2, or of another quarter, and its reading: the next quarter's
+    revenue is expected at 80 to 100."""
+
+    def run(
+        quarter: str = "2027Q2",
+        coming: str = "2027Q3",
+        text: str = "Made up.",
+        eps: Range | None = None,
+    ) -> None:
+        accession = f"0000000001-26-{quarter}"
+        update = {
+            "fiscal_quarter": quarter,
+            "announced_at": announcement.announced_at - timedelta(weeks=13),
+            "accession_number": accession,
+            "release_text": text,
+        }
+        outlook = Outlook(
+            period=coming,
+            revenue=RevenueRange(low=Decimal(80), high=Decimal(100), quote="Made up before."),
+            eps_gaap=eps,
+        )
+        read = {
+            "fiscal_quarter": quarter,
+            "release_accession": accession,
+            "gives_outlook": True,
+            "revenue": RevenueAmount(value=Decimal(90), quote="Made up before."),
+            "next_quarter": outlook,
+        }
+        with psycopg.connect(earnings_database) as conn:
+            store.save_announcement(conn, 1, announcement.model_copy(update=update))
+            if text.strip():
+                store.save_release_reading(conn, 1, release_reading.model_copy(update=read))
+
+    return run
+
+
+def test_what_came_stands_against_the_outlook_of_the_quarter_before(
+    stored_call, quarter_before, release_reading
+):
+    quarter_before()
+    now = release_reading.model_copy(
+        update={"revenue": RevenueAmount(value=Decimal(99), quote="Made up.")}
+    )
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, now)
+
+    for call in both():
+        assert call["outlook_result"] == {
+            "quarter_before": "2027Q2",
+            "figures": [
+                {
+                    "figure": "revenue",
+                    "expected": {"low": "80", "high": "100", "quote": "Made up before."},
+                    "reported": "99",
+                    "against": "within",
+                    "percent_from_midpoint": pytest.approx(10),
+                    "usd_from_midpoint": None,
+                    "not_compared": None,
+                }
+            ],
+            "not_compared": None,
+        }
+
+
+@pytest.mark.parametrize(
+    ("shares", "why"), [(1, None), (10, "share_split"), (None, "split_not_checked")]
+)
+def test_eps_is_compared_only_when_the_stored_prices_show_no_split_between(
+    stored_call, quarter_before, release_reading, shares, why
+):
+    quarter_before(eps=Range(low=Decimal("5.00"), high=Decimal("5.20"), quote="Made up."))
+    now = {
+        "revenue": RevenueAmount(value=Decimal(99), quote="Made up."),
+        "eps_gaap": Amount(value=Decimal("0.53"), quote="Made up."),
+    }
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, release_reading.model_copy(update=now))
+        if shares is not None:
+            # From the day of the release before to that of 17 November, with a split between.
+            days = [date(2026, 8, 18), date(2026, 10, 1), date(2026, 10, 2), date(2026, 11, 17)]
+            closes = [Decimal(100 * shares)] * 2 + [Decimal(100)] * 2
+            prices = [DailyPrice(d, c, Decimal(100)) for d, c in zip(days, closes, strict=True)]
+            save_share_prices(conn, 1, prices)
+
+    for call in both():
+        revenue, eps = call["outlook_result"]["figures"]
+        assert (revenue["against"], revenue["not_compared"]) == ("within", None)
+        assert (eps["against"], eps["not_compared"]) == ("below" if why is None else None, why)
+
+
+def test_with_a_quarter_missing_between_nothing_is_compared(stored_call, quarter_before):
+    quarter_before("2027Q1", "2027Q2")
+
+    nothing = {
+        "quarter_before": "2027Q2",
+        "figures": [],
+        "not_compared": "no_release_before",
+    }
+    assert [call["outlook_result"] for call in both()] == [nothing] * 2
+
+    # Dated by its 10-Q: announced, but without a release.
+    quarter_before(text=" \n")
+    assert [call["outlook_result"] for call in both()] == [nothing] * 2
+
+
+def test_an_outdated_reading_of_either_release_is_not_called_unread(
+    stored_call, quarter_before, release_reading
+):
+    quarter_before()
+    outdated = release_reading.model_copy(update={"instructions_hash": "other"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, outdated)
+    for call in both():
+        [revenue] = call["outlook_result"]["figures"]
+        assert revenue["not_compared"] == "result_outdated"
+
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        change_log(
+            conn,
+            "UPDATE earnings.release_reading_log"
+            " SET reading = jsonb_set(reading, '{instructions_hash}', '\"other\"')",
+        )
+    assert [call["outlook_result"]["not_compared"] for call in both()] == ["before_outdated"] * 2
+
+
+def test_an_outdated_reading_of_the_release_before_is_told_from_one_that_counts(
+    stored_call, quarter_before, release_reading
+):
+    quarter_before()
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        change_log(
+            conn,
+            "UPDATE earnings.release_reading_log"
+            " SET reading = jsonb_set(reading, '{instructions_hash}', '\"other\"')",
+        )
+        store.save_release_reading(conn, 1, release_reading)
+
+    for call in both():
+        assert call["outlook_result"]["not_compared"] == "before_outdated"
+        assert not call["release"]["is_outdated"]
+
+
+def test_an_outlook_of_a_release_replaced_since_is_not_compared(
+    stored_call, quarter_before, announcement
+):
+    quarter_before()
+    assert [call["outlook_result"]["not_compared"] for call in both()] == [None] * 2
+
+    update = {"fiscal_quarter": "2027Q2", "accession_number": "0000000001-26-000009"}
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_announcement(conn, 1, announcement.model_copy(update=update))
+
+    assert [call["outlook_result"]["not_compared"] for call in both()] == ["before_not_read"] * 2
+
+
+def test_a_read_call_without_an_announcement_has_no_outlook_result(earnings_database, reading):
+    with psycopg.connect(earnings_database) as conn:
+        store.save_reading(conn, 1, reading, READ_AT)
+
+    assert [call["outlook_result"] for call in both()] == [None] * 2
+
+
 def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_database):
     body = listed("newest")
     assert body["looked_for"] == [
@@ -278,7 +469,15 @@ def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_databas
     ]
     assert body["hand_check"] is None
 
-    check = store.HandCheck(calls=20, missed=3, checked_at=READ_AT)
+    check = HandCheck(
+        calls=20,
+        agreed=19,
+        flagged=4,
+        flagged_agreed=3,
+        missed=3,
+        added=2,
+        checked_at=READ_AT,
+    )
     with psycopg.connect(earnings_database) as conn:
         store.save_hand_check(conn, VALIDATED_MODEL, "other", check)
     # It is about readings made under other instructions.
@@ -287,7 +486,8 @@ def test_what_was_looked_for_and_missed_is_said_with_the_scores(earnings_databas
     with psycopg.connect(earnings_database) as conn:
         store.save_hand_check(conn, VALIDATED_MODEL, instructions_hash(), check)
     found = listed("newest")["hand_check"]
-    assert (found["calls"], found["missed"]) == (20, 3)
+    assert (found["calls"], found["agreed"], found["missed"]) == (20, 19, 3)
+    assert (round(found["agreed_low"], 3), round(found["agreed_high"], 3)) == (0.751, 0.999)
 
 
 def test_a_database_from_before_release_readings_still_serves_its_calls(stored_call):

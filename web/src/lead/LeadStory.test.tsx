@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type {
   CallSignal,
@@ -9,14 +9,17 @@ import type {
   ReadingRecord,
 } from "../api/api";
 import {
+  doubt,
   HOLD,
   listedCall,
   listing,
   milestoneDelay,
   noLinks,
+  nothingBefore,
   nothingPublished,
   nothingReleased,
   readBefore,
+  revenueAbove,
   unread,
 } from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
@@ -69,6 +72,7 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
     ...readBefore,
     published: nothingPublished,
     release: nothingReleased,
+    outlook_result: nothingBefore,
     ...changes,
   };
 }
@@ -507,16 +511,15 @@ test("a held call of an earlier quarter stands among them with its reason, and o
 });
 
 test("a call whose transcript is doubtful says so with the reason, as an earlier quarter does", async () => {
-  const doubt = {
-    reason: "no_closing_words" as const,
-    what: "the transcript may be cut off",
-    why: "it has no closing words at its end",
-  };
   const said =
     "Look at the transcript. It is used, but the transcript may be cut off, as it has no closing words at its end.";
   show(listedCall({ doubt }), { details: [companyCall({ fiscal_quarter: "2026Q2", doubt })] });
   await screen.findByText("1 read");
   expect(text().split(said)).toHaveLength(3);
+  // Before the words that say no warning was found.
+  const title = screen.getByRole("heading", { level: 1 });
+  expect(title.nextElementSibling?.textContent).toBe(said);
+  expect(text()).toContain("Caution score 0, transcript in doubt");
 });
 
 test("a call whose transcript nothing speaks against has no such note", async () => {
@@ -671,6 +674,28 @@ test("a Watch Group call without any comparison says so", () => {
   expect(number("Share’s reaction")).toContain("not known against its peers or the Watch group");
 });
 
+test("what came stands against the outlook before it, beside the new outlook", () => {
+  show(
+    listedCall({
+      outlook_result: { quarter_before: "2026Q3", figures: [revenueAbove], not_compared: null },
+    }),
+  );
+  const labels = [...document.querySelectorAll(".numbers dt")].map((dt) => dt.textContent);
+  expect(labels.slice(0, 2)).toEqual(["Outlook in the release", "Result against the last outlook"]);
+  expect(number("Result against the last outlook")).toBe(
+    "Revenue aboveRevenue USD 43 million, expected USD 38 to 42 million: +7.50% from the middleOutlook from the release of 2026Q3",
+  );
+  expect(screen.getByText("We expected $38 to $42 million.", { exact: false })).toBeTruthy();
+  expect(screen.getByText("Revenue, expected in 2026Q3")).toBeTruthy();
+});
+
+test("a call without a stored announcement has no result to compare", () => {
+  show(listedCall({ announced_at: null, outlook_result: null }));
+  expect(number("Result against the last outlook")).toBe(
+    "not knownThe announcement of this quarter is not stored.",
+  );
+});
+
 test("the release’s own words stand behind its figures", () => {
   const release = {
     ...nothingReleased,
@@ -706,9 +731,21 @@ test("a score of 0 lists what was looked for and what was found but not counted"
   expect(screen.getByRole("article").textContent).toContain("Cash lasts into the third quarter.");
 });
 
-test("once readings were checked by hand, a score of 0 says how many warnings they missed", () => {
+test("once readings were checked by hand, a score of 0 says how far a person agreed", () => {
   const call = listedCall();
-  const hand_check = { calls: 20, missed: 1, checked_at: "2027-02-05T09:00:00Z" };
+  const hand_check = {
+    calls: 20,
+    agreed: 19,
+    flagged: 4,
+    flagged_agreed: 3,
+    missed: 1,
+    added: 2,
+    checked_at: "2027-02-05T09:00:00Z",
+    agreed_low: 0.7513,
+    agreed_high: 0.9987,
+    flagged_needed: 10,
+    agreed_by_finding_nothing: 16,
+  };
   stubApi(never);
   render(
     <LeadStory
@@ -719,9 +756,20 @@ test("once readings were checked by hand, a score of 0 says how many warnings th
     />,
   );
   expect(text()).toContain(
-    "A person checked 20 calls by hand up to 5 February 2027: the readings had missed 1 signal. The calls were not chosen at random",
+    "A person judged 20 calls before seeing the readings, up to 5 February 2027, and agreed in 19 on whether the call is flagged (95% interval 75% to 99.9%). Finding nothing in any call would have agreed in 16 of 20 (80%). That is 3 of the 4 that the readings flag, and 16 of the 16 that they do not. With fewer than 10 flagged calls checked, nothing can be concluded about flagged calls. In these calls the readings missed 1 signal and listed 2 signals that the person did not find. Flagged calls were sought out",
   );
   expect(text()).not.toContain("has not been measured");
+  cleanup();
+  const enough = { ...hand_check, calls: 26, flagged: 10, flagged_agreed: 9, agreed: 25 };
+  render(
+    <LeadStory
+      call={call}
+      listing={listing({ calls: [call], hand_check: enough })}
+      positionUsd={250_000}
+      links={noLinks}
+    />,
+  );
+  expect(text()).not.toContain("nothing can be concluded");
 });
 
 test("only a score of 0 is explained", () => {

@@ -120,9 +120,17 @@ _Avoid_: Call Reading (that is of the call), guidance, summary
 The first outlook a Company gives for a period, which has no earlier one to be compared with. It is neither raised, maintained nor lowered, and is not the same as a release without any outlook.
 _Avoid_: No outlook, initial guidance, forecast
 
+**Outlook Result**:
+What a Company reported for a Fiscal Quarter against the outlook it gave one quarter before: above, within or below its range, each figure on its own basis, and EPS only when the shares were not split in between. It comes from two Release Readings, is for the reader, and never enters the Caution Score or the baseline.
+_Avoid_: Beat, miss, surprise (those are against analysts' estimates)
+
 **Caution Score**:
 The fixed sum of weights of a Call Reading's signals that are New in the Call. A Company is Flagged when it reaches the threshold.
 _Avoid_: Sentiment score, rating, recommendation
+
+**Hand Check**:
+A person's own answers to the questions of a Call Reading, given and locked before the model's signals are shown, and compared with them. What counts is whether both lead to the same flag.
+_Avoid_: Calibration (that is of the Judge), label, second opinion
 
 **Validation Group**:
 The Companies whose calls measure whether Call Signals help. The others, the **Watch Group**, are shown without that claim.
@@ -147,6 +155,10 @@ _Avoid_: Recent call, latest call, last night's call
 **Coming Call**:
 An Earnings Call that is not announced yet, listed by a day estimated from the same quarter's announcement a year ago. The day is usually right within a week, and is never an announced date.
 _Avoid_: Scheduled call, upcoming earnings date, New Call (that one is announced)
+
+**Expectation**:
+What the developer wrote down of a Coming Call before its announcement: the results against the Company's own outlook, the tone of the new one, and how sure they are. A changed mind adds another; the last one before the results may have been out counts, and a later one is late.
+_Avoid_: Prediction, forecast, bet, estimate (that is the analysts')
 
 **Beta**:
 How much a share moved, on average, when its Peers moved by one percent, measured before the announcement.
@@ -191,6 +203,10 @@ _Avoid_: Wrong EPS
 **Validation Report**:
 The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.
 _Avoid_: Backtest, performance report
+
+**Validation Export**:
+Files with the measured calls, the returns and the result of the newest Validation Report, and hashes of the readings, from which somebody else can compute the result again. It holds no word of a call and no Share Price.
+_Avoid_: Evidence (the quotes behind a Call Signal), backup, dump
 
 ## Evaluation
 

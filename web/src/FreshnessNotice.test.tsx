@@ -8,7 +8,7 @@ import { allFresh, comingCalls, listing } from "./testing/invented";
 import { problem, stubApi } from "./testing/stubApi";
 
 async function shown(changes: Partial<Freshness>) {
-  stubApi(() => null, { ...allFresh, ...changes });
+  stubApi(() => null, [], { ...allFresh, ...changes });
   const { container } = render(<FreshnessNotice />);
   await screen.findAllByText(/announcements|prices/i);
   const warnings = [...container.querySelectorAll("strong")].map((one) => one.textContent?.trim());
@@ -63,7 +63,7 @@ test.each<[string, Partial<Freshness>, string]>([
 });
 
 test("without an answer the age is not known", async () => {
-  stubApi(() => null, problem(503, "the database cannot be reached"));
+  stubApi(() => null, [], problem(503, "the database cannot be reached"));
   render(<FreshnessNotice />);
   expect(await screen.findByText("Not known: how old the data on this page is.")).toBeTruthy();
 });

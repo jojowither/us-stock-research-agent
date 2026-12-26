@@ -2,12 +2,13 @@ import { type ReactNode, useId } from "react";
 import type { CallSignal, ComingCall, ComingCalls, ListedCall, PastReaction } from "../api/api";
 import { heaviestFirst } from "../lead/headline";
 import { shorten } from "../lead/Signals";
-import { missingThen } from "../ReadingNotes";
+import { DOUBTED_TRANSCRIPT, missingThen } from "../ReadingNotes";
 import { TimelinessTag } from "../TimelinessTag";
 import { day } from "../time";
 import { askedInWords, change, holdInWords, readable, stateInWords } from "../words";
 import { ComingDetails, daysInWords, EarlierNote } from "./ComingDetails";
 import { guided } from "./guided";
+import { LastResult } from "./LastResult";
 import { Lines } from "./Lines";
 import { NO_RELEASE } from "./shown";
 
@@ -17,10 +18,15 @@ export interface ComingCardProps {
   headingId: string;
   isOpen: boolean;
   toggle: () => void;
+  /** What the developer has written down so far, in a few words. */
+  expectation?: string;
+  /** Stands at the end of the details, and keeps what was typed in it while they are closed. */
+  children?: ReactNode;
 }
 
 /** One Company, short enough to scan nine of them; what stands behind it opens below. */
-export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingCardProps) {
+export function ComingCard(props: ComingCardProps) {
+  const { call, weights, headingId, isOpen, toggle, expectation, children } = props;
   const detailsId = useId();
   const { last_call, fiscal_quarter, past_reactions } = call;
   // Without a reading there is little to say, and in the season most of the page is such cards.
@@ -36,6 +42,7 @@ export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingC
           {call.ticker}, {readable(call.industry)}, {fiscal_quarter}
         </p>
         {call.group === "watch" && <p className="timely">Watch group, not validated</p>}
+        {expectation && <p className="coming-ticker">{expectation}</p>}
       </div>
       <dl>
         <Part name="when" label="When">
@@ -51,7 +58,11 @@ export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingC
             <Lines lines={["Not known", "The quarter before is not announced either."]} />
           )}
         </Part>
-        <Part name="guided" label={`Guided for ${fiscal_quarter}`}>
+        <Part
+          name="guided"
+          label={`Guided for ${fiscal_quarter}`}
+          below={last_call && <LastResult call={last_call} />}
+        >
           <Lines lines={guided(call).lines} />
         </Part>
         {/* The details have the same ones in a table, with more of each. */}
@@ -71,16 +82,26 @@ export function ComingCard({ call, weights, headingId, isOpen, toggle }: ComingC
       </button>
       <div id={detailsId} className="coming-details" hidden={!isOpen}>
         {isOpen && <ComingDetails call={call} weights={weights} />}
+        {children}
       </div>
     </article>
   );
 }
 
-function Part({ name, label, children }: { name: string; label: string; children: ReactNode }) {
+interface PartProps {
+  name: string;
+  label: string;
+  children: ReactNode;
+  /** More terms of the same part. */
+  below?: ReactNode;
+}
+
+function Part({ name, label, children, below }: PartProps) {
   return (
     <div className={`coming-${name}`}>
       <dt>{label}</dt>
       <dd>{children}</dd>
+      {below}
     </div>
   );
 }
@@ -141,6 +162,11 @@ function LastCall({
         <p className="coming-read">
           {call.flagged && <strong>Flagged</strong>}
           <TimelinessTag call={call} short />
+          {call.doubt && (
+            <span>
+              {DOUBTED_TRANSCRIPT}: {holdInWords(call.doubt)}
+            </span>
+          )}
           {without && <span>Read without the {without}</span>}
         </p>
       </div>
