@@ -496,6 +496,8 @@ export interface components {
              */
             instructions_hash: string;
             record: components["schemas"]["ReadingRecord"];
+            /** @description Set when the call's transcript is used although something speaks against it: too little to hold it, or found only since it was judged, which stands from 2027 on. */
+            doubt: components["schemas"]["TranscriptDoubt"] | null;
             /**
              * In Time
              * @description Whether the reading was stored before the deadline, as the validation decides it; false: a backtest. Null when the call has no reading or no known deadline.
@@ -543,6 +545,12 @@ export interface components {
          * @enum {string}
          */
         Decision: "not_yet" | "due" | "keep" | "retire" | "not_measured";
+        /**
+         * Doubt
+         * @description Signs that some good calls have too, so they only name a call and never hold it.
+         * @enum {string}
+         */
+        Doubt: "may_be_other_quarter" | "company_not_named" | "no_closing_words";
         /**
          * EntryStanding
          * @enum {string}
@@ -1072,6 +1080,8 @@ export interface components {
              * @description Null when `next_score` is.
              */
             next_flagged: boolean | null;
+            /** @description Set when the call's transcript is used although something speaks against it: too little to hold it, or found only since it was judged, which stands from 2027 on. */
+            doubt: components["schemas"]["TranscriptDoubt"] | null;
             transcript_requests: components["schemas"]["TranscriptRequests"];
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
@@ -1590,6 +1600,24 @@ export interface components {
             percent: number;
             /** Share Of Volume */
             share_of_volume: number;
+        };
+        /**
+         * TranscriptDoubt
+         * @description What speaks against a call's transcript that is used all the same.
+         */
+        TranscriptDoubt: {
+            /** Reason */
+            reason: components["schemas"]["HoldReason"] | components["schemas"]["Doubt"];
+            /**
+             * What
+             * @description What may be wrong with it, to stand after a colon.
+             */
+            what: string;
+            /**
+             * Why
+             * @description How that shows.
+             */
+            why: string;
         };
         /**
          * TranscriptRequests

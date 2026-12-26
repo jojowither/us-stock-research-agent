@@ -274,3 +274,16 @@ def test_before_the_first_verdict_every_page_names_the_command_and_shows_no_scor
             "the stored transcripts have not been checked yet, so no score can be trusted; run "
             "`uv run signals-update`"
         )
+
+
+def test_a_score_from_a_good_version_stays_when_a_held_one_replaces_it(save):
+    save("AMD", 2, "2026Q4", date(2026, 11, 30), SignalKind.GUIDANCE_CUT)
+    save_text("2026Q4", OTHER_CALL, READ_AT - timedelta(days=9))
+    save_text("2026Q4", "Hello.", READ_AT - timedelta(days=8))
+    save_text("2026Q4", OTHER_CALL, READ_AT + timedelta(days=1))
+
+    listing = get("/signals/calls?group=validation&quarters=read").json()
+    [listed] = listing["calls"]
+    assert (listed["state"], listed["hold"], listed["caution_score"]) == ("read", None, 3)
+    assert listing["held"] == []
+    assert [each["caution_score"] for each in get("/signals/calls/AMD").json()] == [3]

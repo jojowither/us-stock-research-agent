@@ -69,7 +69,7 @@ The percentage change in a Company's Adjusted Close from one Trading Day to a la
 _Avoid_: Return, performance, gain
 
 **Doubtful Price**:
-A stored Adjusted Close that moves by a fifth or more without the Share Price, or by half or more and nearly all the way back the next day. Prices alone decide it. A return that needs one is not known, and a Peer's is left out of the mean.
+A stored Adjusted Close that moves otherwise than the Share Price by a tenth or more, or by half or more and nearly all the way back the next day, or that was not restated for a split its source names. Prices alone decide it. A return that needs one is not known, and a Peer's is left out of the mean.
 _Avoid_: Wrong price, outlier
 
 ## Ingestion

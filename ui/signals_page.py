@@ -17,6 +17,7 @@ from listed_calls import (
     Record,
     day_of,
     in_new_york,
+    parse_doubt,
     parse_hold,
     parse_listed_call,
     parse_published,
@@ -102,6 +103,8 @@ class Call:
     # False for a reading from before this was asked.
     earlier_outlook_asked: bool
     record: Record
+    # What speaks against its transcript, which is used all the same.
+    doubt: str | None
     published: Published
 
 
@@ -154,6 +157,7 @@ def parse_call(body: dict[str, Any]) -> Call:
         release_guidance=str(body["release_guidance"]),
         earlier_outlook_asked=bool(body["earlier_outlook_asked"]),
         record=parse_record(body["record"]),
+        doubt=parse_doubt(body["doubt"]),
         published=parse_published(body["published"]),
     )
 
@@ -292,7 +296,13 @@ def show_published(numbers: Published, position_usd: int, outlook: str | None) -
     st.markdown("\n".join(lines))
 
 
+def show_doubt(doubt: str | None) -> None:
+    if doubt is not None:
+        st.warning(f"Look at the transcript. It is used, but {doubt}.")
+
+
 def show_call(call: Call, position_usd: int) -> None:
+    show_doubt(call.doubt)
     guidance = GUIDANCE.get(call.release_guidance, call.release_guidance)
     show_published(call.published, position_usd, guidance if call.had_release else "not known")
     missing = [
@@ -334,6 +344,7 @@ def held_sentence(hold: Hold) -> str:
 
 def show_unread(listed: ListedCall, position_usd: int) -> None:
     st.caption(f"{listed.fiscal_quarter} · Announced {day_of(listed.announced_at)} · No score yet")
+    show_doubt(listed.doubt)
     st.info(
         NEXT_STEPS.get(listed.state, readable(listed.state)).format(
             ticker=listed.ticker,

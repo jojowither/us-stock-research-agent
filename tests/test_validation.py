@@ -2132,8 +2132,12 @@ def test_the_notes_name_the_held_and_the_doubted_transcripts(conn, monkeypatch):
         market.announce(ticker, MONDAYS[0], read_at=read_at)
         save_call(conn, ticker, "2026Q2", read_at - timedelta(days=1), wrong=ticker == "NVDA")
     market.save_prices()
-    # The verdicts stand; a rule changed since would hold the other one too.
-    monkeypatch.setattr(store, "judge", lambda texts, _: [Verdict(HoldReason.TOO_SHORT)])
+    # The verdicts stand; a rule of 2027 would hold the other one too.
+    too_short, rule = Verdict(HoldReason.TOO_SHORT), store.RULE + 1
+    monkeypatch.setattr(store, "judge", lambda texts, _: [too_short for _ in texts])
+    monkeypatch.setattr(store, "RULE", rule)
+    monkeypatch.setattr(store, "RULES", {**store.RULES, rule: date(2027, 1, 1)})
+    store.apply_schema(conn)
 
     assert validation.main([]) == 0
 
@@ -2304,3 +2308,76 @@ def test_calls_whose_sources_changed_after_their_reading_are_named(conn):
         (CIKS["NVDA"],),
     )
     assert changed_notes(conn) == ["1 of 2 (AMD 2026Q2).", "1 of 2 (NVDA 2026Q2)."]
+
+
+def split_on(conn: psycopg.Connection, ticker: str, day: date, factor: int | None) -> None:
+    """The source divides both closes by 10 from `day` on, and names the split or does not."""
+    conn.execute(
+        "UPDATE share_prices SET share_price = share_price / 10,"
+        " adjusted_close = adjusted_close / 10 WHERE cik = %s AND trading_day >= %s",
+        (CIKS[ticker], day),
+    )
+    conn.execute(
+        "UPDATE share_prices SET split_factor = %s WHERE cik = %s AND trading_day = %s",
+        (factor, CIKS[ticker], day),
+    )
+
+
+def large_move_note(report: ValidationReport) -> str:
+    [note] = [note for note in report.notes if note.startswith("Both closes moved")]
+    return note.rsplit("nothing is left out for it: ", 1)[1]
+
+
+def test_a_split_the_source_names_and_did_not_restate_leaves_the_call_out(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    split_on(conn, "AMD", date(2026, 4, 10), 10)
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.ticker for call in report.measured] == ["NVDA"]
+    assert report.excluded == {"a stored price it needs looks wrong": 1}
+    assert large_move_note(report) == "none."
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        pytest.param(date(2026, 4, 7), id="in the reaction"),
+        pytest.param(date(2026, 4, 10), id="in 5 days"),
+        pytest.param(date(2026, 4, 28), id="in 20 days"),
+    ],
+)
+def test_a_large_move_nobody_explains_is_kept_and_named_with_every_call_it_is_in(conn, day):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    split_on(conn, "AMD", day, None)
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert report.calls == 2
+    assert large_move_note(report) == f"AMD on {day} (in AMD 2026Q2, NVDA 2026Q2 as a Peer)."
+
+
+def test_a_large_move_outside_the_returns_is_not_named(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    # The close the reaction starts from is already divided.
+    split_on(conn, "AMD", date(2026, 4, 6), None)
+
+    assert validation.main([]) == 0
+
+    assert large_move_note(latest_report(conn)) == "none."
+
+
+def test_prices_from_before_the_split_factor_was_kept_can_be_validated(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    conn.execute("ALTER TABLE share_prices DROP COLUMN split_factor")
+    try:
+        assert validation.main([]) == 0
+        assert latest_report(conn).calls == 2
+    finally:
+        store.apply_schema(conn)

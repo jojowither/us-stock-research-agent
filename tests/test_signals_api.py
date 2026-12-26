@@ -53,6 +53,7 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
         "fiscal_quarter": "2027Q3",
         "state": "read",
         "hold": None,
+        "doubt": None,
         "caution_score": 2,
         "flagged": True,
         "signals": [

@@ -171,6 +171,14 @@ CREATE TABLE IF NOT EXISTS earnings.transcript_verdicts (
 CREATE INDEX IF NOT EXISTS transcript_verdicts_version
     ON earnings.transcript_verdicts (history_id, id);
 
+-- What speaks against a version that is used, by the present rule. It only names a call and decides
+-- nothing, so unlike a verdict it is replaced.
+CREATE TABLE IF NOT EXISTS earnings.transcript_doubts (
+    history_id bigint PRIMARY KEY REFERENCES earnings.source_history (id),
+    rule integer NOT NULL,
+    doubt text
+);
+
 -- Every version of every transcript, and whether it is held.
 CREATE OR REPLACE VIEW earnings.transcript_versions AS
 SELECT h.id, h.cik, h.item AS fiscal_quarter, h.value -> 'turns' AS turns,

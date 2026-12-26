@@ -580,6 +580,7 @@ def _work_through(
     stopped = "" if allowance else "today's requests are already made; "
     without_eps: list[str] = []
     held: list[str] = []
+    used: set[store.CallKey] = set()
     unreached = 0
     for made, item in enumerate(work.items[:allowance]):
         if _is_kept(item, allowance - made, work):
@@ -604,6 +605,7 @@ def _work_through(
         done[outcome] += 1
         if item.quarter is not None and outcome is _Outcome.TRANSCRIPT:
             work.awaited.discard((item.company.ticker, item.quarter))
+            used.add((item.company.ticker, item.quarter))
         if outcome is _Outcome.NO_EPS_RESULTS:
             without_eps.append(item.company.ticker)
         if item.quarter is not None and outcome is _Outcome.HELD:
@@ -616,11 +618,19 @@ def _work_through(
         f"; Alpha Vantage has no EPS results for {', '.join(without_eps)}" if without_eps else ""
     )
     held_ones = f"; held and not used: {'; '.join(held)}" if held else ""
+    # A run that lost the database still sums up what it did.
+    found = store.doubted_transcripts(conn) if used and not conn.closed else {}
+    doubted = "; ".join(
+        f"{ticker} {quarter} ({in_words(reason)})"
+        for (ticker, quarter), reason in found.items()
+        if (ticker, quarter) in used
+    )
+    doubted_ones = f"; used, but look at the transcript: {doubted}" if doubted else ""
     return (
         f"{stopped}stored {done[_Outcome.TRANSCRIPT]} transcripts and the EPS results of "
         f"{done[_Outcome.EPS_RESULTS]} Companies; {done[_Outcome.NO_TRANSCRIPT]} transcripts "
         f"were not available; {remaining} requests remain, about {days} days at "
-        f"{DAILY_REQUESTS} a day{absent_eps}{held_ones}"
+        f"{DAILY_REQUESTS} a day{absent_eps}{held_ones}{doubted_ones}"
     )
 
 

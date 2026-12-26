@@ -24,7 +24,7 @@ export const STATES: Record<CallState, string> = {
 };
 
 /** "it is too short to be the whole call, as it has under 20,000 characters". */
-export const holdInWords = ({ what, why }: Hold) => `${what}, as ${why}`;
+export const holdInWords = ({ what, why }: Pick<Hold, "what" | "why">) => `${what}, as ${why}`;
 
 /** The state in a few words, for a held transcript with what is wrong with it. */
 export function stateInWords({ state, hold }: Pick<ListedCall, "state" | "hold">): string {

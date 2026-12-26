@@ -1,11 +1,15 @@
 """Seam: which versions of a source count as a change. Every figure is made up."""
 
-from datetime import UTC, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime
 
+import psycopg
 import pytest
 
-from earnings_signals.source_changes import find_changes
+from earnings_signals import source_changes, store
+from earnings_signals.source_changes import changes_to_list, find_changes
 from earnings_signals.store import SourceVersion
+from stock_agent.db import Company
 
 type Value = dict[str, object] | None
 
@@ -60,3 +64,70 @@ def test_announcements_and_items_are_told_apart():
         {"announced_at": "b"},
         {"announced_at": "c"},
     )
+
+
+def store_eps(conn: psycopg.Connection, day: int, reported: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO earnings.eps_results
+            (cik, period_end, reported_on, report_time, reported_eps, estimated_eps, fetched_at)
+        VALUES (1, %s, '2026-05-01', 'pre-market', %s, 1, now())
+        ON CONFLICT (cik, period_end) DO UPDATE SET reported_eps = excluded.reported_eps
+        """,
+        (date(2026, 3, day), reported),
+    )
+
+
+def list_changes(database: str) -> list[str]:
+    """What one run lists, and that it did."""
+    with psycopg.connect(database) as conn:
+        lines, until = changes_to_list(conn, will_save=True)
+        if until is not None:
+            store.save_listed_changes(conn, until)
+    return lines
+
+
+@pytest.fixture
+def two_results(empty_database) -> str:
+    with psycopg.connect(empty_database) as conn:
+        store.apply_schema(conn)
+        store.add_company(conn, Company(cik=1, ticker="NVDA", name="Chipco"))
+        for day in (30, 31):
+            store_eps(conn, day, "1.10")
+        store.save_listed_changes(conn, store.history_end(conn))
+    return empty_database
+
+
+def periods(lines: list[str]) -> list[str]:
+    return [line.split(":")[0] for line in lines]
+
+
+def test_a_change_stored_first_and_committed_last_is_still_listed(two_results, monkeypatch):
+    monkeypatch.setattr(source_changes, "WAIT_FOR_WRITERS", "100ms")
+    with psycopg.connect(two_results) as slow, psycopg.connect(two_results) as fast:
+        store_eps(slow, 30, "1.20")
+        store_eps(fast, 31, "1.30")
+        fast.commit()
+
+        assert list_changes(two_results) == [
+            "What the sources changed is not listed, as another command is storing; the next run "
+            "lists it."
+        ]
+        slow.commit()
+
+    assert periods(list_changes(two_results)) == [
+        "NVDA quarter to 2026-03-30",
+        "NVDA quarter to 2026-03-31",
+    ]
+    assert list_changes(two_results) == []
+
+
+def test_a_listing_waits_for_a_change_about_to_be_committed(two_results):
+    with psycopg.connect(two_results) as slow, ThreadPoolExecutor() as pool:
+        store_eps(slow, 30, "1.20")
+        listing = pool.submit(list_changes, two_results)
+        with pytest.raises(TimeoutError):
+            listing.result(timeout=0.5)
+        slow.commit()
+
+        assert periods(listing.result(timeout=10)) == ["NVDA quarter to 2026-03-30"]
