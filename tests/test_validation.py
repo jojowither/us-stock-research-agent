@@ -2132,8 +2132,12 @@ def test_the_notes_name_the_held_and_the_doubted_transcripts(conn, monkeypatch):
         market.announce(ticker, MONDAYS[0], read_at=read_at)
         save_call(conn, ticker, "2026Q2", read_at - timedelta(days=1), wrong=ticker == "NVDA")
     market.save_prices()
-    # The verdicts stand; a rule changed since would hold the other one too.
-    monkeypatch.setattr(store, "judge", lambda texts, _: [Verdict(HoldReason.TOO_SHORT)])
+    # The verdicts stand; a rule of 2027 would hold the other one too.
+    too_short, rule = Verdict(HoldReason.TOO_SHORT), store.RULE + 1
+    monkeypatch.setattr(store, "judge", lambda texts, _: [too_short for _ in texts])
+    monkeypatch.setattr(store, "RULE", rule)
+    monkeypatch.setattr(store, "RULES", {**store.RULES, rule: date(2027, 1, 1)})
+    store.apply_schema(conn)
 
     assert validation.main([]) == 0
 
