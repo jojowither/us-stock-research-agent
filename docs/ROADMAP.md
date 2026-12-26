@@ -55,6 +55,7 @@
 | 14 | 先看哪一場、能不能信：首頁固定列出最近的警訊，每筆判讀標明是否及時；另一次小的判讀從財報新聞稿抓出展望與 EPS，每個數字都要對得上原文；逐字稿兩季一起抓、越新越先；驗證多兩項檢查（[#84](https://github.com/jojowither/us-stock-research-agent/issues/84) 第一部分） | LLM 結構化輸出、防止幻覺、回測 | ✅ |
 | 15 | 合成一個網頁：驗證頁與問答頁搬進新網頁，移除 Streamlit（[#84](https://github.com/jojowither/us-stock-research-agent/issues/84) 第二部分） | React、FastAPI | |
 | 16 | 開盤前的準備與可信的紀錄：新頁面列出兩週內預計公布的公司，附上一場的警訊、當時給的展望與過去的股價反應；每次判讀都留下、不再覆蓋；驗證改量「訊號多抓到什麼」，並事先定好何時停用（[#85](https://github.com/jojowither/us-stock-research-agent/issues/85)，排在 15 之前做） | React、回測、實驗設計、Postgres | 等待核准 |
+| 18 | 錯的來源資料進不了分數：逐字稿太短、放錯季或放錯公司就扣住並說明原因；來源改過的每個值都留下；股價少了天數就保留舊的，可疑股價不列入驗證；補回漏抓的財報新聞稿；頁面標出資料有多新（[#90](https://github.com/jojowither/us-stock-research-agent/issues/90)，排在 15 之前做） | 資料品質、Postgres trigger | |
 
 ## 之後再排
 
