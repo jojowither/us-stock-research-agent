@@ -2,7 +2,15 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
 import type { LatestCalls, ListedCall, Quarters } from "../api/api";
-import { HOLD, listedCall, listing, milestoneDelay, readBefore, unread } from "../testing/invented";
+import {
+  doubt,
+  HOLD,
+  listedCall,
+  listing,
+  milestoneDelay,
+  readBefore,
+  unread,
+} from "../testing/invented";
 import { problem, stubApi } from "../testing/stubApi";
 
 const INDUSTRIES: LatestCalls["industries"] = [
@@ -421,6 +429,28 @@ test("a row says that its reading is outdated", async () => {
   await open("/", { calls: [{ ...quiet, record }] });
   expect(rows().map((row) => cells(row)[3])).toEqual([
     "No warning in this call Outdated reading. In time, deadline passed",
+  ]);
+});
+
+test("a doubted transcript is said beside the score, in the list and among the flagged calls", async () => {
+  const calls = [
+    { ...flagged, doubt },
+    { ...waiting, doubt },
+    { ...quiet, doubt },
+  ];
+  stubApi((path, query) =>
+    path === "/signals/calls"
+      ? listing({ quarters: query.get("quarters") as Quarters, calls })
+      : problem(404, "nothing here"),
+  );
+  render(<App />);
+  const strip = await screen.findByRole("region", { name: "Newest flagged calls" });
+  expect(within(strip).getAllByRole("listitem")[0]?.textContent).toContain("Transcript in doubt");
+  // The unread call between them has no score to doubt.
+  expect(rows().map((row) => cells(row)[3]?.includes("Transcript in doubt"))).toEqual([
+    true,
+    false,
+    true,
   ]);
 });
 

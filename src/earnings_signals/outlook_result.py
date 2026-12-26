@@ -30,8 +30,9 @@ class NoResult(StrEnum):
     SCOPE_CHANGED = "scope_changed"
     # The release before lacks a known revenue, or a known revenue outlook, to tell that by.
     SCOPE_NOT_CHECKED = "scope_not_checked"
-    # There is no Release Reading of the quarter's own release.
+    # There is no Release Reading of the quarter's own release, or one that no longer counts.
     RESULT_NOT_READ = "result_not_read"
+    RESULT_OUTDATED = "result_outdated"
     RESULT_REFUSED = "result_refused"
     # Also when the release gives EPS on the other basis only.
     NOT_IN_RELEASE = "not_in_release"
@@ -45,6 +46,7 @@ class NoResults(StrEnum):
 
     NO_RELEASE_BEFORE = "no_release_before"
     BEFORE_NOT_READ = "before_not_read"
+    BEFORE_OUTDATED = "before_outdated"
     NO_OUTLOOK = "no_outlook"
 
 
@@ -77,10 +79,11 @@ class FigureResult(BaseModel):
         "`scope_changed`: the outlook was more than 40% above or below the quarter it was given "
         "in. `scope_not_checked`: the release before has no known revenue above zero or no "
         "known revenue outlook, so that cannot be told. `result_not_read`: there is no reading of "
-        "the quarter's own release. "
+        "the quarter's own release. `result_outdated`: its reading is outdated and is made again "
+        "by `signals-update`. "
         "`not_in_release`: none was found there; EPS on the other basis does not count. "
         "`share_split`, of EPS alone: the shares were split between the two announcements. "
-        "`split_not_checked`: the stored prices do not cover the days between them."
+        "`split_not_checked`: the stored prices between them are missing or do not settle it."
     )
 
 
@@ -95,8 +98,9 @@ class OutlookResult(BaseModel):
     )
     not_compared: NoResults | None = Field(
         description="`no_release_before`: no Earnings Release is stored for the quarter before. "
-        "`before_not_read`: there is no reading of it. `no_outlook`: no revenue or EPS outlook for "
-        "this quarter was found in it."
+        "`before_not_read`: there is no reading of it. `before_outdated`: its reading is outdated "
+        "and is made again by `signals-update`. `no_outlook`: no revenue or EPS outlook for this "
+        "quarter was found in it."
     )
 
 
@@ -107,10 +111,13 @@ def outlook_result(
     *,
     before_is_stored: bool,
     was_split: bool | None,
+    before_is_outdated: bool = False,
+    now_is_outdated: bool = False,
 ) -> OutlookResult:
     """`before` and `now` are the readings of the releases of the quarter before and of `quarter`,
     as `current_reading` gives them, and `was_split` says whether the shares were split between the
-    two, None when not known. Raises ValueError for a reading of another quarter."""
+    two, None when not known. The two `is_outdated` tell why a reading is None.
+    Raises ValueError for a reading of another quarter."""
     quarter_before = previous_quarter(quarter)
     if before is not None and before.fiscal_quarter != quarter_before:
         raise ValueError(f"{before.fiscal_quarter} is not the quarter before {quarter}")
@@ -119,9 +126,14 @@ def outlook_result(
 
     if before is None:
         why = NoResults.BEFORE_NOT_READ if before_is_stored else NoResults.NO_RELEASE_BEFORE
+        if before_is_outdated:
+            why = NoResults.BEFORE_OUTDATED
         return OutlookResult(quarter_before=quarter_before, figures=[], not_compared=why)
+    no_reading = NoResult.RESULT_OUTDATED if now_is_outdated else NoResult.RESULT_NOT_READ
     figures = [
-        found for name in COMPARED if (found := _figure_result(name, before, now, was_split))
+        found
+        for name in COMPARED
+        if (found := _figure_result(name, before, now, was_split, no_reading))
     ]
     return OutlookResult(
         quarter_before=quarter_before,
@@ -135,8 +147,10 @@ def _figure_result(
     before: ReleaseReading,
     now: ReleaseReading | None,
     was_split: bool | None,
+    no_reading: NoResult,
 ) -> FigureResult | None:
-    """None when the outlook did not give the figure."""
+    """None when the outlook did not give the figure; `no_reading` is the reason when `now` is
+    None."""
     in_outlook = FigureName(f"next_quarter_{name}")
     expected = before.figure(in_outlook)
     reported = None if now is None else now.figure(name)
@@ -170,7 +184,7 @@ def _figure_result(
     if next_quarter_change(before) is None:
         return result(why=NoResult.SCOPE_NOT_CHECKED)
     if now is None:
-        return result(why=NoResult.RESULT_NOT_READ)
+        return result(why=no_reading)
     if reported is None:
         is_refused = name in now.refused
         return result(why=NoResult.RESULT_REFUSED if is_refused else NoResult.NOT_IN_RELEASE)

@@ -62,6 +62,22 @@ test.each(["raised", "maintained", "lowered"] as const)("an outlook that is %s",
   ]);
 });
 
+test("an outdated reading of the release is not called a release never read", () => {
+  const outdated = { ...nothingReleased, is_outdated: true };
+  const why = "the reading of the release is outdated, and signals-update reads it again";
+  expect(words(outlookOf({ ...outdated, outlook: "lowered" }))).toEqual([
+    "lowered",
+    `Its figures are not shown: ${why}.`,
+  ]);
+  expect(words(outlookOf(outdated))).toEqual([
+    "not known",
+    "The reading of the release is outdated, and signals-update reads it again.",
+  ]);
+  expect(words(epsLines(null, outdated)).at(-1)).toBe(
+    "The company’s own figures: not known, the reading of its release is outdated, and signals-update reads it again",
+  );
+});
+
 test.each(["new_period", "raised"] as const)("an outlook without a figure, %s", (outlook) => {
   // For margins, or in words only.
   expect(words(outlookOf(read({ outlook }))).slice(1)).toEqual([

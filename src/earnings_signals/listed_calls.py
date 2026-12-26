@@ -408,6 +408,7 @@ class StoredCompany:
             call.release_guidance if call is not None and is_of_it else None,
             None if published.eps is None else published.eps.reported,
             announcement,
+            is_outdated=self._is_outdated(quarter),
         )
 
     def outlook_result(self, quarter: FiscalQuarter) -> OutlookResult | None:
@@ -432,6 +433,8 @@ class StoredCompany:
                 eastern_date(announced_before.announced_at),
                 eastern_date(announced.announced_at),
             ),
+            before_is_outdated=self._is_outdated(before),
+            now_is_outdated=self._is_outdated(quarter),
         )
 
     def _release_reading(self, quarter: FiscalQuarter) -> ReleaseReading | None:
@@ -443,6 +446,16 @@ class StoredCompany:
             chosen.reading if chosen is not None and chosen.counts else None,
             None if announcement is None else announcement.accession_number,
         )
+
+    def _is_outdated(self, quarter: FiscalQuarter) -> bool:
+        """Whether the release stored now was read, but no reading of it counts. One of a release
+        replaced since is not of it; one in an older format no longer says of which it was."""
+        announcement = self.announcement(quarter)
+        chosen = self.release_readings.get((self.ticker, quarter))
+        if announcement is None or chosen is None or chosen.counts:
+            return False
+        reading = chosen.reading
+        return reading is None or reading.release_accession == announcement.accession_number
 
 
 def stored_company(conn: psycopg.Connection, ticker: Ticker) -> StoredCompany:

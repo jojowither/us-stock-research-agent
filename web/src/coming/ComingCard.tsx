@@ -2,7 +2,7 @@ import { type ReactNode, useId } from "react";
 import type { CallSignal, ComingCall, ComingCalls, ListedCall, PastReaction } from "../api/api";
 import { heaviestFirst } from "../lead/headline";
 import { shorten } from "../lead/Signals";
-import { missingThen } from "../ReadingNotes";
+import { DOUBTED_TRANSCRIPT, missingThen } from "../ReadingNotes";
 import { TimelinessTag } from "../TimelinessTag";
 import { day } from "../time";
 import { askedInWords, change, holdInWords, readable, stateInWords } from "../words";
@@ -162,6 +162,11 @@ function LastCall({
         <p className="coming-read">
           {call.flagged && <strong>Flagged</strong>}
           <TimelinessTag call={call} short />
+          {call.doubt && (
+            <span>
+              {DOUBTED_TRANSCRIPT}: {holdInWords(call.doubt)}
+            </span>
+          )}
           {without && <span>Read without the {without}</span>}
         </p>
       </div>

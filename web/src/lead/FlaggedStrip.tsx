@@ -1,5 +1,6 @@
 import type { LatestCalls, ListedCall } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
+import { DOUBTED_TRANSCRIPT } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { TimelinessTag } from "../TimelinessTag";
 import { day, newYorkDate } from "../time";
@@ -70,6 +71,7 @@ export function FlaggedStrip({ answer, leading, links, showAll }: FlaggedStripPr
                         {call.next_flagged && ", flagged"}
                       </p>
                     )}
+                    {call.doubt && <p>{DOUBTED_TRANSCRIPT}</p>}
                     <p className="strip-why">
                       <span>{why(call, answer.data.weights)}</span>
                       <TimelinessTag call={call} short />

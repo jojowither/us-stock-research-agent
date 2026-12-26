@@ -9,6 +9,7 @@ import type {
   ReadingRecord,
 } from "../api/api";
 import {
+  doubt,
   HOLD,
   listedCall,
   listing,
@@ -510,16 +511,15 @@ test("a held call of an earlier quarter stands among them with its reason, and o
 });
 
 test("a call whose transcript is doubtful says so with the reason, as an earlier quarter does", async () => {
-  const doubt = {
-    reason: "no_closing_words" as const,
-    what: "the transcript may be cut off",
-    why: "it has no closing words at its end",
-  };
   const said =
     "Look at the transcript. It is used, but the transcript may be cut off, as it has no closing words at its end.";
   show(listedCall({ doubt }), { details: [companyCall({ fiscal_quarter: "2026Q2", doubt })] });
   await screen.findByText("1 read");
   expect(text().split(said)).toHaveLength(3);
+  // Before the words that say no warning was found.
+  const title = screen.getByRole("heading", { level: 1 });
+  expect(title.nextElementSibling?.textContent).toBe(said);
+  expect(text()).toContain("Caution score 0, transcript in doubt");
 });
 
 test("a call whose transcript nothing speaks against has no such note", async () => {

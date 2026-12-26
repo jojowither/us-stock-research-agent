@@ -172,6 +172,7 @@ def release_reading(release_reading) -> ReleaseReading:
 
 NOTHING_READ = {
     "read_at": None,
+    "is_outdated": False,
     "next_quarter": None,
     "year": None,
     "next_quarter_change": None,
@@ -242,6 +243,8 @@ def test_a_corrected_release_puts_its_release_reading_out_of_date(
         store.save_announcement(conn, 1, corrected)
 
     assert [call["release"]["read_at"] for call in both()] == [None, None]
+    # The corrected release itself was never read.
+    assert [call["release"]["is_outdated"] for call in both()] == [False, False]
 
 
 @pytest.mark.parametrize("other", ["model", "instructions_hash"])
@@ -252,7 +255,29 @@ def test_figures_of_a_release_reading_that_does_not_count_are_not_shown_as_curre
         made = release_reading.model_copy(update={other: "other"})
         store.save_release_reading(conn, 1, made)
 
-    assert [call["release"] for call in both()] == [NOTHING_READ | {"outlook": "maintained"}] * 2
+    outdated = NOTHING_READ | {"is_outdated": True, "outlook": "maintained"}
+    assert [call["release"] for call in both()] == [outdated] * 2
+
+
+def test_a_release_reading_in_an_older_format_is_outdated(stored_call, release_reading):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, release_reading)
+        change_log(conn, "UPDATE earnings.release_reading_log SET reading = '{}'")
+
+    for call in both():
+        assert (call["release"]["read_at"], call["release"]["is_outdated"]) == (None, True)
+
+
+def test_an_outdated_reading_of_a_release_replaced_since_is_none_of_the_new_one(
+    stored_call, announcement, release_reading
+):
+    corrected = announcement.model_copy(update={"accession_number": "0000000001-26-000002"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        made = release_reading.model_copy(update={"instructions_hash": "other"})
+        store.save_release_reading(conn, 1, made)
+        store.save_announcement(conn, 1, corrected)
+
+    assert [call["release"]["is_outdated"] for call in both()] == [False, False]
 
 
 def test_a_call_reading_of_a_release_replaced_since_says_nothing_about_the_new_one(
@@ -374,6 +399,43 @@ def test_with_a_quarter_missing_between_nothing_is_compared(stored_call, quarter
     # Dated by its 10-Q: announced, but without a release.
     quarter_before(text=" \n")
     assert [call["outlook_result"] for call in both()] == [nothing] * 2
+
+
+def test_an_outdated_reading_of_either_release_is_not_called_unread(
+    stored_call, quarter_before, release_reading
+):
+    quarter_before()
+    outdated = release_reading.model_copy(update={"instructions_hash": "other"})
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        store.save_release_reading(conn, 1, outdated)
+    for call in both():
+        [revenue] = call["outlook_result"]["figures"]
+        assert revenue["not_compared"] == "result_outdated"
+
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        change_log(
+            conn,
+            "UPDATE earnings.release_reading_log"
+            " SET reading = jsonb_set(reading, '{instructions_hash}', '\"other\"')",
+        )
+    assert [call["outlook_result"]["not_compared"] for call in both()] == ["before_outdated"] * 2
+
+
+def test_an_outdated_reading_of_the_release_before_is_told_from_one_that_counts(
+    stored_call, quarter_before, release_reading
+):
+    quarter_before()
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        change_log(
+            conn,
+            "UPDATE earnings.release_reading_log"
+            " SET reading = jsonb_set(reading, '{instructions_hash}', '\"other\"')",
+        )
+        store.save_release_reading(conn, 1, release_reading)
+
+    for call in both():
+        assert call["outlook_result"]["not_compared"] == "before_outdated"
+        assert not call["release"]["is_outdated"]
 
 
 def test_an_outlook_of_a_release_replaced_since_is_not_compared(

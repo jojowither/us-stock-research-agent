@@ -301,6 +301,7 @@ def test_the_view_without_a_release_reading_holds_nothing_made_up():
     numbers = release_numbers(None, Guidance.RAISED, Decimal("1.10"), None)
 
     assert numbers.model_dump(exclude_none=True) == {
+        "is_outdated": False,
         "outlook": OutlookState.RAISED,
         "eps_basis": EpsBasis.NOT_KNOWN,
         "eps_basis_not_stated": [],

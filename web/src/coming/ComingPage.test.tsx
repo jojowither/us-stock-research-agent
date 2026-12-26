@@ -5,6 +5,7 @@ import { Page } from "../Page";
 import {
   comingCall,
   comingCalls,
+  doubt,
   HOLD,
   listedCall,
   milestoneDelay,
@@ -240,6 +241,11 @@ test("the outlook for the quarter now coming stands in the row", async () => {
 const nextQuarter = outlook.next_quarter;
 test.each<[string, Partial<ReleaseNumbers>, string]>([
   ["not read", { read_at: null, next_quarter: null }, "Lowered, its figures have not been read"],
+  [
+    "outdated",
+    { read_at: null, is_outdated: true, next_quarter: null },
+    "Lowered, its figures are not shown: the reading of the release is outdated, and signals-update reads it again",
+  ],
   ["refused", { next_quarter: null, refused: ["next_quarter_revenue"] }, "Revenue not known"],
   [
     "no outlook at all",
@@ -654,6 +660,16 @@ test("an outdated reading and one in an older format are not taken for a current
   expect(missing()).toContain(
     "Last call not read: NEW. Reading outdated: KAT. Reading in an older format: ORB.",
   );
+});
+
+test("a doubted transcript is said beside the score of the last call", async () => {
+  await open([{ ...warned, last_call: { ...warned.last_call, doubt } as ListedCall }]);
+  const index = screen.getByRole("navigation", { name: "Companies at a glance" });
+  expect(index.textContent).toContain("Score 3, flagged, in doubt");
+  expect(part("Kestrel Air Taxi", /Last call/)).toContain(
+    "Transcript in doubt: the transcript may be cut off, as it has no closing words at its end",
+  );
+  expect(missing()).toContain("Transcript in doubt: KAT.");
 });
 
 test("the * is explained where it stands", async () => {

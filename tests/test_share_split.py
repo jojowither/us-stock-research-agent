@@ -116,6 +116,21 @@ def test_a_split_on_a_day_the_share_moves_is_still_one():
     assert was_split(prices(("100", "10"), ("8", "8"), ("8", "8")), day(0), day(2)) is True
 
 
+@pytest.mark.parametrize("since", [("40", "40"), ("250", "250")])
+def test_a_large_move_of_both_closes_may_be_a_split_nobody_restated(since):
+    stored = prices(GOOD, GOOD, since, since, since)
+
+    assert was_split(stored, day(0), day(3)) is None
+    assert was_split(stored, day(1), day(2)) is None
+    # Before both days or after them it says nothing about the days between.
+    assert was_split(stored, day(2), day(4)) is False
+    assert was_split(stored, day(0), day(1)) is False
+
+
+def test_a_fall_by_less_than_half_is_no_reason_to_doubt_the_eps():
+    assert was_split(prices(GOOD, ("55", "55"), ("55", "55")), day(0), day(2)) is False
+
+
 def test_a_split_beside_a_doubtful_price_does_not_tell():
     stored = prices(("100", "10"), ("100", "30"), ("100", "10"), ("10", "10"), ("10", "10"))
 

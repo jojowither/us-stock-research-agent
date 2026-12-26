@@ -80,6 +80,11 @@ test.each<[string, FigureResult, string]>([
     "No GAAP EPS found in the release, expected -0.12 to -0.10",
   ],
   [
+    "an outdated reading",
+    { ...uncompared(eps, "result_outdated"), reported: null },
+    "GAAP EPS not known (the reading of the release is outdated, and signals-update reads it again), expected -0.12 to -0.10",
+  ],
+  [
     "a release not read",
     { ...uncompared(eps, "result_not_read"), reported: null },
     "GAAP EPS not known (the release has not been read), expected -0.12 to -0.10",
@@ -136,6 +141,10 @@ test.each<[FigureResult["not_compared"], string]>([
 test.each<[OutlookResult["not_compared"], string]>([
   ["no_release_before", "No earnings release of 2026Q2 is stored."],
   ["before_not_read", "The release of 2026Q2 has not been read, so its outlook is not known."],
+  [
+    "before_outdated",
+    "The outlook is not known: the reading of the release of 2026Q2 is outdated, and signals-update reads it again.",
+  ],
   ["no_outlook", "No revenue or EPS outlook for 2026Q3 was found in the release of 2026Q2."],
 ])("without an outlook, %s, the reason is given", (not_compared, words) => {
   expect(

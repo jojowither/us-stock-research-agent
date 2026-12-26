@@ -1,7 +1,7 @@
 import type { LatestCalls, ListedCall } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
 import { headline } from "../lead/headline";
-import { isOutdated, OUTDATED_READING } from "../ReadingNotes";
+import { DOUBTED_TRANSCRIPT, isOutdated, OUTDATED_READING } from "../ReadingNotes";
 import { day, newYorkDate, timeLeft } from "../time";
 import { timelinessInShort } from "../timeliness";
 import { askedInWords, change, readable } from "../words";
@@ -70,6 +70,7 @@ function stateBeside(call: ListedCall, now: Date): string {
     case "read":
       return [
         ...(call.flagged ? ["Flagged"] : []),
+        ...(call.doubt ? [DOUBTED_TRANSCRIPT] : []),
         ...(isOutdated(call) ? [OUTDATED_READING] : []),
         timelinessInShort(call, now) ?? "Read",
       ].join(". ");
