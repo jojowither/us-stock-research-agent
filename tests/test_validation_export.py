@@ -525,7 +525,12 @@ def test_without_a_report_of_this_version_it_names_the_command_to_run(
 
 def test_a_report_without_the_increment_names_the_command_to_run(validated, tmp_path, capsys):
     old = latest_report(validated).model_dump(mode="json", exclude={"increment"})
-    validated.execute("INSERT INTO earnings.validation_reports VALUES (now(), %s)", (Jsonb(old),))
+    # Newer for certain: the server's clock can be behind the one that dated the report.
+    validated.execute(
+        "INSERT INTO earnings.validation_reports"
+        " SELECT max(created_at) + interval '1 second', %s FROM earnings.validation_reports",
+        (Jsonb(old),),
+    )
 
     assert validation_export.main([str(tmp_path)]) == 1
     assert error_line(capsys).endswith("run `uv run signals-validate` first")
