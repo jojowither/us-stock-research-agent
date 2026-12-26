@@ -249,7 +249,7 @@ def _contents(conn: psycopg.Connection) -> dict[str, bytes]:
     return {
         **{name: _csv(columns, rows) for name, (columns, rows) in tables.items()},
         "reading_log.csv": log,
-        DESCRIPTION: _description(described).encode(),
+        DESCRIPTION: _description(described, report.notes).encode(),
         SCRIPT: files("earnings_signals").joinpath("validation_recompute.py").read_bytes(),
     }
 
@@ -445,12 +445,16 @@ def _csv(columns: Mapping[str, str], rows: Iterable[Row]) -> bytes:
     return text.getvalue().encode()
 
 
-def _description(described: Mapping[str, Mapping[str, str]]) -> str:
+def _description(described: Mapping[str, Mapping[str, str]], notes: Iterable[str]) -> str:
+    heading = "What the report says to keep in mind"
     sections = [
         "\n".join([name, *(f"    {column}: {words}" for column, words in columns.items())])
         for name, columns in described.items()
     ]
-    return "\n".join([INTRODUCTION, "The files", "---------", "", "\n\n".join(sections), ""])
+    kept_in_mind = [heading, "-" * len(heading), "", *(f"- {note}" for note in notes), ""]
+    return "\n".join(
+        [INTRODUCTION, *kept_in_mind, "The files", "---------", "", "\n\n".join(sections), ""]
+    )
 
 
 def _utc(moment: datetime) -> str:

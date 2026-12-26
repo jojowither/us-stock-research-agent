@@ -2143,7 +2143,8 @@ def test_the_notes_name_the_held_and_the_doubted_transcripts(conn, monkeypatch):
 
     report = latest_report(conn)
     assert [call.ticker for call in report.measured] == ["AMD"]
-    assert [note for note in report.notes if "transcript" in note.lower()] == [
+    starts = ("Held Transcripts", "Used although")
+    assert [note for note in report.notes if note.startswith(starts)] == [
         "Held Transcripts, which are never used: NVDA 2026Q2 (the source sent another call's "
         "transcript, as it calls itself a post-earnings or follow-up call).",
         "Used although something speaks against the transcript, too little to hold it or found "
@@ -2420,3 +2421,128 @@ def test_a_swing_between_the_days_a_return_needs_is_not_named(conn):
     two_chip_calls(conn).save_prices()
 
     assert wrong_on(conn, "AMD", date(2026, 4, 9), "1.3") == "none."
+
+
+def note_starting(report: ValidationReport, start: str) -> str:
+    [note] = [note for note in report.notes if note.startswith(start)]
+    return note
+
+
+HELD_LATER = "Left out because of a Held Transcript only after"
+
+
+@pytest.mark.parametrize(
+    ("quarter", "read_again"), [("2026Q2", False), ("2026Q1", False), ("2026Q1", True)]
+)
+def test_a_call_held_after_a_report_measured_it_is_named_with_both_spreads(
+    conn, run_on, capsys, quarter, read_again
+):
+    market = Market(conn, last=date(2026, 5, 12))
+    five_weeks(market)
+    market.save_prices()
+    for day in (date(2027, 2, 1), date(2027, 3, 1)):
+        run_on(day)
+        assert validation.main([]) == 0
+    measured = latest_report(conn)
+    assert not [note for note in measured.notes if note.startswith(HELD_LATER)]
+    first = result(measured, Rule.BASELINE)
+
+    run_on(date(2027, 3, 2))
+    # The software Company that is flagged and rises 2%, or the transcript before it.
+    save_call(conn, SOFTWARE[0], quarter, datetime(2026, 4, 5, tzinfo=UTC), wrong=True)
+    if read_again:  # Without the previous call, which the validation cannot use.
+        market.announce(SOFTWARE[0], MONDAYS[0], flagged=True, had_previous_call=False)
+    for _ in range(2):  # A later report without the call changes nothing in what is said.
+        assert validation.main([]) == 0
+
+        report = latest_report(conn)
+        # Kept +2 (5 or 4 calls) against avoided -4. With the flagged one avoided as well its
+        # spread was +5: 2 - (5 * -4 + 2) / 6. By the signals alone the other 9 have -1.33.
+        assert first.spread == pytest.approx(6)
+        assert note_starting(report, HELD_LATER) == (
+            f"{HELD_LATER} an earlier report had measured them, so when their return was already "
+            f"known: {SOFTWARE[0]} 2026Q2 (last measured in the report of 2027-03-01). The 5-day "
+            "spread, with their figures from that report: published numbers +6.00 with them and "
+            "+6.00 without; numbers + signals +5.00 with them and +6.00 without; signals only "
+            "-3.33 with them and - without."
+        )
+    assert HELD_LATER in capsys.readouterr().out
+    # The result itself is without the call.
+    report = latest_report(conn)
+    assert (report.calls, result(report, Rule.BASELINE).kept) == (9, 4)
+
+
+def test_a_held_call_that_no_report_measured_is_not_named_as_left_out_later(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    five_weeks(market)
+    save_call(conn, SOFTWARE[0], "2026Q2", datetime(2026, 4, 5, tzinfo=UTC), wrong=True)
+    market.save_prices()
+
+    for _ in range(2):
+        assert validation.main([]) == 0
+
+    assert not [n for n in latest_report(conn).notes if n.startswith(HELD_LATER)]
+
+
+@pytest.mark.parametrize(
+    ("results", "words"),
+    [
+        (True, "published numbers +6.00; numbers + signals +5.00; signals only -3.33."),
+        (False, "not known."),
+    ],
+)
+def test_a_held_call_of_an_old_report_without_its_return_gets_that_reports_spreads(
+    conn, run_on, results, words
+):
+    market = Market(conn, last=date(2026, 5, 12))
+    five_weeks(market)
+    market.save_prices()
+    assert validation.main([]) == 0
+    old = latest_report(conn).model_dump(mode="json")
+    old["measured"] = [{"ticker": SOFTWARE[0], "fiscal_quarter": "2026Q2"}]
+    if not results:
+        del old["results"]
+    change_log(conn, "UPDATE earnings.validation_reports SET report = %s", (Jsonb(old),))
+    run_on(date(2027, 3, 2))
+    save_call(conn, SOFTWARE[0], "2026Q2", datetime(2026, 4, 5, tzinfo=UTC), wrong=True)
+
+    assert validation.main([]) == 0
+
+    assert note_starting(latest_report(conn), HELD_LATER).endswith(
+        "The result with them cannot be computed from that report. Its own 5-day spreads on "
+        f"2027-03-01 were: {words}"
+    )
+
+
+def test_the_notes_say_that_the_calls_read_are_no_random_sample_and_give_both_counts(conn, capsys):
+    market = two_chip_calls(conn)
+    market.announce("AVGO", MONDAYS[0], guidance=None)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    note = note_starting(latest_report(conn), "The calls read are no random sample")
+    assert note.endswith("nothing about the unread ones. Read: 2 of 3 announced calls.")
+    assert f"- {note}" in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("day", "minutes", "named"),
+    [
+        # Entry at the close of 04-07, the fifth day's close on 04-14; 20:00 UTC is 16:00.
+        (date(2026, 4, 7), -1, "0 of 1"),
+        (date(2026, 4, 7), 0, "1 of 1 (NVDA 2026Q2)"),
+        (date(2026, 4, 14), -1, "1 of 1 (NVDA 2026Q2)"),
+        (date(2026, 4, 14), 0, "0 of 1"),
+    ],
+)
+def test_a_call_read_while_its_first_days_could_be_seen_is_named(conn, day, minutes, named):
+    market = Market(conn, last=date(2026, 5, 12))
+    read_at = datetime.combine(day, time(20), UTC) + timedelta(minutes=minutes)
+    market.announce("NVDA", MONDAYS[0], read_at=read_at)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    note = note_starting(latest_report(conn), "Read after the close the validation enters at")
+    assert note.endswith(f"on the signal card too: {named}.")

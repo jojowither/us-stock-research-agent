@@ -28,7 +28,7 @@ from earnings_signals.signals import (
 )
 from stock_agent.facts import Ticker
 
-# Below this many calls that the model flagged, how often a warning is right is called unknown.
+# With fewer calls that the model flags, nothing is concluded about flagged calls.
 MIN_FLAGGED = 10
 
 
@@ -103,6 +103,21 @@ class HandCheck(BaseModel):
     )
     checked_at: AwareDatetime = Field(description="When the latest of the answers were locked.")
 
+    @computed_field(
+        description="With fewer `flagged` than this, nothing can be concluded about flagged calls."
+    )
+    @property
+    def flagged_needed(self) -> int:
+        return MIN_FLAGGED
+
+    @computed_field(
+        description="The calls that somebody who finds no signal in any call would have agreed on. "
+        "With few flagged calls it is nearly as high as `agreed`, which then says little."
+    )
+    @property
+    def agreed_by_finding_nothing(self) -> int:
+        return self.calls - self.flagged
+
     @computed_field(description="Lower end of the exact 95% interval of the share agreed, 0 to 1.")
     @property
     def agreed_low(self) -> float:
@@ -176,6 +191,8 @@ def agreement_report(calls: Sequence[CheckedCall], check: HandCheck) -> str:
     lines = [
         "Would the call be flagged? You and the model agree on:",
         f"  all calls checked:              {_share(check.agreed, check.calls)}",
+        "    by finding nothing anywhere:  "
+        + _plain_share(check.agreed_by_finding_nothing, check.calls),
         f"  calls the model flags:          {_share(check.flagged_agreed, check.flagged)}",
         "  calls the model does not flag:  "
         + _share(check.agreed - check.flagged_agreed, check.calls - check.flagged),
@@ -184,8 +201,8 @@ def agreement_report(calls: Sequence[CheckedCall], check: HandCheck) -> str:
     ]
     if check.flagged < MIN_FLAGGED:
         lines.append(
-            f"The model flags only {check.flagged} of these calls, fewer than {MIN_FLAGGED}: how "
-            "often a warning is right is not known."
+            f"The model flags only {check.flagged} of these calls, fewer than {MIN_FLAGGED}: "
+            "nothing can be concluded about flagged calls yet."
         )
     lines += ["", f"{'Found in calls':<18}{'both':>6}{'model alone':>13}{'you alone':>11}"]
     lines[-1] += f"{'both, but new differs':>23}"
@@ -196,6 +213,10 @@ def agreement_report(calls: Sequence[CheckedCall], check: HandCheck) -> str:
             f"{count.new_differs:>23}"
         )
     return "\n".join(lines)
+
+
+def _plain_share(part: int, whole: int) -> str:
+    return f"{part} of {whole} ({_percent(part / whole)})" if whole else "none checked"
 
 
 def _share(part: int, whole: int) -> str:

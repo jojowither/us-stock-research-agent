@@ -244,6 +244,8 @@ def test_every_column_is_described_and_the_limits_of_the_hashes_are_said(validat
             columns = file.readline().strip().split(",")
         section = described.split(f"\n{name}\n")[1].split("\n\n")[0]
         assert [line.split(":")[0].strip() for line in section.splitlines()] == columns
+    for note in latest_report(validated).notes:
+        assert f"\n- {note}\n" in described
     words = " ".join(described.split())
     assert "can rewrite rows and hashes together" in words
     assert "an earlier export kept elsewhere" in words

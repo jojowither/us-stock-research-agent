@@ -52,10 +52,18 @@ function checkedInWords(check: LatestCalls["hand_check"]): string {
       ? "The readings flag none of these calls."
       : `That is ${flagged_agreed} of the ${flagged} that the readings flag, and ` +
         `${agreed - flagged_agreed} of the ${calls - flagged} that they do not.`;
+  const nothingFound =
+    `Finding nothing in any call would have agreed in ${check.agreed_by_finding_nothing} of ` +
+    `${calls} (${share(check.agreed_by_finding_nothing / calls)}).`;
+  const tooFew =
+    flagged < check.flagged_needed
+      ? ` With fewer than ${check.flagged_needed} flagged calls checked, nothing can be concluded ` +
+        "about flagged calls."
+      : "";
   return (
     `A person judged ${calls} ${calls === 1 ? "call" : "calls"} before seeing the readings, up ` +
     `to ${taiwanDay(check.checked_at)}, and agreed in ${agreed} on whether the call is flagged ` +
-    `(95% interval ${share(check.agreed_low)} to ${share(check.agreed_high)}). ${parts} In these ` +
+    `(95% interval ${share(check.agreed_low)} to ${share(check.agreed_high)}). ${nothingFound} ${parts}${tooFew} In these ` +
     `calls the readings missed ${signals(check.missed)} and listed ${signals(check.added)} that ` +
     "the person did not find. Flagged calls were sought out, so these are not the shares in all " +
     "calls."

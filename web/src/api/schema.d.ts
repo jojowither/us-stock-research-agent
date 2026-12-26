@@ -763,6 +763,16 @@ export interface components {
              */
             checked_at: string;
             /**
+             * Flagged Needed
+             * @description With fewer `flagged` than this, nothing can be concluded about flagged calls.
+             */
+            readonly flagged_needed: number;
+            /**
+             * Agreed By Finding Nothing
+             * @description The calls that somebody who finds no signal in any call would have agreed on. With few flagged calls it is nearly as high as `agreed`, which then says little.
+             */
+            readonly agreed_by_finding_nothing: number;
+            /**
              * Agreed Low
              * @description Lower end of the exact 95% interval of the share agreed, 0 to 1.
              */
