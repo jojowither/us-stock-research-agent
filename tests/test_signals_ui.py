@@ -72,6 +72,7 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
         "earlier_outlook_asked": True,
         "state": "read",
         "hold": None,
+        "doubt": None,
         "previous_score": None,
         "read_at": "2026-11-24T10:00:00Z",
         "in_time": False,

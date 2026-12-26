@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { type LatestCalls, type ListedCall, useApi } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
-import { ReadingNotes } from "../ReadingNotes";
+import { ReadingNotes, TranscriptNote } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { TimelinessTag } from "../TimelinessTag";
 import { nextStep, readable } from "../words";
@@ -70,6 +70,7 @@ export function LeadStory(props: LeadStoryProps) {
                 "No warning was found in this call, so there is no quote to show.")
               )}
             </p>
+            <TranscriptNote call={call} />
           </div>
           <Score call={call} flagScore={flag_score} />
         </div>

@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from signals_fixtures import OTHER_CALL, as_before_the_logs, call, whole_call
 
 from earnings_signals import store
-from earnings_signals.calls import Transcript
+from earnings_signals.calls import Transcript, Turn
 from earnings_signals.held_transcript import HoldReason, Verdict
 from earnings_signals.reading_log import LoggedReading
 from earnings_signals.release_reading import Amount, Outlook, RevenueAmount, RevenueRange
@@ -577,7 +577,9 @@ def test_a_new_rule_judges_stored_transcripts_again_only_until_the_end_of_2026(
     with psycopg.connect(earnings_database) as conn:
         store.save_transcript(conn, 1, transcript, NOW)
 
-        monkeypatch.setattr(store, "judge", lambda texts, _: [Verdict(HoldReason.TOO_SHORT)])
+        monkeypatch.setattr(
+            store, "judge", lambda texts, _: [Verdict(HoldReason.TOO_SHORT) for _ in texts]
+        )
         store.apply_schema(conn)
         assert store.held_transcripts(conn) == {}
 
@@ -614,14 +616,39 @@ def test_the_whole_rule_decides_what_is_stored(earnings_database, announcement):
         copied = same.model_copy(update={"turns": late.turns})
         assert store.save_transcript(conn, 1, copied, NOW) is HoldReason.STORED_ELSEWHERE
         assert store.save_transcript(conn, 2, late, NOW) is HoldReason.STORED_ELSEWHERE
-        # The first one keeps its verdict, and is named as doubtful.
+        # Nobody knows whose it is, so the first one is held too.
         assert store.held_transcripts(conn).keys() == {
             ("NVDA", "2027Q1"),
             ("NVDA", "2027Q2"),
+            ("NVDA", "2027Q3"),
             ("AMD", "2027Q3"),
         }
-        assert store.doubted_transcripts(conn) == {("NVDA", "2027Q3"): HoldReason.STORED_ELSEWHERE}
         assert store.save_transcript(conn, 1, same, LATER) is None
+
+
+@pytest.mark.hold_rule
+@pytest.mark.parametrize(
+    ("arrives", "wrong_stays"),
+    [(datetime(2026, 12, 31, 12, tzinfo=UTC), False), (datetime(2027, 1, 2, tzinfo=UTC), True)],
+)
+def test_the_right_one_of_two_texts_is_used_and_the_wrong_one_held_until_the_end_of_2026(
+    earnings_database, arrives, wrong_stays
+):
+    right = whole_call("2027Q3")
+    right.turns[2:2] = [Turn(speaker="Pat Example", title="CEO", text="Third quarter sales rose.")]
+    wrong = right.model_copy(update={"fiscal_quarter": "2027Q2"})
+    with psycopg.connect(earnings_database) as conn:
+        assert store.save_transcript(conn, 1, wrong, NOW) is None
+
+        assert store.save_transcript(conn, 1, right, arrives) is None
+
+        stored_elsewhere = {("NVDA", "2027Q2"): HoldReason.STORED_ELSEWHERE}
+        assert store.held_transcripts(conn) == ({} if wrong_stays else stored_elsewhere)
+        # From 2027 on it stays in the count and is named.
+        named = store.doubted_transcripts(conn)
+        assert named.get(("NVDA", "2027Q2")) == (
+            HoldReason.STORED_ELSEWHERE if wrong_stays else None
+        )
 
 
 def test_no_query_reads_the_transcripts_without_the_hold():

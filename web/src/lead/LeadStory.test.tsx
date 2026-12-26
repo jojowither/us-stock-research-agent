@@ -60,6 +60,7 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
     group: "validation",
     fiscal_quarter: "2026Q4",
     announced_at: "2027-01-26T21:05:00Z",
+    doubt: null,
     caution_score: 0,
     flagged: false,
     signals: [],
@@ -503,6 +504,25 @@ test("a held call of an earlier quarter stands among them with its reason, and o
   );
   expect(text()).not.toContain("2026Q2");
   expect(text()).toContain("No score yet");
+});
+
+test("a call whose transcript is doubtful says so with the reason, as an earlier quarter does", async () => {
+  const doubt = {
+    reason: "no_closing_words" as const,
+    what: "the transcript may be cut off",
+    why: "it has no closing words at its end",
+  };
+  const said =
+    "Look at the transcript. It is used, but the transcript may be cut off, as it has no closing words at its end.";
+  show(listedCall({ doubt }), { details: [companyCall({ fiscal_quarter: "2026Q2", doubt })] });
+  await screen.findByText("1 read");
+  expect(text().split(said)).toHaveLength(3);
+});
+
+test("a call whose transcript nothing speaks against has no such note", async () => {
+  show(listedCall());
+  await screen.findByText(/read/i, { selector: "summary *" });
+  expect(text()).not.toContain("Look at the transcript");
 });
 
 test("the earlier quarters are closed again for another Company", async () => {

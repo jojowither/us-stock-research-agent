@@ -29,7 +29,7 @@ from test_release_reader import figures
 
 from earnings_signals import store, update
 from earnings_signals.calls import Announcement
-from earnings_signals.held_transcript import Verdict
+from earnings_signals.held_transcript import Doubt, Verdict
 from earnings_signals.reading import reader
 from earnings_signals.readings import chosen_call_readings, chosen_release_readings
 from earnings_signals.release_reader import release_reader
@@ -859,6 +859,20 @@ def test_a_right_transcript_that_comes_in_the_run_that_finds_the_hold_costs_one_
     assert run(now=NOW + timedelta(days=3)) == 0
 
     assert readings_made(empty_database) == {"2027Q2": 2, "2027Q3": 2}
+
+
+def test_a_new_call_says_that_its_transcript_is_used_but_doubtful(run, monkeypatch, capsys):
+    doubtful = Verdict(None, Doubt.NO_CLOSING_WORDS)
+    monkeypatch.setattr(store, "judge", lambda texts, _: [doubtful for _ in texts])
+
+    assert run() == 0
+
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("NVDA 2027Q3: read in time; ")
+    assert last.endswith(
+        "; used, but look at the transcript: the transcript may be cut off, as it has no closing "
+        "words at its end"
+    )
 
 
 def test_a_new_call_says_that_its_transcript_is_held_and_is_read_once_the_right_one_comes(

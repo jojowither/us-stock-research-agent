@@ -1,5 +1,6 @@
 import type { ListedCall, ReadingRecord } from "./api/api";
 import { taiwanDay } from "./time";
+import { holdInWords } from "./words";
 
 /** A call's reading, as `ListedCall` and `CompanyCall` both have it. */
 export type ReadCall = Pick<
@@ -41,6 +42,16 @@ export function ReadingNotes({ call }: { call: ReadCall }) {
           </p>
         ))}
     </>
+  );
+}
+
+/** That something speaks against the call's transcript, which is used all the same. */
+export function TranscriptNote({ call: { doubt } }: { call: Pick<ListedCall, "doubt"> }) {
+  if (doubt === null) return null;
+  return (
+    <p className="read-with">
+      <strong>Look at the transcript.</strong> It is used, but {holdInWords(doubt)}.
+    </p>
   );
 }
 

@@ -77,6 +77,7 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     announced_at: "2027-01-26T21:05:00Z",
     state: "read",
     hold: null,
+    doubt: null,
     caution_score: 0,
     flagged: false,
     signals: [],

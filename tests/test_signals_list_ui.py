@@ -57,6 +57,24 @@ def test_a_held_call_is_named_in_the_list_and_on_its_companys_page(api):
     assert "2026Q2 · No score. The" not in shown
 
 
+def test_a_doubtful_transcript_is_named_with_its_reason_whether_the_call_is_read_or_not(api):
+    doubt = {
+        "reason": "no_closing_words",
+        "what": "the transcript may be cut off",
+        "why": "it ends",
+    }
+    api.serve("/signals/calls", listing(call(doubt=doubt), unread(doubt=doubt)))
+    api.serve("/signals/calls/NVDA", [call(doubt=doubt), call(quarter="2027Q2")])
+    api.serve("/signals/calls/AMD", [])
+    said = "Look at the transcript. It is used, but the transcript may be cut off, as it ends."
+
+    page = open_page(SIGNALS)
+    assert [warning.value for warning in page.warning] == [said]
+    page.session_state["company"] = "AMD"
+    page.run()
+    assert [warning.value for warning in page.warning] == [said]
+
+
 def test_an_unread_call_is_listed_with_its_state_and_no_score(api):
     api.serve("/signals/calls", listing(unread(), call(score=0, signals=[])))
     api.serve("/signals/calls/AMD", [])

@@ -1,6 +1,6 @@
 import type { Answer, CompanyCall, HeldCall, LatestCalls } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
-import { ReadingNotes } from "../ReadingNotes";
+import { ReadingNotes, TranscriptNote } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { day, newYorkDate, useNow } from "../time";
 import { timeliness } from "../timeliness";
@@ -106,6 +106,7 @@ function Quarter({
           Make {call.fiscal_quarter} the lead story
         </CallLink>
       </p>
+      <TranscriptNote call={call} />
       <ReadingNotes call={call} />
       {call.signals.length === 0 && <p>No warning was found in this call.</p>}
       <Signals signals={heaviestFirst(call.signals, weights)} details={details} heading="h4" />

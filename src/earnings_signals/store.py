@@ -21,10 +21,13 @@ from earnings_signals.calls import (
     StoredCall,
     Transcript,
     Turn,
+    eastern_date,
 )
 from earnings_signals.held_transcript import (
     RULE,
     RULES,
+    VERDICTS_STAND_FROM,
+    Doubt,
     HoldReason,
     StoredText,
     Verdict,
@@ -46,6 +49,7 @@ EPS_ITEM = "eps"
 type CallKey = tuple[str, FiscalQuarter]
 
 _TURNS = TypeAdapter(list[Turn])
+_REASON: TypeAdapter[HoldReason | Doubt] = TypeAdapter(HoldReason | Doubt)
 
 
 @dataclass(frozen=True)
@@ -117,24 +121,49 @@ def save_transcript(
 
 def judge_transcripts(conn: psycopg.Connection) -> None:
     """Store the present rule's verdict on every version of a transcript that has none yet, or one
-    that this rule judges again."""
-    unjudged = _texts(
+    that this rule judges again, and what speaks against those that are used. Until the end of 2026
+    a new text can change the verdict on an earlier one, such as when it is the right one of two."""
+    versions = conn.execute(
+        """
+        SELECT v.id, v.rule, v.held, v.since, d.rule
+        FROM earnings.transcript_versions v
+        LEFT JOIN earnings.transcript_doubts d ON d.history_id = v.id
+        WHERE v.turns <> '[]' ORDER BY v.id
+        """
+    ).fetchall()
+    unjudged = {
+        version: since
+        for version, rule, _, since, _ in versions
+        if rule is None or rule < oldest_standing(RULES)
+    }
+    if not unjudged and all(rule is not None and rule >= RULE for *_, rule in versions):
+        return
+    may_change = RULES[RULE] < VERDICTS_STAND_FROM and all(
+        eastern_date(since) < VERDICTS_STAND_FROM for since in unjudged.values()
+    )
+    texts = _texts(
         conn,
         "SELECT id, cik, fiscal_quarter, turns FROM earnings.transcript_versions"
-        " WHERE turns <> '[]' AND (rule IS NULL OR rule < %s)",
-        (oldest_standing(RULES),),
+        " WHERE turns <> '[]'",
     )
-    if not unjudged:
-        return
-    readable = {version: text for version, (_, text) in unjudged.items() if text is not None}
+    readable = {version: text for version, (_, text) in texts.items() if text is not None}
     verdicts = dict(zip(readable, judge([*readable.values()], _stored_texts(conn)), strict=True))
-    for version in unjudged:
+    for version, _, held, _, _ in versions:
         # One in an older format is not held: whoever reads it says what to do.
         verdict = verdicts.get(version, Verdict(None))
+        if version in unjudged or (may_change and verdict.held != held):
+            held = verdict.held
+            conn.execute(
+                "INSERT INTO earnings.transcript_verdicts (history_id, rule, rule_since, held)"
+                " VALUES (%s, %s, %s, %s)",
+                (version, RULE, RULES[RULE], held),
+            )
         conn.execute(
-            "INSERT INTO earnings.transcript_verdicts (history_id, rule, rule_since, held)"
-            " VALUES (%s, %s, %s, %s)",
-            (version, RULE, RULES[RULE], verdict.held),
+            """
+            INSERT INTO earnings.transcript_doubts (history_id, rule, doubt) VALUES (%s, %s, %s)
+            ON CONFLICT (history_id) DO UPDATE SET rule = EXCLUDED.rule, doubt = EXCLUDED.doubt
+            """,
+            (version, RULE, verdict.held or verdict.doubt),
         )
 
 
@@ -194,21 +223,22 @@ def has_verdicts(conn: psycopg.Connection) -> bool:
     return _exists(conn, "earnings.checked_transcripts")
 
 
-def doubted_transcripts(conn: psycopg.Connection) -> dict[CallKey, HoldReason]:
+def doubted_transcripts(
+    conn: psycopg.Connection, tickers: list[str] | None = None
+) -> dict[CallKey, HoldReason | Doubt]:
     """The calls whose transcript is used although something speaks against it: too little to hold
     it, or found only since its verdict, which stands."""
-    usable = _texts(
-        conn,
-        "SELECT history_id AS id, cik, fiscal_quarter, turns FROM earnings.checked_transcripts"
-        " WHERE usable",
-    )
-    readable = [(key, text) for key, text in usable.values() if text is not None]
-    verdicts = judge([text for _, text in readable], _stored_texts(conn))
-    return {
-        key: reason
-        for (key, _), verdict in zip(readable, verdicts, strict=True)
-        if (reason := verdict.held or verdict.doubt) is not None
-    }
+    rows = conn.execute(
+        """
+        SELECT c.ticker, t.fiscal_quarter, d.doubt
+        FROM earnings.checked_transcripts t JOIN companies c USING (cik)
+        JOIN earnings.transcript_doubts d USING (history_id)
+        WHERE t.usable AND d.doubt IS NOT NULL
+        AND (%(tickers)s::text[] IS NULL OR c.ticker = ANY(%(tickers)s))
+        """,
+        {"tickers": tickers},
+    ).fetchall()
+    return {(ticker, quarter): _REASON.validate_python(doubt) for ticker, quarter, doubt in rows}
 
 
 def _transcripts(conn: psycopg.Connection) -> sql.SQL:
