@@ -200,6 +200,7 @@ def test_an_answer_at_length_is_no_prepared_remark():
         "Good day. Chipco Third Quarter Follow-Up Call",
         "Welcome to the Chipco third quarter earnings follow-on call.",
         "Welcome to Chipco's sell-side callback.",
+        "Chipco Analyst Call-Back.",
     ],
 )
 def test_a_call_that_calls_itself_a_follow_up_is_held_however_long_it_is(words):
@@ -221,6 +222,9 @@ def test_a_call_that_calls_itself_a_follow_up_is_held_however_long_it_is(words):
         "Thank you for joining us. To ask a follow-up question press star one on this call.",
         "This is the operator, limit yourself to one question and one follow-up on today's call.",
         "Welcome to Chipco. Join our post-earnings call.",
+        "Welcome. If you lose the line, please dial in again. Please call back.",
+        "This is Jo, and if you get disconnected, please call back.",
+        "Call back.",
     ],
 )
 def test_a_call_that_only_mentions_a_follow_up_is_used(words):
@@ -242,13 +246,13 @@ def opened_with(*words: str, **changes) -> Verdict:
     "words",
     [
         "Welcome to the second quarter fiscal 2027 earnings call.",
-        "Welcome to Chipco's Q2 2027 results.",
+        "Welcome to Chipco's Q2 2027 results webcast.",
         "Welcome to the 2Q27 earnings call.",
-        "Welcome to the second-quarter call. We will also speak of the third quarter.",
+        "Welcome to Chipco Inc. and its earnings call for the second quarter.",
+        "Thank you for joining us for Chipco's second quarter results conference call.",
         "Welcome to the third quarter and full year 2026 earnings call.",
         "Welcome to the Q3 FY26 earnings call.",
         "Welcome to the 2026 third quarter earnings call.",
-        "Welcome to the third quarter call. These are results for the third quarter of 2026.",
     ],
 )
 def test_a_call_that_names_another_quarter_at_its_start_is_held(words):
@@ -270,10 +274,31 @@ def test_a_call_that_names_its_own_quarter_or_none_is_used(words):
     assert opened_with(words) == USED
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Unless otherwise noted, all comparisons are to the third quarter of fiscal 2026.",
+        "After the strong second quarter results, welcome to Chipco's call.",
+        "As we said on our second quarter earnings call, orders are strong.",
+        "Following our second quarter 2027 earnings call in May, we met many investors.",
+        "Our fourth quarter 2027 earnings conference call will be held in three months.",
+        "Welcome to everyone who listened to the second quarter 2027 webcast.",
+        "Welcome to our call, which we compare with our second quarter 2027 earnings call.",
+        "The replay of the second quarter call is on our site.",
+        "Welcome to the second quarter call. We will also speak of the third quarter.",
+        "Welcome to Chipco's Q2 2027 results.",
+    ],
+)
+@pytest.mark.parametrize("own", ["", "Welcome to the third quarter 2027 earnings call. "])
+def test_a_quarter_that_is_not_clearly_the_calls_own_never_holds_it(words, own):
+    assert opened_with(f"{own}{words}").held is None
+    assert opened_with(f"{own}Hello.", f"{words} Hello.").held is None
+
+
 def test_only_the_first_two_speakers_say_which_quarter_the_call_is_about():
     other = "Compared with the second quarter of 2027, the call went well."
 
-    assert opened_with("Hello.", other).held is HoldReason.OTHER_QUARTER
+    assert opened_with("Hello.", other).doubt is Doubt.OTHER_QUARTER
     assert opened_with("Hello.", "Hello.", other) == USED
 
 
@@ -288,7 +313,7 @@ def test_only_the_first_two_speakers_say_which_quarter_the_call_is_about():
 def test_another_name_is_only_noted_when_the_company_may_count_in_its_own_way(release):
     words = "Welcome to the fourth quarter 2026 earnings call."
 
-    assert opened_with(words, release_text=release) == Verdict(None, HoldReason.OTHER_QUARTER)
+    assert opened_with(words, release_text=release) == Verdict(None, Doubt.OTHER_QUARTER)
 
 
 # --- A text stored for another call ---
@@ -339,6 +364,27 @@ def test_a_text_that_names_one_of_two_companies_is_held_only_for_the_other(words
     found = judge([mine, theirs], [mine, theirs])
 
     assert [v.held for v in found] == [None, HoldReason.STORED_ELSEWHERE]
+
+
+@pytest.mark.parametrize(
+    ("words", "right_is_held", "wrong_is_held"),
+    [
+        ("Welcome to the third quarter 2027 earnings call.", False, True),
+        ("Welcome to the third quarter 2027 call. The second quarter was good.", False, True),
+        # Named later on only, and with the year before beside it.
+        ("Hello. Revenue of the third quarter rose from the third quarter of 2026.", False, True),
+        ("Hello.", True, True),
+        # Neither: the call is of a year that no label has.
+        ("Welcome to the third quarter 2025 earnings call.", True, True),
+    ],
+)
+def test_of_two_quarters_with_one_text_the_one_it_names_wins(words, right_is_held, wrong_is_held):
+    right = of(*whole("one", words), release_text=None)
+    wrong = other(*whole("one", words), release_text=None)
+
+    found = judge([right, wrong], [right, wrong])
+
+    assert [v.held is HoldReason.STORED_ELSEWHERE for v in found] == [right_is_held, wrong_is_held]
 
 
 def test_a_text_that_names_both_companies_is_held_for_both():

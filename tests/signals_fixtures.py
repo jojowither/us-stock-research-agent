@@ -56,7 +56,8 @@ def as_before_the_logs(conn: psycopg.Connection) -> None:
             cik, fiscal_quarter, reading FROM earnings.release_reading_log
             ORDER BY cik, fiscal_quarter, read_at DESC;
         DROP TABLE earnings.call_reading_log, earnings.release_reading_log,
-            earnings.source_history, earnings.transcript_verdicts CASCADE;
+            earnings.source_history, earnings.transcript_verdicts,
+            earnings.transcript_doubts CASCADE;
         DROP FUNCTION earnings.refuse_change;
         DROP FUNCTION earnings.keep_version CASCADE;
         ALTER TABLE earnings.eps_results DROP COLUMN fetched_at;

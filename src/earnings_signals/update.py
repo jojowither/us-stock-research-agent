@@ -296,6 +296,11 @@ def _describe(
     found = ""
     if check is not None and call.has_transcript:
         found = f"; {_found(announced_at, check[1])}"
+        doubt = store.doubted_transcripts(conn, [call.ticker]).get(
+            (call.ticker, call.fiscal_quarter)
+        )
+        if doubt is not None:
+            found += f"; used, but look at the transcript: {in_words(doubt)}"
     return f"{call.ticker} {call.fiscal_quarter}: {state}{found}"
 
 

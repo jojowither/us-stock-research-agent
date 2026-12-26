@@ -1,7 +1,7 @@
 """Read and unread Earnings Calls with everything stored around them, for each list the API serves.
 Read from Postgres, without calling a model."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -17,7 +17,7 @@ from earnings_signals.call_state import (
 )
 from earnings_signals.calls import Announcement, FiscalQuarter, next_quarter, previous_quarter
 from earnings_signals.groups import Group, group_of, industry_of
-from earnings_signals.held_transcript import WHAT, WHY, HoldReason
+from earnings_signals.held_transcript import WHAT, WHY, Doubt, HoldReason
 from earnings_signals.published import PublishedNumbers, published_numbers
 from earnings_signals.reading_log import (
     RESTS_ON_A_HELD_ONE,
@@ -65,6 +65,20 @@ class ReadingRecord(BaseModel):
     )
 
 
+class TranscriptDoubt(BaseModel):
+    """What speaks against a call's transcript that is used all the same."""
+
+    reason: HoldReason | Doubt
+    what: str = Field(description="What may be wrong with it, to stand after a colon.")
+    why: str = Field(description="How that shows.")
+
+
+DOUBT = (
+    "Set when the call's transcript is used although something speaks against it: too little to "
+    "hold it, or found only since it was judged, which stands from 2027 on."
+)
+
+
 class ReadCall(BaseModel):
     """One Earnings Call with its Call Reading and Caution Score."""
 
@@ -93,6 +107,7 @@ class ReadCall(BaseModel):
     model: str
     instructions_hash: str = Field(description="Changes with the reading instructions.")
     record: ReadingRecord
+    doubt: TranscriptDoubt | None = Field(description=DOUBT)
 
 
 class Hold(BaseModel):
@@ -171,6 +186,7 @@ class ListedCall(BaseModel):
         "null when that quarter has no readable Call Reading."
     )
     next_flagged: bool | None = Field(description="Null when `next_score` is.")
+    doubt: TranscriptDoubt | None = Field(description=DOUBT)
     transcript_requests: TranscriptRequests
     published: PublishedNumbers
     release: ReleaseNumbers
@@ -196,6 +212,8 @@ class StoredReadings:
     # one before it held.
     held: dict[store.CallKey, HoldReason]
     held_previous: dict[store.CallKey, HoldReason]
+    # The calls whose transcript is used although something speaks against it.
+    doubted: dict[store.CallKey, TranscriptDoubt]
 
 
 def find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReadings:
@@ -223,7 +241,11 @@ def find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReading
         and reading.held is not None
         and key not in held
     }
-    found = StoredReadings([], chosen, rows, [], {}, set(), held, held_previous)
+    doubted = {
+        key: TranscriptDoubt(reason=reason, what=WHAT[reason], why=WHY[reason])
+        for key, reason in store.doubted_transcripts(conn, tickers).items()
+    }
+    found = StoredReadings([], chosen, rows, [], {}, set(), held, held_previous, doubted)
     for row in rows:
         found.newest.setdefault(row.ticker, row)
         if row.announced_at is not None:
@@ -234,7 +256,7 @@ def find_readings(conn: psycopg.Connection, tickers: list[str]) -> StoredReading
         if reading.reading is None:
             found.unreadable.append(row.ticker)
         else:
-            found.calls.append(_read_call(row, reading, reading.reading))
+            found.calls.append(_read_call(row, reading, reading.reading, doubted))
     return found
 
 
@@ -307,6 +329,7 @@ def listed_calls(
                 previous_flagged=None if previous is None else previous.flagged,
                 next_score=None if following is None else following.caution_score,
                 next_flagged=None if following is None else following.flagged,
+                doubt=found.doubted.get((ticker, quarter)),
                 transcript_requests=transcript_requests(history, quarter),
                 published=published,
                 release=company.release_numbers(
@@ -391,7 +414,10 @@ def call_in_time(call: ReadCall, published: PublishedNumbers) -> bool | None:
 
 
 def _read_call(
-    row: store.QuarterRow, chosen: ChosenReading[CallReading], reading: CallReading
+    row: store.QuarterRow,
+    chosen: ChosenReading[CallReading],
+    reading: CallReading,
+    doubted: Mapping[store.CallKey, TranscriptDoubt],
 ) -> ReadCall:
     # The Company's current ticker; the reading keeps the one it was made under.
     ticker = row.ticker
@@ -417,6 +443,7 @@ def _read_call(
         read_at=chosen.read_at,
         model=reading.model,
         instructions_hash=reading.instructions_hash,
+        doubt=doubted.get((ticker, row.fiscal_quarter)),
         record=ReadingRecord(
             standing=chosen.standing,
             readings_made=chosen.made,

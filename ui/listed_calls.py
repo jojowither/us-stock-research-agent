@@ -133,6 +133,8 @@ class ListedCall:
     state: str
     # The transcript that keeps the call from having a score, if one does.
     hold: Hold | None
+    # What speaks against its transcript, which is used all the same.
+    doubt: str | None
     # None unless the state is READ.
     reading: Reading | None
     # None when the previous fiscal quarter is not read.
@@ -190,6 +192,10 @@ def parse_hold(body: dict[str, Any] | None) -> Hold | None:
     return Hold(str(body["fiscal_quarter"]), str(body["what"]), str(body["why"]))
 
 
+def parse_doubt(body: dict[str, Any] | None) -> str | None:
+    return None if body is None else f"{body['what']}, as {body['why']}"
+
+
 def parse_record(body: dict[str, Any]) -> Record:
     return Record(
         standing=str(body["standing"]),
@@ -245,6 +251,7 @@ def parse_listed_call(body: dict[str, Any]) -> ListedCall:
         announced_at=in_new_york(body["announced_at"]),
         state=str(body["state"]),
         hold=parse_hold(body["hold"]),
+        doubt=parse_doubt(body["doubt"]),
         reading=parse_reading(body) if body["state"] == READ else None,
         previous_score=body["previous_score"],
         published=parse_published(body["published"]),
