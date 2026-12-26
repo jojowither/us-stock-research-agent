@@ -3,6 +3,7 @@ import { Answered } from "./Answered";
 import type { StoryLinks } from "./CallLink";
 import { addressOf, useChoices } from "./choices";
 import { ComingStrip } from "./coming/ComingStrip";
+import { FreshnessNotice } from "./FreshnessNotice";
 import { goTo } from "./goTo";
 import { FlaggedStrip } from "./lead/FlaggedStrip";
 import { LeadStory } from "./lead/LeadStory";
@@ -46,6 +47,7 @@ export function App() {
   return (
     <>
       <Masthead page="calls" />
+      <FreshnessNotice />
       <main>
         {/* The lead story brings the page's heading; without one the page still has its own. */}
         {(!lead || lead.state === "none") && <h1 className="unseen">Earnings signals</h1>}

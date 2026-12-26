@@ -55,7 +55,7 @@ export function shownCalls(listing: LatestCalls, choices: Choices): ListedCall[]
     (call) =>
       (industry === null || call.industry === industry) &&
       (since === null || (call.announced_at !== null && newYorkDate(call.announced_at) >= since)) &&
-      // The other lists hold read calls only.
+      // The other lists hold read calls, and those that a held transcript keeps from being read.
       (!unreadOnly || listing.quarters !== "newest" || isUnread(call)) &&
       (call.ticker.toLowerCase().includes(search) || call.name.toLowerCase().includes(search)),
   );

@@ -71,6 +71,8 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
         "release_guidance": "maintained",
         "earlier_outlook_asked": True,
         "state": "read",
+        "hold": None,
+        "doubt": None,
         "previous_score": None,
         "read_at": "2026-11-24T10:00:00Z",
         "in_time": False,
@@ -97,6 +99,7 @@ def listing(*calls: dict, unreadable: int = 0) -> dict:
         "flag_score": 2,
         "weights": {"guidance_cut": 3, "customer_delay": 2},
         "unreadable": unreadable,
+        "held": [],
         "calls": list(calls),
     }
 

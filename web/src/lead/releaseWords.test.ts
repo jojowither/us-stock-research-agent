@@ -137,7 +137,10 @@ test.each([
   ["gaap", "Alpha Vantage’s figure is the GAAP one."],
   ["non_gaap", "Alpha Vantage’s figure is the non-GAAP one."],
   ["both", "Alpha Vantage’s figure is the same as both."],
-  ["neither", "!Alpha Vantage’s figure is not one of these."],
+  [
+    "neither",
+    "!Alpha Vantage’s figure is not one of these, so it may not compare with the estimate.",
+  ],
   ["not_known", "Which of them Alpha Vantage gives is not known."],
 ] as const)("the source’s EPS stays first, and its basis is %s", (eps_basis, basis) => {
   const release = read({ eps_gaap: gaap, eps_non_gaap: nonGaap, eps_basis });
@@ -147,6 +150,15 @@ test.each([
     "The company’s own, as a model read them: GAAP -0.15, non-GAAP -0.12",
     basis,
   ]);
+});
+
+test("a figure only the model gives a basis is said to be one", () => {
+  const named = (names: ReleaseNumbers["eps_basis_not_stated"]) =>
+    words(epsLines(eps, read({ eps_gaap: gaap, eps_basis: "gaap", eps_basis_not_stated: names })));
+  expect(named(["eps_gaap"]).at(-1)).toBe(
+    "!The basis of the GAAP figure is the model’s word alone: the release does not state it.",
+  );
+  expect(named([]).at(-1)).toBe("Alpha Vantage’s figure is the GAAP one.");
 });
 
 test("without a reported figure and its estimate the page does not say why", () => {

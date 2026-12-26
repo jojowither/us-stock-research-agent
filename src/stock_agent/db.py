@@ -337,6 +337,8 @@ class DailyPrice:
     # Both None in rows stored before these were kept. The volume is in shares as traded.
     adjusted_open: Decimal | None = None
     volume: int | None = None
+    # How many shares one became on this day; None when the source names no split.
+    split_factor: Decimal | None = None
 
 
 def find_company(conn: psycopg.Connection, ticker: str) -> Company | None:
@@ -393,6 +395,14 @@ def newest_trading_days(conn: psycopg.Connection) -> list[StoredHistory]:
     return [StoredHistory(*row) for row in rows]
 
 
+def price_days(conn: psycopg.Connection, cik: int) -> list[date]:
+    """The days the Company has a price of, oldest first."""
+    rows = conn.execute(
+        "SELECT trading_day FROM share_prices WHERE cik = %s ORDER BY trading_day", (cik,)
+    ).fetchall()
+    return [day for (day,) in rows]
+
+
 def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPrice]) -> None:
     """Replace one Company's prices in a single transaction: a new split or dividend restates
     every earlier Adjusted Close, so old rows are never kept beside new ones."""
@@ -401,8 +411,9 @@ def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPric
         with conn.cursor() as cursor:
             cursor.executemany(
                 "INSERT INTO share_prices"
-                " (cik, trading_day, share_price, adjusted_close, adjusted_open, volume)"
-                " VALUES (%s, %s, %s, %s, %s, %s)",
+                " (cik, trading_day, share_price, adjusted_close, adjusted_open, volume,"
+                " split_factor)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s)",
                 [
                     (
                         cik,
@@ -411,6 +422,7 @@ def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPric
                         p.adjusted_close,
                         p.adjusted_open,
                         p.volume,
+                        p.split_factor,
                     )
                     for p in prices
                 ],

@@ -578,6 +578,306 @@ def test_a_recast_with_statements_long_after_the_10_q_is_not_the_release(
     assert chosen(empty_database) == letter
 
 
+def add_unlabelled(
+    sec, filed: str, words: str, *, form: str = "8-K", items: str = "7.01,9.01", **release
+) -> str:
+    """An 8-K without Item 2.02, or an amendment, with one Exhibit 99.1 unless told otherwise."""
+    accession = sec.add_release(AMD, filed, words, **release)
+    sec.companies[AMD][1][-1].update(form=form, items=items)
+    return accession
+
+
+THIRD = "AMD Reports Third Quarter Results. The quarter ended September 30, 2026."
+
+
+@pytest.mark.parametrize(
+    ("form", "items"), [("8-K", "7.01,9.01"), ("8-K/A", "9.01"), ("8-K/A", "2.02,9.01")]
+)
+def test_a_release_under_another_item_or_in_an_amendment_is_found(
+    ingest, empty_database, sec, amd, capsys, form, items
+):
+    release = add_unlabelled(sec, "2026-11-05", THIRD, form=form, items=items)
+    sec.add_filing(AMD, "10-Q", "2026-11-05", report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    row = stored(empty_database, "AMD")["2026Q3"]
+    assert row.accession_number == release
+    assert row.announced_at == datetime(2026, 11, 5, 21, 20, 15, tzinfo=UTC)
+    assert row.release_text.startswith(THIRD)
+    sec.requests.clear()
+    capsys.readouterr()
+
+    assert ingest("AMD") == 0
+
+    # Named on every run, so that a person can look at it.
+    named = f"2026Q3 (from {form} {release} of 2026-11-05, announced 2026-11-05 16:20 ET)"
+    assert f"already had {named}, 2025Q4 (" in capsys.readouterr().out
+    assert not [url for url in sec.requests if release.replace("-", "") in url]
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "AMD Holding Ltd Reports Third Quarter of Fiscal Year 2026</p><p>Financial Results",
+        # The Company describes itself at length between its name and the verb.
+        "Another good quarter</p><p>AMD (Nasdaq: AMD), a maker of quiet, frugal and sturdy chips "
+        "for the next generation of kettles, lawn mowers, garden lamps, weather stations and "
+        "model railways, sold in more than ninety countries and made in four of them, today "
+        "reported financial results for the third quarter",
+        "FOR IMMEDIATE RELEASE</p><p>BOSTON, November 5, 2026 – AMD today announced its "
+        "unaudited results of operations for the three months and quarter",
+    ],
+    ids=["title over two lines", "long description", "dateline"],
+)
+def test_the_companys_report_of_its_results_is_known_however_it_is_laid_out(
+    ingest, empty_database, sec, amd, opening
+):
+    release = add_unlabelled(sec, "2026-11-05", f"{opening}, ended September 30, 2026.")
+    sec.add_filing(AMD, "10-Q", "2026-11-05", report="2026-09-30")
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == release
+
+
+def test_a_release_under_another_item_does_not_wait_for_the_10_q(
+    ingest, empty_database, sec, amd, capsys
+):
+    add_unlabelled(sec, "2026-10-20", "AMD appoints a director.", statements=False)
+
+    assert ingest("AMD") == 0
+
+    # An 8-K about something else is no sign of results, not even of preliminary ones.
+    assert "2026Q3" not in capsys.readouterr().out
+    release = add_unlabelled(sec, "2026-11-05", THIRD)
+
+    assert ingest("AMD") == 0
+
+    row = stored(empty_database, "AMD")["2026Q3"]
+    assert (row.accession_number, row.period_end) == (release, date(2026, 9, 30))
+
+
+def test_a_stored_10_q_date_gives_way_to_the_release_under_another_item(
+    ingest, empty_database, sec, amd
+):
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-11-06", report="2026-09-30")
+    ingest("AMD")
+    assert chosen(empty_database) == ten_q
+    release = add_unlabelled(sec, "2026-11-05", THIRD)
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == release
+
+
+@pytest.mark.parametrize("statements", [True, False])
+@pytest.mark.parametrize("filed", ["2026-11-04", "2026-11-05"])
+def test_an_amendment_beside_the_original_release_changes_nothing(
+    ingest, empty_database, sec, amd, filed, statements
+):
+    if filed < "2026-11-05":
+        add_unlabelled(sec, filed, THIRD, form="8-K/A", items="2.02,9.01")
+    original = sec.add_release(AMD, "2026-11-05", "We made 9.", statements=statements)
+    if filed == "2026-11-05":
+        add_unlabelled(sec, filed, THIRD, form="8-K/A", items="2.02,9.01")
+    sec.add_filing(AMD, "10-Q", "2026-11-06", report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    assert chosen(empty_database) == original
+
+
+def test_the_original_release_replaces_one_stored_from_another_item(
+    ingest, empty_database, sec, amd
+):
+    add_unlabelled(sec, "2026-11-04", THIRD)
+    ingest("AMD")
+    original = sec.add_release(AMD, "2026-11-05", "We made 9.")
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == original
+
+
+def test_the_earlier_of_two_such_releases_gives_the_time(ingest, empty_database, sec, amd):
+    first = add_unlabelled(sec, "2026-11-03", THIRD)
+    add_unlabelled(sec, "2026-11-04", THIRD, form="8-K/A", items="2.02,9.01")
+    sec.add_filing(AMD, "10-Q", "2026-11-05", report="2026-09-30")
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == first
+
+
+NOT_ITS_RESULTS = "Exhibit 99 does not open as a report of its results"
+
+
+@pytest.mark.parametrize(
+    ("words", "reason"),
+    [
+        # What the 8-K of a merger attaches: the bought company's statements, and the news.
+        (
+            "Report of Independent Auditors. We have audited the balance sheets of Boltworks "
+            "as of September 30, 2026, and the results of its operations for the year.",
+            NOT_ITS_RESULTS,
+        ),
+        ("Boltworks Reports Third Quarter Results. September 30, 2026.", NOT_ITS_RESULTS),
+        *(
+            (f"{words} September 30, 2026.", NOT_ITS_RESULTS)
+            for words in (
+                "Boltworks, an AMD Company, Reports Third Quarter Results.",
+                "Boltworks, an AMD Company, Reports Third Quarter Results.</p><p>AMD today "
+                "reported third quarter results.",
+                "Boltworks, now part of AMD, reports third quarter results.",
+                "AMD Finance Trust reports third quarter results.",
+                "AMD today released the results of Boltworks for the third quarter.",
+                "AMD today announced third quarter results of its new unit Boltworks.",
+                "AMD today announced third quarter results from Boltworks.",
+                "AMD Announces Date of Third Quarter Results.",
+                "AMD Reports Restated Third Quarter Results.",
+                "AMD Reports Results.",
+            )
+        ),
+        *(
+            (
+                f"AMD Announces {word} Third Quarter Results. September 30, 2026.</p>"
+                "<p>AMD today announced third quarter results.",
+                "Exhibit 99 holds only preliminary results",
+            )
+            for word in ("Expected", "Anticipated", "Estimated")
+        ),
+        (
+            "AMD Announces Its Merger with Boltworks, Which Had Record Third "
+            "Quarter Results. September 30, 2026.",
+            NOT_ITS_RESULTS,
+        ),
+        (
+            "AMD unaudited pro forma combined statements for the quarter ended "
+            "September 30, 2026, which show the results of the merger.",
+            NOT_ITS_RESULTS,
+        ),
+        (
+            "AMD Reports Preliminary Third Quarter Results. September 30, 2026.",
+            "Exhibit 99 holds only preliminary results",
+        ),
+        (
+            "AMD Reports Second Quarter Results. June 30, 2026, June 30, 2026, and an outlook "
+            "for September 30, 2026.",
+            "Exhibit 99 is about another quarter",
+        ),
+        (
+            "AMD Reports Fourth Quarter Results. December 31, 2026, December 31, 2026, and "
+            "September 30, 2026.",
+            "Exhibit 99 is about another quarter",
+        ),
+        ("AMD Reports Third Quarter Results.", "Exhibit 99 is about another quarter"),
+    ],
+)
+def test_an_8_k_with_statements_that_are_not_the_quarters_results_is_refused(
+    ingest, empty_database, sec, amd, capsys, words, reason
+):
+    other = add_unlabelled(sec, "2026-11-04", words, items="2.01,9.01")
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-11-06", report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    assert chosen(empty_database) == ten_q
+    note = f"2026Q3 (no release, dated by its 10-Q; looked at 8-K {other} of 2026-11-04: {reason})"
+    assert note in capsys.readouterr().out
+
+
+def test_statements_of_a_bought_company_beside_news_of_results_are_refused(
+    ingest, empty_database, sec, amd, capsys
+):
+    documents = {
+        "a.htm": ("EX-99.1", exhibit(THIRD, statements=False)),
+        "b.htm": ("EX-99.2", exhibit("Boltworks, September 30, 2026.")),
+        "c.htm": ("EX-99.3", exhibit("Slides.", statements=False)),
+    }
+    add_unlabelled(sec, "2026-11-04", "", documents=documents)
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-11-06", report="2026-09-30")
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == ten_q
+    # The exhibit that came closest says why.
+    assert f"2026-11-04: {NOT_ITS_RESULTS})" in capsys.readouterr().out
+
+
+def test_the_report_names_each_filing_near_a_quarter_without_a_release(ingest, sec, amd, capsys):
+    outlook = sec.add_release(AMD, "2026-10-12", "We expect about 9.", statements=False)
+    empty = add_unlabelled(sec, "2026-10-20", "", items="5.02", documents={})
+    director = add_unlabelled(sec, "2026-10-21", "A director.", statements=False)
+    sec.add_filing(AMD, "10-Q", "2026-11-06", report="2026-09-30")
+    late = add_unlabelled(sec, "2026-11-09", THIRD, form="8-K/A")
+    add_unlabelled(sec, "2026-12-15", "Long after.", statements=False)
+    sec.add_release(AMD, "2026-12-16", "We expect 10 next.", statements=False)
+
+    for _ in range(2):  # Also when the quarter is already stored.
+        assert ingest("AMD") == 0
+
+        assert (
+            "2026Q3 (no release, dated by its 10-Q; "
+            f"looked at 8-K {outlook} of 2026-10-12: Exhibit 99 holds no financial statements, "
+            f"8-K {empty} of 2026-10-20: no readable Exhibit 99, "
+            f"8-K {director} of 2026-10-21: Exhibit 99 holds no financial statements, "
+            f"8-K/A {late} of 2026-11-09: filed after the 10-Q)"
+        ) in capsys.readouterr().out
+
+
+def test_a_release_accepted_the_same_day_after_the_10_q_is_found(ingest, empty_database, sec, amd):
+    sec.add_filing(AMD, "10-Q", "2026-11-05", report="2026-09-30")
+    # Accepted after 17:30, so the SEC gives it the next day's date.
+    release = add_unlabelled(sec, "2026-11-06", THIRD, accepted="2026-11-05 17:45:00")
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == release
+
+
+@pytest.mark.parametrize("ten_q", [True, False])
+def test_an_amendment_with_the_exhibit_the_original_lacked_keeps_the_originals_time(
+    ingest, empty_database, sec, amd, capsys, ten_q
+):
+    sec.add_release(AMD, "2026-10-12", documents={}, accepted="2026-10-12 08:00:00")
+    sec.add_release(AMD, "2026-10-28", documents={}, accepted="2026-10-28 16:05:00")
+    amendment = add_unlabelled(sec, "2026-10-30", THIRD, form="8-K/A", items="2.02,9.01")
+    sec.add_release(AMD, "2026-11-02", documents={})
+    if ten_q:
+        sec.add_filing(AMD, "10-Q", "2026-11-06", report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    row = stored(empty_database, "AMD")["2026Q3"]
+    assert row.accession_number == amendment
+    assert row.announced_at == datetime(2026, 10, 28, 20, 5, tzinfo=UTC)
+    named = f"8-K/A {amendment} of 2026-10-30, announced 2026-10-28 16:05 ET"
+    assert named in capsys.readouterr().out
+
+
+def test_an_8_k_that_amends_nothing_keeps_its_own_time(ingest, empty_database, sec, amd):
+    sec.add_release(AMD, "2026-10-28", documents={})
+    add_unlabelled(sec, "2026-10-30", THIRD)
+
+    ingest("AMD")
+
+    row = stored(empty_database, "AMD")["2026Q3"]
+    assert row.announced_at == datetime(2026, 10, 30, 20, 20, 15, tzinfo=UTC)
+
+
+def test_an_other_filing_the_sec_does_not_serve_is_one_line(ingest, sec, amd, capsys):
+    other = add_unlabelled(sec, "2026-11-04", THIRD)
+    sec.add_filing(AMD, "10-Q", "2026-11-06", report="2026-09-30")
+    sec.serve(f"{sec.folder(AMD, other)}{other}-index.htm", "busy", status=503)
+
+    assert ingest("AMD") == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-announcements: AMD: 2026Q3: the SEC answered 503 Service Unavailable\n"
+    )
+
+
 def test_a_table_left_open_and_a_hidden_paragraph_left_open_lose_no_text():
     html = (
         '<p style="display:none">Hidden<p>Shown.'
@@ -1020,3 +1320,51 @@ def test_requests_to_the_sec_are_spaced(empty_database, sec, monkeypatch):
 
     assert len(waits) == len(sec.requests) - 1
     assert max(waits) > 0.1
+
+
+def looks(database: str) -> dict[str, datetime]:
+    with psycopg.connect(database) as conn:
+        return store.last_looks(conn)
+
+
+def test_a_look_is_kept_also_when_nothing_was_new(ingest, empty_database):
+    before = datetime.now(UTC)
+    assert ingest("NVDA") == 0
+    first = looks(empty_database)["NVDA"]
+    assert before <= first <= datetime.now(UTC)
+
+    assert ingest("NVDA") == 0
+
+    assert looks(empty_database)["NVDA"] > first
+
+
+def test_a_company_that_failed_was_not_looked_at_and_the_others_were(ingest, empty_database, sec):
+    sec.add_company(AMD, "AMD")  # Without any Filing.
+
+    assert ingest("AMD", "NVDA") == 1
+
+    assert list(looks(empty_database)) == ["NVDA"]
+
+
+def test_a_company_with_a_release_that_failed_was_not_looked_at(
+    ingest, empty_database, monkeypatch
+):
+    def refuse(conn, cik, announcement):
+        conn.execute("SELECT 1/0")
+
+    monkeypatch.setattr(store, "save_announcement", refuse)
+
+    assert ingest("NVDA") == 1
+
+    assert looks(empty_database) == {}
+
+
+def test_a_look_the_database_refuses_is_one_line(ingest, monkeypatch, capsys):
+    monkeypatch.setattr(store, "save_look", lambda conn, cik, at: conn.execute("SELECT 1/0"))
+
+    assert ingest("NVDA") == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-announcements: NVDA: the database could not record that it was looked at "
+        "(division by zero)\n"
+    )

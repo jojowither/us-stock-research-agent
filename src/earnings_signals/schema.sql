@@ -109,14 +109,142 @@ CREATE TABLE IF NOT EXISTS earnings.release_reading_log (
     PRIMARY KEY (cik, fiscal_quarter, read_at)
 );
 
--- The logs prove when a signal existed, so the database itself refuses to change them, whoever
--- asks. This stops a mistake, not an owner who drops the trigger first.
+-- Every value a source ever gave for a transcript, an announcement or an EPS result: one that
+-- changed adds a row, the same one again adds nothing. Filled by triggers, so that nothing that
+-- writes to the three tables can forget it.
+CREATE TABLE IF NOT EXISTS earnings.source_history (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source text NOT NULL,
+    cik bigint NOT NULL REFERENCES companies (cik),
+    -- The fiscal quarter, or the period end of an EPS result.
+    item text NOT NULL,
+    -- Null when the row was removed.
+    value jsonb,
+    value_md5 text GENERATED ALWAYS AS (md5(value::text)) STORED,
+    -- When the source gave it; null when that was not kept.
+    fetched_at timestamptz,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS source_history_item ON earnings.source_history (source, cik, item, id);
+
+-- What held_transcript.py said of each version of a transcript. A newer rule can judge it again; see
+-- VERDICTS_STAND_FROM there. The newest row of a version counts, and one without any is not usable.
+CREATE TABLE IF NOT EXISTS earnings.transcript_verdicts (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    history_id bigint NOT NULL REFERENCES earnings.source_history (id),
+    rule integer NOT NULL,
+    -- The day this version of the rule came.
+    rule_since date NOT NULL,
+    -- Why the transcript is held; null for one to use.
+    held text,
+    judged_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS transcript_verdicts_version
+    ON earnings.transcript_verdicts (history_id, id);
+
+-- What speaks against a version that is used, by the present rule. It only names a call and decides
+-- nothing, so unlike a verdict it is replaced.
+CREATE TABLE IF NOT EXISTS earnings.transcript_doubts (
+    history_id bigint PRIMARY KEY REFERENCES earnings.source_history (id),
+    rule integer NOT NULL,
+    doubt text
+);
+
+-- Every version of every transcript, and whether it is held.
+CREATE OR REPLACE VIEW earnings.transcript_versions AS
+SELECT h.id, h.cik, h.item AS fiscal_quarter, h.value -> 'turns' AS turns,
+       coalesce(h.fetched_at, h.recorded_at) AS since, verdict.rule,
+       CASE
+           -- The source had none, or the row was removed.
+           WHEN coalesce(h.value -> 'turns', '[]') = '[]' THEN NULL
+           WHEN verdict.id IS NULL THEN 'not_checked'
+           ELSE verdict.held
+       END AS held
+FROM earnings.source_history h
+LEFT JOIN LATERAL (
+    SELECT id, rule, held FROM earnings.transcript_verdicts
+    WHERE history_id = h.id ORDER BY id DESC LIMIT 1
+) verdict ON true
+WHERE h.source = 'transcripts';
+
+-- What may be asked of the transcripts stored now: `usable` says whether there is one that is not
+-- held. Queries read this and not the table, so that none can forget the hold.
+CREATE OR REPLACE VIEW earnings.checked_transcripts AS
+SELECT t.cik, t.fiscal_quarter, t.turns, t.fetched_at, version.id AS history_id, version.held,
+       t.turns <> '[]' AND version.held IS NULL AS usable
+FROM earnings.transcripts t
+-- The trigger below stores a version with every transcript.
+CROSS JOIN LATERAL (
+    SELECT id, held FROM earnings.transcript_versions
+    WHERE cik = t.cik AND fiscal_quarter = t.fiscal_quarter ORDER BY id DESC LIMIT 1
+) version;
+
+-- The arguments: the column that names the item, then those that make up the value.
+CREATE OR REPLACE FUNCTION earnings.keep_version() RETURNS trigger
+-- A time is written into the value in the session's time zone, and must not differ by it.
+LANGUAGE plpgsql SET timezone = 'UTC' AS $body$
+DECLARE
+    stored jsonb := to_jsonb(CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END);
+    given jsonb;
+    kept jsonb;
+BEGIN
+    IF TG_OP <> 'DELETE' THEN
+        SELECT jsonb_object_agg(name, stored -> name) INTO given
+        FROM unnest(TG_ARGV[1:]) AS name;
+    END IF;
+    SELECT value INTO kept FROM earnings.source_history
+    WHERE source = TG_TABLE_NAME AND cik = (stored ->> 'cik')::bigint
+        AND item = stored ->> TG_ARGV[0]
+    ORDER BY id DESC LIMIT 1;
+    IF given IS DISTINCT FROM kept THEN
+        INSERT INTO earnings.source_history (source, cik, item, value, fetched_at)
+        VALUES (
+            TG_TABLE_NAME, (stored ->> 'cik')::bigint, stored ->> TG_ARGV[0], given,
+            CASE WHEN given IS NOT NULL THEN (stored ->> 'fetched_at')::timestamptz END
+        );
+    END IF;
+    RETURN NULL;
+END
+$body$;
+
+DO $$
+DECLARE
+    kept record;
+BEGIN
+    FOR kept IN SELECT * FROM (VALUES
+        ('transcripts', 'fiscal_quarter', '{turns}'::text[]),
+        ('announcements', 'fiscal_quarter',
+         '{period_end,announced_at,accession_number,release_text}'),
+        ('eps_results', 'period_end',
+         '{reported_on,report_time,reported_eps,estimated_eps}')
+    ) AS source (name, item, columns) LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_trigger
+            WHERE tgrelid = ('earnings.' || kept.name)::regclass AND tgname = 'keeps_versions'
+        ) THEN
+            EXECUTE format(
+                'CREATE TRIGGER keeps_versions AFTER INSERT OR UPDATE OR DELETE ON earnings.%I '
+                'FOR EACH ROW EXECUTE FUNCTION earnings.keep_version(%s)',
+                kept.name,
+                (SELECT string_agg(quote_literal(name), ', ')
+                 FROM unnest(kept.item || kept.columns) AS name)
+            );
+            -- The rows from before the trigger pass through it, unchanged.
+            EXECUTE format('UPDATE earnings.%I SET cik = cik', kept.name);
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- The logs prove when a signal existed, and the history what a source sent, so the database itself
+-- refuses to change them, whoever asks. This stops a mistake, not an owner who drops the trigger first.
 DO $$
 DECLARE
     log regclass;
 BEGIN
     FOREACH log IN ARRAY ARRAY[
-        'earnings.call_reading_log', 'earnings.release_reading_log'
+        'earnings.call_reading_log', 'earnings.release_reading_log',
+        'earnings.source_history', 'earnings.transcript_verdicts'
     ]::regclass[] LOOP
         IF NOT EXISTS (
             SELECT FROM pg_trigger WHERE tgrelid = log AND tgname = 'only_adds_rows'
@@ -199,4 +327,18 @@ CREATE TABLE IF NOT EXISTS earnings.hand_checks (
     missed integer NOT NULL,
     checked_at timestamptz NOT NULL,
     PRIMARY KEY (model, instructions_hash)
+);
+
+-- When the SEC was last asked for each Company's announcements and all it had was stored, also when
+-- there was nothing new: the announcements themselves do not show that anybody looked.
+CREATE TABLE IF NOT EXISTS earnings.announcement_looks (
+    cik bigint PRIMARY KEY REFERENCES companies (cik),
+    looked_for_at timestamptz NOT NULL
+);
+
+-- How far into the source history signals-update has listed the changes, so that the next run lists
+-- those since then, whichever command stored them.
+CREATE TABLE IF NOT EXISTS earnings.listed_changes (
+    listed_at timestamptz PRIMARY KEY,
+    until_id bigint NOT NULL
 );

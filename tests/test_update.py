@@ -4,7 +4,8 @@ numbers are made up."""
 # The imported fixtures are used by name only.
 # ruff: noqa: F401, F811
 
-from datetime import UTC, datetime, timedelta
+import re
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -13,7 +14,7 @@ import pytest
 from conftest import TEST_DATABASE_URL
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import FunctionModel
-from signals_fixtures import as_before_the_logs, change_log
+from signals_fixtures import OTHER_CALL, as_before_the_logs, change_log
 from test_announcement_ingestion import AMD, NVDA, FakeSec, sec
 from test_call_ingestion import (
     KEY,
@@ -21,12 +22,14 @@ from test_call_ingestion import (
     message,
     no_transcript,
     source,
+    transcript_answer,
 )
 from test_reading import FakeGemini, found
 from test_release_reader import figures
 
 from earnings_signals import store, update
 from earnings_signals.calls import Announcement
+from earnings_signals.held_transcript import Doubt, Verdict
 from earnings_signals.reading import reader
 from earnings_signals.readings import chosen_call_readings, chosen_release_readings
 from earnings_signals.release_reader import release_reader
@@ -69,7 +72,7 @@ def backup_name(moment: datetime) -> str:
 def run(empty_database, sec, source, gemini, release_gemini, backups, monkeypatch):
     """Run the command with only NVDA and AMD in the groups."""
     listed = {"validation": ["NVDA", "AMD"], "watch": []}
-    for module in ("announcement_ingestion", "call_ingestion", "update"):
+    for module in ("announcement_ingestion", "call_ingestion", "freshness", "update"):
         monkeypatch.setattr(f"earnings_signals.{module}.companies", listed.__getitem__)
     sec.add_company(AMD, "AMD")
     sec.add_filing(AMD, "10-Q", "2026-08-05", report="2026-06-30")
@@ -338,6 +341,22 @@ def _rows(database: str) -> dict[str, list]:
                 "release_reading_log",
             )
         }
+
+
+def test_a_dry_run_before_the_transcripts_are_checked_says_so_and_changes_nothing(
+    run, sec, source, gemini, empty_database, capsys
+):
+    assert run() == 0
+    with psycopg.connect(empty_database) as conn:
+        as_before_the_logs(conn)
+    capsys.readouterr()
+
+    assert run("--dry-run") == 0
+
+    assert asked_nothing(sec, source, gemini)
+    assert "transcripts have yet to be checked" in capsys.readouterr().out
+    with psycopg.connect(empty_database) as conn:
+        assert not store.has_verdicts(conn)
 
 
 def test_a_dry_run_on_an_empty_database_creates_nothing(
@@ -631,7 +650,9 @@ def test_a_call_read_without_its_previous_one_says_so(run, sec, capsys):
     )
 
 
-def announce_new(database: str, cik: int, ticker: str, at: datetime) -> None:
+def announce_new(
+    database: str, cik: int, ticker: str, at: datetime, quarter: str = "2026Q4"
+) -> None:
     with psycopg.connect(database) as conn:
         store.apply_schema(conn)
         store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
@@ -640,7 +661,7 @@ def announce_new(database: str, cik: int, ticker: str, at: datetime) -> None:
             cik,
             Announcement(
                 ticker=ticker,
-                fiscal_quarter="2026Q4",
+                fiscal_quarter=quarter,
                 period_end=at.date() - timedelta(days=20),
                 announced_at=at,
                 accession_number=f"{cik:010d}-26-000099",
@@ -703,7 +724,7 @@ def test_a_backup_is_made_before_the_other_work_when_the_newest_is_too_old(
 
     assert sec.requests
     captured = capsys.readouterr()
-    assert captured.out.startswith("Backed up 13 tables, ")
+    assert re.match(r"Backed up \d+ tables, ", captured.out)
     # The stand-in, of the same day.
     assert captured.err == (
         f"signals-update: old backups that cannot be read were kept: {backup_name(NOW)}\n"
@@ -777,3 +798,175 @@ def test_a_backup_dated_in_the_future_does_not_stand_in_for_todays(run, backups,
     assert capsys.readouterr().err == (
         f"signals-update: ignored, because dated in the future: {future}\n"
     )
+
+
+def readings_made(database: str) -> dict[str, int]:
+    with psycopg.connect(database) as conn:
+        return {
+            quarter: len(made)
+            for (_, quarter), made in store.call_reading_log(conn, ["NVDA"]).items()
+        }
+
+
+def test_a_transcript_held_after_it_was_used_has_the_next_call_read_again_once_each_time(
+    run, source, gemini, empty_database, monkeypatch, capsys
+):
+    source.answers["NVDA 2027Q2"] = transcript_answer("NVDA", "2027Q2", OTHER_CALL)
+    # As a version without the rule stored and read it.
+    with monkeypatch.context() as before:
+        before.setattr(store, "RULE", 0)
+        before.setattr(store, "RULES", {0: date(2026, 12, 25)})
+        before.setattr(store, "judge", lambda texts, _: [Verdict(None)] * len(texts))
+        assert run() == 0
+    assert readings_made(empty_database) == {"2027Q2": 1, "2027Q3": 1}
+
+    held_at = NOW + timedelta(hours=1)
+    assert run(now=held_at) == 0
+
+    [again] = gemini.requests
+    assert "2027Q3" in again
+    assert OTHER_CALL not in again
+    assert reading_times(empty_database)["2027Q3"] == held_at
+
+    # The right one is still missing, and nothing is paid for.
+    assert run(now=NOW + timedelta(hours=2)) == 0
+    assert gemini.requests == []
+
+    source.answers.clear()
+    right = NOW + timedelta(days=3)
+    assert run(now=right) == 0
+    assert "NVDA 2027Q2" in source.asked
+    assert len(gemini.requests) == 2
+    assert reading_times(empty_database) == {"2027Q2": right, "2027Q3": right}
+
+    assert run(now=right + timedelta(hours=1)) == 0
+    assert gemini.requests == []
+    # Nothing was overwritten.
+    assert readings_made(empty_database) == {"2027Q2": 2, "2027Q3": 3}
+
+
+def test_a_right_transcript_that_comes_in_the_run_that_finds_the_hold_costs_one_reading(
+    run, source, gemini, empty_database, monkeypatch
+):
+    source.answers["NVDA 2027Q2"] = transcript_answer("NVDA", "2027Q2", OTHER_CALL)
+    with monkeypatch.context() as before:
+        before.setattr(store, "RULE", 0)
+        before.setattr(store, "RULES", {0: date(2026, 12, 25)})
+        before.setattr(store, "judge", lambda texts, _: [Verdict(None)] * len(texts))
+        assert run() == 0
+    source.answers.clear()
+
+    assert run(now=NOW + timedelta(days=3)) == 0
+
+    assert readings_made(empty_database) == {"2027Q2": 2, "2027Q3": 2}
+
+
+def test_a_new_call_says_that_its_transcript_is_used_but_doubtful(run, monkeypatch, capsys):
+    doubtful = Verdict(None, Doubt.NO_CLOSING_WORDS)
+    monkeypatch.setattr(store, "judge", lambda texts, _: [doubtful for _ in texts])
+
+    assert run() == 0
+
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("NVDA 2027Q3: read in time; ")
+    assert last.endswith(
+        "; used, but look at the transcript: the transcript may be cut off, as it has no closing "
+        "words at its end"
+    )
+
+
+def test_a_new_call_says_that_its_transcript_is_held_and_is_read_once_the_right_one_comes(
+    run, source, empty_database, capsys
+):
+    source.answers["NVDA 2027Q3"] = transcript_answer("NVDA", "2027Q3", OTHER_CALL)
+
+    assert run() == 0
+
+    out = capsys.readouterr().out
+    assert "; held and not used: NVDA 2027Q3 (the source sent another call's transcript" in out
+    assert out.splitlines()[-1] == (
+        "NVDA 2027Q3: held: the source sent another call's transcript, as it calls itself a "
+        f"post-earnings or follow-up call; the source is asked again; in time until {UNTIL}"
+    )
+    assert "2027Q3" not in reading_times(empty_database)
+
+    source.answers.clear()
+    assert run(now=NOW + timedelta(hours=3)) == 0
+    assert reading_times(empty_database)["2027Q3"] == NOW + timedelta(hours=3)
+
+
+def test_a_new_call_read_with_a_held_previous_transcript_says_so(run, source, empty_database):
+    source.answers["NVDA 2027Q2"] = transcript_answer("NVDA", "2027Q2", OTHER_CALL)
+    assert run() == 0
+    with psycopg.connect(empty_database) as conn:
+        change_log(
+            conn,
+            "UPDATE earnings.call_reading_log "
+            """SET reading = reading || '{"had_previous_call": true}'""",
+        )
+        [line] = update._new_calls(conn, NOW, NOW)
+
+    assert line.startswith(
+        "NVDA 2027Q3: read with a held transcript as the previous call, so it is read "
+        f"again; in time until {UNTIL}"
+    )
+
+
+def test_a_run_says_when_it_looked_and_a_later_dry_run_that_this_was_long_ago(run, capsys):
+    assert run() == 0
+    looked = "2026-11-17 21:20 US Eastern (2026-11-18 10:20 Taiwan)"
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index(f"Announcements were last looked for on {looked}.")
+    assert lines[at + 1 :][:1] == [
+        "Warning: no share prices are stored; run `uv run stock-ingest-prices`.",
+    ]
+
+    assert run("--dry-run", now=NOW + timedelta(hours=25)) == 0
+
+    assert (
+        f"Warning: announcements were last looked for on {looked}, more than 24 hours ago, so new "
+        "ones may be missing."
+    ) in capsys.readouterr().out.splitlines()
+
+
+def changes(capsys) -> list[str]:
+    return [line for line in capsys.readouterr().out.splitlines() if " changed" in line]
+
+
+def test_what_a_source_changed_since_the_run_before_is_listed_once(run, empty_database, capsys):
+    assert run() == 0
+    assert changes(capsys) == []
+    with psycopg.connect(empty_database) as conn:
+        # Whichever command stored them.
+        conn.execute("UPDATE earnings.eps_results SET reported_eps = 7.5")
+        conn.execute(
+            "UPDATE earnings.announcements SET announced_at = announced_at + interval '1 hour'"
+            " WHERE fiscal_quarter = '2027Q3'"
+        )
+        periods = conn.execute("SELECT period_end FROM earnings.eps_results").fetchall()
+    assert periods
+
+    # A dry run lists them and leaves them for the next run.
+    for argv in (["--dry-run"], []):
+        assert run(*argv, now=NOW + timedelta(hours=1)) == 0
+        lines = changes(capsys)
+        assert (
+            "NVDA 2027Q3: the time of the announcement changed: was 2026-11-17 16:20 US Eastern "
+            "(2026-11-18 05:20 Taiwan), now 2026-11-17 17:20 US Eastern (2026-11-18 06:20 Taiwan)"
+        ) in lines
+        assert len([line for line in lines if "now 7.5 against an estimate of" in line]) == len(
+            periods
+        )
+
+    assert run(now=NOW + timedelta(hours=2)) == 0
+    assert [line for line in changes(capsys) if "now 7.5" in line] == []
+
+
+def test_a_change_during_the_first_run_is_listed(run, empty_database, capsys):
+    # Stored by another command before, with another release.
+    announce_new(empty_database, NVDA, "NVDA", ANNOUNCED - timedelta(hours=2), "2027Q3")
+
+    assert run() == 0
+
+    [line] = [line for line in changes(capsys) if "NVDA 2027Q3" in line]
+    assert "now 2026-11-17 16:20 US Eastern" in line

@@ -68,6 +68,10 @@ _Avoid_: Adjusted price, total-return price
 The percentage change in a Company's Adjusted Close from one Trading Day to a later one, so it counts dividends as reinvested as well as the change in Share Price.
 _Avoid_: Return, performance, gain
 
+**Doubtful Price**:
+A stored Adjusted Close that moves otherwise than the Share Price by a tenth or more, or by half or more and nearly all the way back the next day, or that was not restated for a split its source names. Prices alone decide it. A return that needs one is not known, and a Peer's is left out of the mean.
+_Avoid_: Wrong price, outlier
+
 ## Ingestion
 
 **Ingestion**:
@@ -77,7 +81,7 @@ _Avoid_: Sync, import, load, crawl
 ## Earnings signals
 
 **Earnings Release**:
-The press release in which a Company publishes a quarter's results, attached to an 8-K Filing.
+The press release in which a Company publishes a quarter's results, attached to an 8-K Filing. It counts under another Item than 2.02, or in an amendment (8-K/A), only when no 8-K under Item 2.02 holds it. The statements of a Company that was bought are none.
 _Avoid_: Earnings report, announcement text, press release (on its own)
 
 **Earnings Call**:
@@ -96,12 +100,16 @@ _Avoid_: Sentiment, red flag, trading signal
 Said of a Call Signal that neither the Earnings Release nor the previous Earnings Call contains.
 _Avoid_: Surprise, change
 
+**Held Transcript**:
+A stored transcript that is not the whole Earnings Call it was sent for: another call, or only a part. It is recognised by texts alone and kept with the reason, but counts as not there: it is never read, compared with or measured, and no score rests on it.
+_Avoid_: Wrong, deleted, rejected, invalid transcript
+
 **Call Reading**:
 Every Call Signal a model found in one Earnings Call. It holds no price and no opinion on the share. A call read again has several, and none is ever changed or removed.
 _Avoid_: Analysis, summary, rating
 
 **Reading That Counts**:
-The one Call Reading or Release Reading of a call that is shown and measured: the earliest made by the validated model, under the current instructions, from the release stored now and with every text stored now. A later one takes its place only when a text it was made without is stored since, or its release is replaced. While a text stays missing, a reading made without it counts, and what was missing is named.
+The one Call Reading or Release Reading of a call that is shown and measured: the earliest made by the validated model, under the current instructions, from the release stored now and with every text stored now. A later one takes its place only when a text it was made without is stored since, its release is replaced, or a transcript it was made from is a Held Transcript. While a text stays missing, a reading made without it counts, and what was missing is named.
 _Avoid_: Latest reading, current reading, final reading
 
 **Release Reading**:
@@ -175,6 +183,10 @@ _Avoid_: Overnight return, jump, slippage
 **Trading Cost**:
 The estimated cost, in percent, of buying and later selling one share position, from the share's volatility and trading volume. An assumption, not a measurement.
 _Avoid_: Commission, fee, slippage (each is only a part)
+
+**Uncertain EPS**:
+A reported EPS from the outside source that is neither the GAAP nor the non-GAAP figure of the Company's own Earnings Release, or a figure of that release that only the model calls GAAP or non-GAAP. It is marked where it is shown and counted in the Validation Report; no result changes.
+_Avoid_: Wrong EPS
 
 **Validation Report**:
 The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.

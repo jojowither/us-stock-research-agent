@@ -648,6 +648,12 @@ def measured_call(result: CallResult) -> MeasuredCall:
         peer_announced=False,
         pre_market_start=False,
         accepted_later=False,
+        eps_is_neither=False,
+        has_unstated_eps=False,
+        eps_changed=False,
+        announcement_changed=False,
+        large_moves=frozenset(),
+        swings=frozenset(),
         model="made-up",
     )
 

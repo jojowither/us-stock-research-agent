@@ -3,7 +3,7 @@ never changes a Call Signal or the Caution Score (ADR 0008)."""
 
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 from pydantic import (
     AfterValidator,
@@ -116,6 +116,10 @@ class ReleaseReading(BaseModel):
     # Given by the model and refused by the quote checks: not known, which is not the same as not
     # in the release.
     refused: list[FigureName] = []
+    # The model's whole answer before the checks, for `signals-replay-releases` alone: it can hold
+    # figures that were refused. As plain JSON, so that a later shape of the answer leaves this
+    # reading readable. None for a reading made before 2026-12-26.
+    answer: dict[str, Any] | None = Field(default=None, repr=False)
     model: str
     # Of the release's instructions, not the call's.
     instructions_hash: str

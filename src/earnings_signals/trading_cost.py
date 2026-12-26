@@ -8,6 +8,7 @@ from math import sqrt
 from statistics import median, stdev
 
 from stock_agent.db import DailyPrice
+from stock_agent.price_checks import doubts_of
 
 POSITION_USD = 1_000_000
 WINDOW_DAYS = 20
@@ -40,10 +41,13 @@ def cost_of(
     last_close: date,
 ) -> TradingCost | None:
     """The cost from the 20 Trading Days that end with `last_close`; None when a price or a
-    volume is missing on any of them."""
+    volume is missing on any of them, or a price looks wrong."""
     end = trading_days.index(last_close) + 1
     # One close more than days: the first day's return needs the close before it.
-    window = [prices.get(day) for day in trading_days[max(0, end - WINDOW_DAYS - 1) : end]]
+    days = trading_days[max(0, end - WINDOW_DAYS - 1) : end]
+    if doubts_of(prices).of_window(days[0], last_close):
+        return None
+    window = [prices.get(day) for day in days]
     known = [price for price in window if price is not None and price.adjusted_close]
     if len(known) <= WINDOW_DAYS:
         return None

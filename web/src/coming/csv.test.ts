@@ -78,6 +78,7 @@ test("a row holds everything the page shows of a call, without rounding", () => 
     last_read_with_release: "True",
     last_reading_standing: "counts",
     last_overwrote_an_earlier_reading: "False",
+    last_held_transcript: "",
     release_read_at: "2026-10-29T05:00:00-04:00",
     outlook: "lowered",
     outlook_period: "2026Q4",

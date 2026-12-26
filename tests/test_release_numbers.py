@@ -218,7 +218,7 @@ def test_a_missing_side_leaves_the_change_not_known(reading):
 def test_an_outlook_more_than_40_percent_away_is_not_compared(low, high, change):
     reading = next_quarter(low, high)
 
-    numbers = release_numbers(reading, Guidance.NONE, None)
+    numbers = release_numbers(reading, Guidance.NONE, None, None)
 
     reason = NotCompared.SCOPE_CHANGED if change is None else None
     assert next_quarter_not_compared(reading) is reason
@@ -286,7 +286,7 @@ def test_the_releases_eps_is_non_gaap_and_gaap_only_when_there_is_none():
 def test_the_view_holds_the_figures_and_what_follows_from_them():
     reading = next_quarter("90000000", "100000000").model_copy(update={"eps_gaap": amount("1.10")})
 
-    numbers = release_numbers(reading, Guidance.NONE, Decimal("1.10"))
+    numbers = release_numbers(reading, Guidance.NONE, Decimal("1.10"), None)
 
     assert numbers.read_at == reading.read_at
     assert numbers.outlook is OutlookState.NEW_PERIOD
@@ -298,10 +298,26 @@ def test_the_view_holds_the_figures_and_what_follows_from_them():
 
 
 def test_the_view_without_a_release_reading_holds_nothing_made_up():
-    numbers = release_numbers(None, Guidance.RAISED, Decimal("1.10"))
+    numbers = release_numbers(None, Guidance.RAISED, Decimal("1.10"), None)
 
     assert numbers.model_dump(exclude_none=True) == {
         "outlook": OutlookState.RAISED,
         "eps_basis": EpsBasis.NOT_KNOWN,
+        "eps_basis_not_stated": [],
         "refused": [],
     }
+
+
+def test_the_figures_only_the_model_gives_a_basis_are_named(announcement):
+    sentence = "Diluted earnings per share were $1.10; adjusted earnings per share were $1.30."
+    text = f"{sentence} Non-GAAP measures are explained below."
+    reading = release(
+        eps_gaap=Amount(value=Decimal("1.10"), quote=sentence),
+        eps_non_gaap=Amount(value=Decimal("1.30"), quote=sentence),
+    )
+
+    numbers = release_numbers(
+        reading, None, None, announcement.model_copy(update={"release_text": text})
+    )
+
+    assert numbers.eps_basis_not_stated == [FigureName.EPS_GAAP]

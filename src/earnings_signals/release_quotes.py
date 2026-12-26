@@ -9,14 +9,16 @@ its rows."""
 
 import re
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import cached_property
+from itertools import pairwise
 
 from earnings_signals.calls import FiscalQuarter, next_quarter
 from earnings_signals.release_instructions import FoundFigure, FoundRevenue, Unit
-from earnings_signals.release_reading import Range, RevenueRange
+from earnings_signals.release_reading import Amount, Range, RevenueRange
 from earnings_signals.release_text import (
     FOOTNOTE,
     NUMBER,
@@ -69,7 +71,10 @@ _OTHER_THAN_REVENUE = (
     r"|\bper\s+(?:\w+\s+){0,3}share\b|\bEPS\b|\bmargins?\b|\bincome\b|\bloss(?:es)?\b|\bprofit\b|\bearnings\b|\bcash\b"
 )
 _OTHER_THAN_EPS = (
-    r"\bdividends?\b|\bcharges?\b|\bexpens\w+|\bbenefits?\b|\bimpact\w*|\beffects?\b|\badjustments?\b"
+    # First, so that "per share" belongs to it: "cash dividends declared per share".
+    r"\b(?:dividends?|price|value|cash\s+flows?|compensation|revenues?|sales)"
+    r"(?:\s+(?:declared|paid|and))*\s+per\s+(?:\w+\s+){0,3}share\d?\b"
+    r"|\bdividends?\b|\bcharges?\b|\bexpens\w+|\bbenefits?\b|\bimpact\w*|\beffects?\b|\badjustments?\b"
     r"|\bpar\s+value\b|\bcompensation\b|\bamortization\b|\bprice\b|\brepurchase\w*|\bshares\s+outstanding\b|\brevenues?\b|\bsales\b"
 )
 
@@ -117,10 +122,26 @@ _OWN_STATEMENT = re.compile(
 _CHANGED_FROM = re.compile(
     r"\b(?:up|down|(?:in|de)creas\w*|improv\w*|rose|fell|grew)\b.*\bfrom\b", re.I
 )
+_CHANGE = (
+    r"(?:gr[eo]w(?:n|ing|s)?|ris(?:e[ns]?|ing)|rose|climb\w*|advanc\w*|expand\w*|(?:in|de)creas\w*"
+    r"|improv\w*|declin\w*|f[ae]ll(?:en|ing|s)?|drop\w*|gain\w*|up|down)"
+)
 _CHANGED_BY = re.compile(
-    r"\b(?:(?:in|de)creas(?:e|ed)|rose|fell|gr[eo]w|improve[dm]\w*|up|down)(?:\s+(?:of|by))?\W*$",
+    rf"\b(?:{_CHANGE}(?:\s+(?:of|by))?|growth\s+of)"
+    r"(?:\s+(?:about|approximately|around|roughly|another|an\s+additional))?\W*$",
     re.I,
 )
+# "Expected to grow from $3.9 billion to $4.4 billion" gives the figure before and the new one;
+# "to grow, ranging from" gives a range.
+_CHANGES_FROM = re.compile(
+    rf"\b(?:{_CHANGE}|growth|go(?:es|ing)?|mov(?:e[sd]?|ing)|rais(?:e[sd]?|ing)|lower(?:s|ed|ing)?"
+    r"|lift\w*|cut(?:s|ting)?|narrow\w*|updat\w*|revis\w*|chang\w*)\b"
+    r"(?:(?!\brang|\b(?:is|are|be|of)\s+from\b|;).)*\bfrom\W*"
+    r"(?:about|approximately|around|roughly)?\W*$",
+    re.I,
+)
+# Between the two ends of "$4.3 billion (up 12%) to $4.4 billion (up 14%)".
+_BRACKETS_TO = re.compile(r"\s*\([^()]*\)\s*(?:to|through|[-\u2010-\u2014])\s*", re.I)
 _A_YEAR_AGO = re.compile(
     r"\W*(?:(?:for|in)\s+)?(?:(?:the|a)\s+)?(?:same|year[\s-]ago|year\s+earlier|(?:prior|previous|last)"
     r"[\s-](?:fiscal\s+)?(?:year|quarter|period))\b",
@@ -525,6 +546,25 @@ class ReleaseText:
             raise Refused("the figure is one the release compares with")
         if _CHANGED_BY.search(words):
             raise Refused("the figure is a change")
+        if len(place.figure.parts) == 2 and _CHANGES_FROM.search(place.before):
+            raise Refused("the figure is a change from one amount to another, not a range")
+        if self._is_an_end(place):
+            raise Refused("the figure is only one end of a range")
+
+    @staticmethod
+    def _is_an_end(place: _Place) -> bool:
+        """Whether brackets keep the figure apart from the other end of its range."""
+        column = place.column
+        for first, second in pairwise(place.amounts[max(0, column - 1) : column + 2]):
+            before = place.line[: first.start]
+            if (
+                _BRACKETS_TO.fullmatch(place.line[first.end : second.start])
+                # "Increased $0.5 billion (13 percent) to $4.4 billion".
+                and not _CHANGED_BY.search(before)
+                and not _CHANGES_FROM.search(before)
+            ):
+                return True
+        return False
 
     def _check_measure(self, place: _Place, measure: _Measure) -> None:
         refused = Refused("the figure is of another measure")
@@ -606,6 +646,61 @@ class ReleaseText:
             raise Refused("the figure is GAAP" if non_gaap else "the figure is non-GAAP")
         if said is None and non_gaap and place.is_table_row and self._has_non_gaap_row(place):
             raise Refused("another row of the table is the non-GAAP one")
+
+    def states_basis(self, eps: Amount, *, non_gaap: bool) -> bool:
+        """Whether the release says that a kept EPS of the reported quarter is GAAP, or non-GAAP:
+        beside its quote, or in a table that gives the same figure. Where it does not, that is the
+        model's word alone. This refuses no figure."""
+        if True not in _bases(self.text):
+            return not non_gaap  # Only one it can be.
+        # The rows first: finding a quote takes ten times as long, and a page asks for many calls.
+        return any(
+            self._says_basis(place, non_gaap=non_gaap)
+            for places in (self._eps_rows(eps.value), self._quoted_places(eps))
+            for place in places
+        )
+
+    def _says_basis(self, place: _Place, *, non_gaap: bool) -> bool:
+        said = self._row_basis(place) if place.is_table_row else self._sentence_basis(place)
+        if said is None and not non_gaap and place.is_table_row:
+            return self._has_non_gaap_row(place)
+        return said is not None and said == non_gaap
+
+    def _eps_rows(self, value: Decimal) -> Iterator[_Place]:
+        """The table rows that give the value as the diluted EPS of the reported quarter."""
+        for row, line in enumerate(self._lines):
+            if f"{abs(value)}" not in line:
+                continue
+            for place in self._single_figures(row, value):
+                # Nobody chose this row, so its label has to name EPS and nothing else.
+                names = {other for _, other in _EPS_NAMES.names(place.label)}
+                if not place.is_table_row or names != {False}:
+                    continue
+                with suppress(Refused):
+                    self._check_period(place, self.reported)
+                    self._check_diluted(place)
+                    yield place
+
+    def _quoted_places(self, eps: Amount) -> Iterator[_Place]:
+        """Where a kept EPS stands in its quote. A Release Reading keeps its value, not the figure
+        as it is printed."""
+        for start, end in self._quote_places(eps.quote):
+            for row in range(self._row_of(start), self._row_of(end - 1) + 1):
+                line_start = self._line_starts[row]
+                for place in self._single_figures(row, eps.value):
+                    first, last = line_start + place.figure.start, line_start + place.figure.end
+                    if start < last and first < end:
+                        yield place
+
+    def _single_figures(self, row: int, value: Decimal) -> Iterator[_Place]:
+        """The figures of the line that are this value per share, or a loss of it. Two cells are
+        never taken for one range: a reported figure is none."""
+        line = self._lines[row]
+        expressions = tuple(find_expressions(line))
+        for index, figure in enumerate(expressions):
+            if len(figure.parts) == 1 and not figure.is_percent:
+                if abs(figure.bounds(Unit.DOLLARS)[0]) == abs(value):
+                    yield _Place(row, line, expressions, index)
 
     def _sentence_basis(self, place: _Place) -> bool | None:
         bases = _bases(place.before)

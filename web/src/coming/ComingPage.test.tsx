@@ -5,6 +5,7 @@ import { Page } from "../Page";
 import {
   comingCall,
   comingCalls,
+  HOLD,
   listedCall,
   milestoneDelay,
   nothingReleased,
@@ -311,6 +312,14 @@ test.each([
   const last_call = lastCall({ ...unread(state), transcript_requests: askedOnce });
   await open([{ ...waiting, last_call }]);
   expect(part("Orbital Freight", /^Last call/).includes("the source had none")).toBe(says);
+});
+
+test("a last call kept from a score by a held transcript says so and why", async () => {
+  const last_call = lastCall({ ...unread("held_previous_transcript"), hold: HOLD });
+  await open([{ ...waiting, last_call }]);
+  const last = part("Orbital Freight", /^Last call/);
+  expect(last).toContain("Score not shown: the previous call's transcript is held");
+  expect(last).toContain("The transcript of 2026Q4: the source sent another call's transcript, as");
 });
 
 test("the heaviest new warning comes first, by the weights of the API", async () => {

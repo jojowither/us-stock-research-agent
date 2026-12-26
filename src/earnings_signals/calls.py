@@ -28,6 +28,8 @@ def next_quarter(quarter: FiscalQuarter) -> FiscalQuarter:
 
 # The clock of the exchanges, the SEC and the Companies' announcements.
 EASTERN = ZoneInfo("America/New_York")
+# Where the developer who runs the commands lives.
+TAIWAN = ZoneInfo("Asia/Taipei")
 
 
 def eastern_date(moment: datetime) -> date:

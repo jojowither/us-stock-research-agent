@@ -1,6 +1,6 @@
 /** The API's names in words, the same everywhere on the page. */
 
-import type { CallState, Group, ListedCall, TranscriptRequests } from "./api/api";
+import type { CallState, Group, Hold, ListedCall, TranscriptRequests } from "./api/api";
 import { taiwanDay } from "./time";
 
 export const GROUPS: Record<Group, string> = {
@@ -15,9 +15,23 @@ export const STATES: Record<CallState, string> = {
   not_asked_yet: "Transcript not asked for yet",
   waiting_for_transcript: "Waits for its transcript",
   no_transcript_expected: "No transcript expected",
+  held_transcript: "Held transcript",
+  held_for_good: "Held transcript",
+  transcript_not_checked: "Transcript not checked yet",
+  held_previous_transcript: "Score not shown: the previous call's transcript is held",
   left_out: "Left out",
   older_format: "Older format",
 };
+
+/** "it is too short to be the whole call, as it has under 20,000 characters". */
+export const holdInWords = ({ what, why }: Pick<Hold, "what" | "why">) => `${what}, as ${why}`;
+
+/** The state in a few words, for a held transcript with what is wrong with it. */
+export function stateInWords({ state, hold }: Pick<ListedCall, "state" | "hold">): string {
+  return hold && (state === "held_transcript" || state === "held_for_good")
+    ? `Held: ${hold.what}`
+    : (STATES[state] ?? "State not known");
+}
 
 /** "guidance_cut" as "Guidance cut", for signals, industries and whatever else has a name. */
 export function readable(name: string): string {
@@ -31,6 +45,9 @@ const signed = new Intl.NumberFormat("en", {
   maximumFractionDigits: 2,
   signDisplay: "exceptZero",
 });
+
+/** "it waits" as "It waits.". */
+export const asSentence = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
 
 const sentences = (...all: string[]) => all.filter(Boolean).join(" ");
 
@@ -56,6 +73,9 @@ export function askedInWords(requests: TranscriptRequests): string {
     : "";
 }
 
+const heldSentence = (hold: Hold | null) =>
+  hold ? `The transcript of ${hold.fiscal_quarter} is held: ${holdInWords(hold)}.` : "";
+
 /** What a call without a readable reading waits for and what to run, for `Sentence`; null for
  * a read one. */
 export function nextStep(call: ListedCall): string | null {
@@ -79,6 +99,24 @@ export function nextStep(call: ListedCall): string | null {
         "No transcript is expected any more.",
         askedInWords(call.transcript_requests),
         "The source is not asked again after at least two empty answers, the last of them 30 days or more after the announcement.",
+      );
+    case "held_transcript":
+      return sentences(
+        heldSentence(call.hold),
+        "`uv run signals-update` asks the source for the right one.",
+      );
+    case "held_for_good":
+      return sentences(
+        heldSentence(call.hold),
+        "The source kept sending such a one and is not asked again, so this call cannot be read.",
+      );
+    case "transcript_not_checked":
+      return "Its transcript is stored but not checked yet, so it is not used. `uv run signals-update` checks it.";
+    case "held_previous_transcript":
+      return sentences(
+        "This call was read with a held transcript as the previous call, so its score is not shown.",
+        heldSentence(call.hold),
+        "`uv run signals-update` reads the call again.",
       );
     case "left_out":
       return `It is left out of the usual reading, because it is too old for the validation or its previous call is no longer fetched. \`uv run signals-read ${call.ticker} --quarter ${call.fiscal_quarter}\` reads it.`;

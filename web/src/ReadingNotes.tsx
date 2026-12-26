@@ -1,5 +1,6 @@
 import type { ListedCall, ReadingRecord } from "./api/api";
 import { taiwanDay } from "./time";
+import { holdInWords } from "./words";
 
 /** A call's reading, as `ListedCall` and `CompanyCall` both have it. */
 export type ReadCall = Pick<
@@ -13,6 +14,9 @@ const OUTDATED: Record<Exclude<ReadingRecord["standing"], "counts">, string> = {
   other_instructions: "it was made under other instructions",
   release_replaced: "the release it was read with has been replaced",
   missed_a_text: "a text it was made without is stored by now",
+  // The API never shows these two.
+  held_transcript: "it was made from a held transcript",
+  held_previous_transcript: "the transcript of the previous call is held",
   older_format: "it is stored in an older format",
 };
 
@@ -38,6 +42,16 @@ export function ReadingNotes({ call }: { call: ReadCall }) {
           </p>
         ))}
     </>
+  );
+}
+
+/** That something speaks against the call's transcript, which is used all the same. */
+export function TranscriptNote({ call: { doubt } }: { call: Pick<ListedCall, "doubt"> }) {
+  if (doubt === null) return null;
+  return (
+    <p className="read-with">
+      <strong>Look at the transcript.</strong> It is used, but {holdInWords(doubt)}.
+    </p>
   );
 }
 

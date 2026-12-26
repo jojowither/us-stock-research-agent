@@ -10,11 +10,13 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 from signals_api_fixtures import get
-from signals_fixtures import as_before_the_logs, change_log
+from signals_fixtures import OTHER_CALL, as_before_the_logs, change_log
+from signals_fixtures import call as made_up_call
 
 from earnings_signals import macro_events, stopping_rule, store, validation
 from earnings_signals.calls import EASTERN, Announcement, EpsResult
 from earnings_signals.groups import VALIDATION_GROUP
+from earnings_signals.held_transcript import HoldReason, Verdict
 from earnings_signals.reading import instructions_hash
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_numbers import NotCompared, OutlookState
@@ -1620,6 +1622,35 @@ def test_the_notes_say_how_much_each_check_on_the_release_tested(conn, capsys):
     ) in report.notes
 
 
+def test_the_notes_name_the_calls_whose_eps_is_uncertain(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    for ticker in ("NVDA", "AMD", "TXN", "INTC"):
+        market.announce(ticker, MONDAYS[0], eps="0.90")
+    market.read_release("NVDA", own_eps("0.90", "1.20"))
+    market.read_release("AMD", own_eps("0.70", "1.20"))
+    market.read_release("TXN", own_eps("0.70"))
+    # Its release has a non-GAAP figure and does not say which one "0.90" is.
+    conn.execute(
+        "UPDATE earnings.announcements SET release_text = 'EPS was $0.90. Our non-GAAP measures.'"
+        " WHERE cik = %s",
+        (CIKS["INTC"],),
+    )
+    market.read_release("INTC", {"eps_gaap": Amount(value=Decimal("0.90"), quote="EPS was $0.90.")})
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    notes = latest_report(conn).notes
+    assert (
+        "Uncertain EPS: the source's reported figure is neither the GAAP nor the non-GAAP figure "
+        "of the Company's own release, so it may not compare with the estimate. The baseline uses "
+        "it as it is: 2 of 4 (AMD 2026Q2, TXN 2026Q2)."
+    ) in notes
+    [not_stated] = [note for note in notes if "the model's word alone" in note]
+    # NVDA's and AMD's releases never say non-GAAP, yet a non-GAAP figure was read in them.
+    assert not_stated.endswith(": 3 of 4 (AMD 2026Q2, INTC 2026Q2, NVDA 2026Q2).")
+
+
 def test_a_call_whose_scope_has_probably_changed_is_left_out_of_its_check_by_name(conn, capsys):
     market = Market(conn, last=date(2026, 5, 12))
     for ticker in ("NVDA", "AMD", "TXN"):
@@ -1711,8 +1742,9 @@ def test_a_release_reading_that_does_not_count_is_not_known(conn, changes):
 
 
 def other_notes(report: ValidationReport) -> list[str]:
-    """Those that do not count what a Check used."""
-    return [note for note in report.notes if not note.startswith("Check ")]
+    """Those that do not rest on a Release Reading."""
+    own = ("Check ", "Uncertain EPS: ")
+    return [note for note in report.notes if not note.startswith(own)]
 
 
 def test_the_main_result_is_the_same_with_and_without_release_readings(conn):
@@ -2028,3 +2060,363 @@ def test_prices_stored_before_the_volume_was_kept_name_the_command_to_run(conn, 
     (line,) = capsys.readouterr().err.splitlines()
     assert line.startswith("signals-validate: ")
     assert line.endswith("run `uv run stock-ingest-prices` first")
+
+
+def save_call(conn: psycopg.Connection, ticker: str, quarter: str, at: datetime, wrong: bool):
+    words = OTHER_CALL if wrong else "Welcome (made up)."
+    store.save_transcript(conn, CIKS[ticker], made_up_call(quarter, words, ticker=ticker), at)
+
+
+def test_a_call_that_rests_on_another_calls_transcript_is_left_out_and_says_why(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    first, later, last = (datetime(2026, 5, day, tzinfo=UTC) for day in (1, 2, 3))
+    for ticker in ("NVDA", "AMD", "AVGO", "QCOM", "TXN"):
+        market.announce(ticker, MONDAYS[0], read_at=later)
+    save_call(conn, "NVDA", "2026Q2", first, wrong=True)
+    save_call(conn, "AMD", "2026Q2", first, wrong=True)
+    save_call(conn, "AMD", "2026Q2", last, wrong=False)
+    save_call(conn, "AVGO", "2026Q1", first, wrong=True)
+    save_call(conn, "QCOM", "2026Q1", first, wrong=True)
+    market.announce("QCOM", MONDAYS[0], read_at=last, had_previous_call=False)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.ticker for call in report.measured] == ["TXN"]
+    assert report.excluded == {
+        "the transcript is held": 1,
+        "read from a held transcript": 1,
+        "read with a held transcript as the previous call": 1,
+        "the previous call's transcript is held": 1,
+    }
+
+
+def test_the_validation_changes_no_table_and_names_the_command_that_checks_transcripts(
+    conn, capsys
+):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    save_call(conn, "NVDA", "2026Q2", datetime(2026, 4, 7, tzinfo=UTC), wrong=True)
+    market.save_prices()
+    as_before_the_logs(conn)
+    conn.commit()
+
+    assert validation.main([]) == 2
+
+    assert capsys.readouterr().err == (
+        "signals-validate: stored transcripts have not been checked by the present rule for held "
+        "ones; run `uv run signals-update` first\n"
+    )
+    assert not store.has_verdicts(conn)
+
+
+def test_a_transcript_stored_without_a_verdict_stops_the_validation(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0])
+    market.save_prices()
+    conn.execute(
+        "INSERT INTO earnings.transcripts (cik, fiscal_quarter, turns, fetched_at)"
+        """ VALUES (%s, '2026Q2', '[{"speaker": "", "title": "", "text": "Hi."}]', now())""",
+        (CIKS["NVDA"],),
+    )
+    conn.commit()
+
+    assert validation.main([]) == 2
+
+
+def test_the_notes_name_the_held_and_the_doubted_transcripts(conn, monkeypatch):
+    market = Market(conn, last=date(2026, 5, 12))
+    read_at = datetime(2026, 5, 2, tzinfo=UTC)
+    for ticker in ("NVDA", "AMD"):
+        market.announce(ticker, MONDAYS[0], read_at=read_at)
+        save_call(conn, ticker, "2026Q2", read_at - timedelta(days=1), wrong=ticker == "NVDA")
+    market.save_prices()
+    # The verdicts stand; a rule of 2027 would hold the other one too.
+    too_short, rule = Verdict(HoldReason.TOO_SHORT), store.RULE + 1
+    monkeypatch.setattr(store, "judge", lambda texts, _: [too_short for _ in texts])
+    monkeypatch.setattr(store, "RULE", rule)
+    monkeypatch.setattr(store, "RULES", {**store.RULES, rule: date(2027, 1, 1)})
+    store.apply_schema(conn)
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.ticker for call in report.measured] == ["AMD"]
+    assert [note for note in report.notes if "transcript" in note.lower()] == [
+        "Held Transcripts, which are never used: NVDA 2026Q2 (the source sent another call's "
+        "transcript, as it calls itself a post-earnings or follow-up call).",
+        "Used although something speaks against the transcript, too little to hold it or found "
+        "only after its verdict, which stands: AMD 2026Q2 (the transcript is too short to be the "
+        "whole call, as it has under 20,000 characters).",
+    ]
+
+
+def test_a_reading_from_a_good_version_still_counts_when_a_held_one_replaced_it(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    good, read, bad = (datetime(2026, 5, day, tzinfo=UTC) for day in (1, 2, 3))
+    market.announce("NVDA", MONDAYS[0], read_at=read)
+    save_call(conn, "NVDA", "2026Q2", good, wrong=False)
+    save_call(conn, "NVDA", "2026Q2", bad, wrong=True)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    assert [call.ticker for call in latest_report(conn).measured] == ["NVDA"]
+
+
+@pytest.mark.parametrize(("minutes", "on_the_card"), [(-1, 1), (0, 0)])
+def test_a_call_read_again_after_a_hold_counts_on_the_card_by_the_time_of_that_reading(
+    conn, run_on, minutes, on_the_card
+):
+    """The first reading was early enough, but the one that counts may have been made by someone
+    who knew the result."""
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    early = datetime(2027, 1, 5, 12, tzinfo=UTC)
+    fifth_close = datetime(2027, 1, 12, 21, tzinfo=UTC)
+    again = fifth_close + timedelta(minutes=minutes)
+    save_call(conn, "NVDA", "2025Q4", early - timedelta(days=1), wrong=True)
+    save_call(conn, "NVDA", "2025Q4", again - timedelta(minutes=5), wrong=False)
+    for read_at in (early, again):
+        market.announce("NVDA", date(2027, 1, 4), flagged=True, read_at=read_at, eps_at=early)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.read_at for call in report.measured] == [again]
+    found = card(report)
+    assert (found.increment.flagged, found.read_too_late) == (on_the_card, 1 - on_the_card)
+
+
+def two_chip_calls(conn: psycopg.Connection, last: date = date(2026, 5, 12)) -> Market:
+    market = Market(conn, last=last)
+    market.announce("NVDA", MONDAYS[0])
+    market.announce("AMD", MONDAYS[0])
+    return market
+
+
+def spike(market: Market, ticker: str, day: date) -> None:
+    """The Adjusted Close is ten times too high on that day alone."""
+    after = market.days[market.days.index(day) + 1]
+    market.step(ticker, day, "10")
+    market.step(ticker, after, "0.1")
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        pytest.param(date(2026, 4, 6), id="the close its reaction starts from"),
+        pytest.param(date(2026, 4, 7), id="its entry"),
+        pytest.param(date(2026, 4, 14), id="its exit"),
+    ],
+)
+def test_a_call_whose_return_needs_a_doubtful_price_is_left_out_with_the_reason(conn, day):
+    market = two_chip_calls(conn)
+    spike(market, "AMD", day)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.ticker for call in report.measured] == ["NVDA"]
+    assert report.excluded == {"a stored price it needs looks wrong": 1}
+    # Nor is it a Peer of the other over days that need that price.
+    is_peer = "AMD" in [peer.ticker for peer in report.measured[0].peers]
+    assert is_peer is (day == date(2026, 4, 6))
+
+
+def test_a_doubtful_price_between_the_needed_days_changes_nothing_but_the_beta(conn):
+    market = two_chip_calls(conn)
+    spike(market, "AMD", date(2026, 4, 9))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert (report.calls, report.excluded) == (2, {})
+
+
+def test_a_doubtful_price_at_the_later_horizon_only_leaves_that_one_out(conn):
+    market = two_chip_calls(conn)
+    # 20 Trading Days after the entry on 04-07.
+    spike(market, "AMD", date(2026, 5, 5))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert report.calls == 2
+    assert report.notes[0] == (
+        "Measured at 5 days but not at 20: a stored price it needs looks wrong (1)."
+    )
+
+
+def test_a_trading_cost_is_not_known_with_a_doubtful_price_among_its_days(conn):
+    market = two_chip_calls(conn)
+    spike(market, "AMD", date(2026, 3, 25))
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    costs = {call.ticker: call.cost_percent for call in latest_report(conn).measured}
+    assert costs["AMD"] is None
+    assert costs["NVDA"] is not None
+
+
+def test_uncertain_eps_is_not_known_without_a_release_reading(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    uncertain = [n for n in latest_report(conn).notes if n.startswith("Uncertain EPS: ")]
+    assert [note.rsplit(": ", 1)[1] for note in uncertain] == [
+        "not known, as no call has a current Release Reading."
+    ] * 2
+
+    market.read_release("NVDA", own_eps("0.70", "1.20"))
+    assert validation.main([]) == 0
+
+    [neither, _] = [n for n in latest_report(conn).notes if n.startswith("Uncertain EPS: ")]
+    assert neither.endswith(
+        ": 1 of 1 (NVDA 2026Q2), and not known for 1 without a current Release Reading."
+    )
+
+
+def changed_notes(conn: psycopg.Connection) -> list[str]:
+    assert validation.main([]) == 0
+    return [
+        note.rsplit(": ", 1)[1]
+        for note in latest_report(conn).notes
+        if "after the call was read" in note
+    ]
+
+
+def test_calls_whose_sources_changed_after_their_reading_are_named(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    unchanged = ["0 of 2."] * 2
+    assert changed_notes(conn) == unchanged
+
+    conn.execute(
+        "UPDATE earnings.eps_results SET reported_eps = 1.2 WHERE cik = %s", (CIKS["AMD"],)
+    )
+    conn.execute(
+        "UPDATE earnings.announcements SET announced_at = announced_at + interval '1 minute'"
+        " WHERE cik = %s",
+        (CIKS["NVDA"],),
+    )
+    assert changed_notes(conn) == ["1 of 2 (AMD 2026Q2).", "1 of 2 (NVDA 2026Q2)."]
+
+
+def split_on(conn: psycopg.Connection, ticker: str, day: date, factor: int | None) -> None:
+    """The source divides both closes by 10 from `day` on, and names the split or does not."""
+    conn.execute(
+        "UPDATE share_prices SET share_price = share_price / 10,"
+        " adjusted_close = adjusted_close / 10 WHERE cik = %s AND trading_day >= %s",
+        (CIKS[ticker], day),
+    )
+    conn.execute(
+        "UPDATE share_prices SET split_factor = %s WHERE cik = %s AND trading_day = %s",
+        (factor, CIKS[ticker], day),
+    )
+
+
+def large_move_note(report: ValidationReport) -> str:
+    [note] = [note for note in report.notes if note.startswith("Both closes moved by more than")]
+    return note.rsplit("nothing is left out for it: ", 1)[1]
+
+
+def test_a_split_the_source_names_and_did_not_restate_leaves_the_call_out(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    split_on(conn, "AMD", date(2026, 4, 10), 10)
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert [call.ticker for call in report.measured] == ["NVDA"]
+    assert report.excluded == {"a stored price it needs looks wrong": 1}
+    assert large_move_note(report) == "none."
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        pytest.param(date(2026, 4, 7), id="in the reaction"),
+        pytest.param(date(2026, 4, 10), id="in 5 days"),
+        pytest.param(date(2026, 4, 28), id="in 20 days"),
+    ],
+)
+def test_a_large_move_nobody_explains_is_kept_and_named_with_every_call_it_is_in(conn, day):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    split_on(conn, "AMD", day, None)
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert report.calls == 2
+    assert large_move_note(report) == f"AMD on {day} (in AMD 2026Q2, NVDA 2026Q2 as a Peer)."
+
+
+def test_a_large_move_outside_the_returns_is_not_named(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    # The close the reaction starts from is already divided.
+    split_on(conn, "AMD", date(2026, 4, 6), None)
+
+    assert validation.main([]) == 0
+
+    assert large_move_note(latest_report(conn)) == "none."
+
+
+def test_prices_from_before_the_split_factor_was_kept_can_be_validated(conn):
+    market = two_chip_calls(conn)
+    market.save_prices()
+    conn.execute("ALTER TABLE share_prices DROP COLUMN split_factor")
+    try:
+        assert validation.main([]) == 0
+        assert latest_report(conn).calls == 2
+    finally:
+        store.apply_schema(conn)
+
+
+def wrong_on(conn: psycopg.Connection, ticker: str, day: date, factor: str) -> str:
+    """Both closes are off by `factor` on that day alone. Returns what the note then names."""
+    conn.execute(
+        "UPDATE share_prices SET share_price = share_price * %(factor)s::numeric,"
+        " adjusted_close = adjusted_close * %(factor)s::numeric"
+        " WHERE cik = %(cik)s AND trading_day = %(day)s",
+        {"factor": factor, "cik": CIKS[ticker], "day": day},
+    )
+    assert validation.main([]) == 0
+    report = latest_report(conn)
+    assert (report.calls, report.excluded) == (2, {})
+    [note] = [n for n in report.notes if n.startswith("Both closes moved by a quarter")]
+    return note.rsplit("nothing is left out for it: ", 1)[1]
+
+
+@pytest.mark.parametrize("factor", ["1.3", "0.75"])
+@pytest.mark.parametrize(
+    "day",
+    [
+        pytest.param(date(2026, 4, 6), id="where the reaction starts"),
+        pytest.param(date(2026, 4, 7), id="the entry"),
+        pytest.param(date(2026, 4, 14), id="after 5 days"),
+        pytest.param(date(2026, 5, 5), id="after 20 days"),
+    ],
+)
+def test_a_swing_on_a_day_a_return_needs_is_kept_and_named(conn, day, factor):
+    two_chip_calls(conn).save_prices()
+
+    assert wrong_on(conn, "AMD", day, factor) == (
+        f"AMD on {day} (in AMD 2026Q2, NVDA 2026Q2 as a Peer)."
+    )
+
+
+def test_a_swing_between_the_days_a_return_needs_is_not_named(conn):
+    two_chip_calls(conn).save_prices()
+
+    assert wrong_on(conn, "AMD", date(2026, 4, 9), "1.3") == "none."

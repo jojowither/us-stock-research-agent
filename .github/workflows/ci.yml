@@ -249,6 +249,7 @@ jobs:
             src/stock_agent/mcp_server.py
             src/stock_agent/passages.py
             src/stock_agent/passing.py
+            src/stock_agent/price_checks.py
             src/stock_agent/price_ingestion.py
             src/stock_agent/prices.py
             src/stock_agent/prompt.py

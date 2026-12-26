@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from earnings_signals.call_ingestion import QUARTERS, UNREACHED, is_given_up
 from earnings_signals.calls import Announcement, FiscalQuarter, eastern_date, previous_quarter
 from earnings_signals.groups import Group
+from earnings_signals.held_transcript import HoldReason
 from earnings_signals.signals import VALIDATED_FROM
 from earnings_signals.store import RequestHistory
 
@@ -24,6 +25,14 @@ class CallState(StrEnum):
     # Asked for, and not there or not answered.
     WAITS_FOR_TRANSCRIPT = "waiting_for_transcript"
     NO_TRANSCRIPT_EXPECTED = "no_transcript_expected"
+    # What the source sent is a Held Transcript, and it is asked again.
+    HELD_TRANSCRIPT = "held_transcript"
+    # It kept sending one, and is not asked again.
+    HELD_FOR_GOOD = "held_for_good"
+    # Its transcript is stored without a verdict, which the next run gives it.
+    NOT_CHECKED = "transcript_not_checked"
+    # Read, but with a Held Transcript as the previous call: read again.
+    HELD_PREVIOUS_TRANSCRIPT = "held_previous_transcript"
     # `signals-read` reads it only when its quarter is named.
     LEFT_OUT = "left_out"
 
@@ -33,7 +42,7 @@ class TranscriptRequests(BaseModel):
 
     answered: int = Field(
         description="How often the source answered. While the call has no transcript, each of "
-        'them was "it has none".'
+        'them was "it has none" or a Held Transcript.'
     )
     last_answered_at: datetime | None
     failed: int = Field(description="Requests without a usable answer, which say nothing.")
@@ -66,11 +75,13 @@ def unread_state(
     transcripts: Mapping[FiscalQuarter, tuple[bool, datetime]],
     history: Mapping[str, RequestHistory],
     group: Group,
+    *,
+    held: HoldReason | None,
 ) -> CallState:
     """What a call without a Call Reading waits for, by the rules of calls Ingestion and
     `signals-read`. `announced` holds the Company's quarters in the order of their
     announcements, `transcripts` what `store.transcript_checks` finds, and `history` what
-    `store.request_history` does."""
+    `store.request_history` does. `held`: what `store.held_transcripts` says of the call."""
     asked = transcripts.get(call.fiscal_quarter)
     if asked is None:
         # Ingestion asks for it, however old the call is.
@@ -78,7 +89,11 @@ def unread_state(
         return CallState.WAITS_FOR_TRANSCRIPT if requests.failed else CallState.NOT_ASKED
     found, _ = asked
     if not found:
+        if held is HoldReason.NOT_CHECKED:
+            return CallState.NOT_CHECKED
         over = is_given_up(call, history.get(call.fiscal_quarter))
+        if held:
+            return CallState.HELD_FOR_GOOD if over else CallState.HELD_TRANSCRIPT
         return CallState.NO_TRANSCRIPT_EXPECTED if over else CallState.WAITS_FOR_TRANSCRIPT
     if eastern_date(call.announced_at) < VALIDATED_FROM:
         return CallState.LEFT_OUT

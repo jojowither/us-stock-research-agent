@@ -43,7 +43,7 @@ from earnings_signals.evidence import (
     without_added_marks,
 )
 from earnings_signals.groups import Group, companies, group_of
-from earnings_signals.reading_log import Standing
+from earnings_signals.reading_log import READ_AGAIN
 from earnings_signals.readings import (
     ReadSignals,
     can_be_validated,
@@ -55,6 +55,7 @@ from earnings_signals.readings import (
     instructions_hash,
     reading_instructions,
     require_tables,
+    require_verdicts,
     stored_calls,
     valid_quarter,
 )
@@ -539,8 +540,11 @@ def read_stored_calls(
         conn.autocommit = True
         try:
             require_tables(conn)
-            if not dry_run and output is None:
-                # Fails before a reading is paid for that could not be stored.
+            if dry_run:
+                require_verdicts(conn)
+            else:
+                # Judges the transcripts too, and fails before a reading is paid for that could not
+                # be stored.
                 store.apply_schema(conn)
             known = stored_calls(conn, quarter)
             missing = _without_transcript(known, tickers, quarter)
@@ -782,13 +786,14 @@ def _to_read(
     reading counts, as it was made by another model, under other instructions, with a release
     replaced since, or in an older format.
 
-    To the former belong the calls read without a text that is stored since. That happens once: the
-    next reading is made with every text stored, by the same tests as those of its standing."""
+    To the former belong the calls read without a text that is stored since, or with a held
+    transcript. That happens once: the next reading is made with every text stored that is not
+    held, by the same tests as those of its standing, and counts while the right one is missing."""
     chosen = chosen_call_readings(conn, model=model_name)
     unread, outdated = [], []
     for call in stored:
         found = chosen.get(_key(call))
-        if found is None or found.standing is Standing.MISSED_A_TEXT:
+        if found is None or found.standing in READ_AGAIN:
             unread.append(call)
         elif not found.counts:
             outdated.append(call)

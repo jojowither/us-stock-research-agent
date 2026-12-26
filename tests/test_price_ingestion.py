@@ -7,7 +7,6 @@ import httpx
 import pytest
 from conftest import AAPL_PRICES, TEST_TIINGO_TOKEN, tiingo_day
 from fastmcp import Client
-from fastmcp.exceptions import ToolError
 
 from earnings_signals import store
 from stock_agent import db, price_ingestion
@@ -371,17 +370,13 @@ async def test_at_the_hourly_limit_given_tickers_are_named_for_the_next_run(
 async def test_a_rerun_replaces_the_companys_prices(ingest, ingest_prices, tiingo_prices):
     assert ingest("AAPL") == 0
     assert ingest_prices("AAPL") == 0
-    # A correction changes one close, and Tiingo no longer returns 2026-06-26.
-    tiingo_prices["AAPL"] = [
-        tiingo_day("2026-06-29", 203.75, 202.5),
-        tiingo_day("2026-06-30", 205.5, 204.25),
-    ]
+    # A correction changes one close.
+    tiingo_prices["AAPL"][2] = tiingo_day("2026-06-30", 205.5, 204.25)
 
     assert ingest_prices("AAPL") == 0
 
     assert await share_price("AAPL", "2026-06-30") == "205.5"
-    with pytest.raises(ToolError):
-        await share_price("AAPL", "2026-06-26")
+    assert await share_price("AAPL", "2026-06-29") == "203.75"
 
 
 def _not_found(request: httpx.Request) -> httpx.Response:
@@ -405,7 +400,7 @@ def _no_prices(request: httpx.Request) -> httpx.Response:
 
 
 def _a_trading_day_twice(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, json=[AAPL_PRICES[2], AAPL_PRICES[2]])
+    return httpx.Response(200, json=[*AAPL_PRICES, AAPL_PRICES[2]])
 
 
 def _unreachable(request: httpx.Request) -> httpx.Response:

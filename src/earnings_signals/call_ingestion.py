@@ -34,6 +34,8 @@ from earnings_signals.calls import (
 )
 from earnings_signals.estimates import EXPECTED_DAYS_AHEAD, estimate_next
 from earnings_signals.groups import Group, companies, group_of
+from earnings_signals.held_transcript import in_words
+from earnings_signals.readings import require_verdicts
 from earnings_signals.settings import CallIngestSettings
 from earnings_signals.signals import VALIDATED_FROM
 from earnings_signals.trading_calendar import in_time_deadline, is_new_call
@@ -223,6 +225,8 @@ def ingest_calls(
         try:
             # Each stored item is committed at once: a request spent is never repeated.
             conn.autocommit = True
+            if dry_run:
+                require_verdicts(conn)
             work = _plan(conn, tickers or [], now, result)
             midnight = datetime.combine(eastern_date(now), datetime.min.time(), EASTERN)
             allowance = max(0, limit - store.requests_since(conn, midnight))
@@ -464,9 +468,9 @@ def _back_off_is_over(
 
 
 def is_given_up(call: Announcement, asked: store.RequestHistory | None) -> bool:
-    """Whether Ingestion no longer asks for the transcript of a call that has none stored, as the
-    source has none. `asked` is what `store.request_history` finds for its quarter: without a
-    stored transcript its answers were all empty, and a failure is not one."""
+    """Whether Ingestion no longer asks for the transcript of a call that has none stored, or a
+    held one, as the source has no other. `asked` is what `store.request_history` finds for its
+    quarter: its answers were all empty or held, and a failure is not one."""
     if asked is None or asked.last_answered is None:
         return False
     return (
@@ -555,6 +559,7 @@ def _kept(left: int, work: _Work) -> str:
 class _Outcome(Enum):
     TRANSCRIPT = auto()
     NO_TRANSCRIPT = auto()
+    HELD = auto()
     EPS_RESULTS = auto()
     NO_EPS_RESULTS = auto()
 
@@ -574,6 +579,8 @@ def _work_through(
     done: Counter[_Outcome] = Counter()
     stopped = "" if allowance else "today's requests are already made; "
     without_eps: list[str] = []
+    held: list[str] = []
+    used: set[store.CallKey] = set()
     unreached = 0
     for made, item in enumerate(work.items[:allowance]):
         if _is_kept(item, allowance - made, work):
@@ -598,18 +605,32 @@ def _work_through(
         done[outcome] += 1
         if item.quarter is not None and outcome is _Outcome.TRANSCRIPT:
             work.awaited.discard((item.company.ticker, item.quarter))
+            used.add((item.company.ticker, item.quarter))
         if outcome is _Outcome.NO_EPS_RESULTS:
             without_eps.append(item.company.ticker)
+        if item.quarter is not None and outcome is _Outcome.HELD:
+            ticker = item.company.ticker
+            reason = store.held_transcripts(conn, [ticker])[ticker, item.quarter]
+            held.append(f"{ticker} {item.quarter} ({in_words(reason)})")
     remaining = len(work.items) - done.total()
     days = math.ceil(remaining / DAILY_REQUESTS)
     absent_eps = (
         f"; Alpha Vantage has no EPS results for {', '.join(without_eps)}" if without_eps else ""
     )
+    held_ones = f"; held and not used: {'; '.join(held)}" if held else ""
+    # A run that lost the database still sums up what it did.
+    found = store.doubted_transcripts(conn) if used and not conn.closed else {}
+    doubted = "; ".join(
+        f"{ticker} {quarter} ({in_words(reason)})"
+        for (ticker, quarter), reason in found.items()
+        if (ticker, quarter) in used
+    )
+    doubted_ones = f"; used, but look at the transcript: {doubted}" if doubted else ""
     return (
         f"{stopped}stored {done[_Outcome.TRANSCRIPT]} transcripts and the EPS results of "
         f"{done[_Outcome.EPS_RESULTS]} Companies; {done[_Outcome.NO_TRANSCRIPT]} transcripts "
         f"were not available; {remaining} requests remain, about {days} days at "
-        f"{DAILY_REQUESTS} a day{absent_eps}"
+        f"{DAILY_REQUESTS} a day{absent_eps}{held_ones}{doubted_ones}"
     )
 
 
@@ -621,8 +642,10 @@ def _fetch(conn: psycopg.Connection, source: _AlphaVantage, item: _Item, now: da
         if item.quarter is not None:
             transcript = source.transcript(ticker, item.quarter)
             with _storing(), conn.transaction():
-                store.save_transcript(conn, cik, transcript, now)
+                held = store.save_transcript(conn, cik, transcript, now)
                 store.log_request(conn, cik, item.name, now, answered=True)
+            if held is not None:
+                return _Outcome.HELD
             return _Outcome.TRANSCRIPT if transcript.turns else _Outcome.NO_TRANSCRIPT
         results = source.eps_results(ticker)
         with _storing(), conn.transaction():

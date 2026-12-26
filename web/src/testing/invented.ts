@@ -4,6 +4,8 @@ import type {
   CallSignal,
   ComingCall,
   ComingCalls,
+  Freshness,
+  Hold,
   LatestCalls,
   ListedCall,
   PublishedNumbers,
@@ -17,12 +19,24 @@ export const noLinks: StoryLinks = {
   open: () => {},
 };
 
+export const allFresh: Freshness = {
+  companies: 90,
+  looked_for_at: "2027-01-27T00:10:00Z",
+  not_looked_for: [],
+  prices_until: "2027-01-26",
+  prices_due_until: "2027-01-25",
+  prices_behind: [],
+  prices_checked_from: "2026-01-01",
+  prices_with_gaps: [],
+};
+
 export const nothingPublished: PublishedNumbers = { reported_earlier: false };
 
 /** What the API says of a release without a Release Reading. */
 export const nothingReleased: ReleaseNumbers = {
   outlook: "not_known",
   eps_basis: "not_known",
+  eps_basis_not_stated: [],
   refused: [],
 };
 
@@ -62,6 +76,8 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     fiscal_quarter: "2026Q4",
     announced_at: "2027-01-26T21:05:00Z",
     state: "read",
+    hold: null,
+    doubt: null,
     caution_score: 0,
     flagged: false,
     signals: [],
@@ -81,6 +97,13 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     ...changes,
   };
 }
+
+export const HOLD: Hold = {
+  fiscal_quarter: "2026Q4",
+  reason: "no_prepared_remarks",
+  what: "the source sent another call's transcript",
+  why: "it has few words before the questions",
+};
 
 export const unread = (state: Exclude<ListedCall["state"], "read">): Partial<ListedCall> => ({
   state,
@@ -118,6 +141,7 @@ export function listing(changes: Partial<LatestCalls> = {}): LatestCalls {
     ],
     hand_check: null,
     unreadable: 0,
+    held: [],
     calls: [listedCall()],
     ...changes,
   };

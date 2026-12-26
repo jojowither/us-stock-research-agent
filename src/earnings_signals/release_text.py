@@ -1,7 +1,7 @@
 """The periods and the figures the lines of an Earnings Release name, as they are printed."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 
@@ -143,7 +143,7 @@ _AMOUNT = (
     r"(?:US)?(?P<sign>[($\s]*[-\u2010-\u2013\u2212]?[($\s]*)"
     rf"(?P<number>{NUMBER})(?!\d|[.,]\d)\s?(?P<closed>\))?"
     r"(?:\s?(?P<unit>billions?|millions?|thousands?|bn|[BMK])\b)?\)?"
-    r"(?P<percent>\s?(?:%|percent\b|pts?\b|bps\b|basis\s+points|points\b|x\b|GW\b|MW\b))?"
+    r"(?P<percent>\s?(?:%|per\s?cent\b|(?:percentage[\s-]+)?(?:pts?|points?)\b|bps\b|basis[\s-]+points?\b|x\b|GW\b|MW\b))?"
 )
 _FIRST = re.compile(r"(?<![\w.,)/%])(?<!\w[-\u2010-\u2013])" + _AMOUNT, re.I)
 _SECOND = re.compile(_AMOUNT, re.I)
@@ -239,12 +239,19 @@ def find_expressions(line: str) -> list[Expression]:
         if joined is None and re.search(r"\bbetween\W*$", hidden[: match.start()], re.I):
             joined = _AND.match(hidden, end)
         second = _SECOND.match(hidden, joined.end()) if joined else None
-        if second and not (
-            _LONE_DASH.search(hidden, match.start(), joined.end() if joined else end)
-            and _falls(match, second)
-            and not _LOSS.search(hidden)
+        if (
+            second
+            and not (
+                _LONE_DASH.search(hidden, match.start(), joined.end() if joined else end)
+                and _falls(match, second)
+                and not _LOSS.search(hidden)
+            )
+            and (is_plus_minus or not _mixes_percent_and_money(match, second))
         ):
             parts, end = [*parts, _part(second)], second.end()
+            if not is_plus_minus and parts[1].is_percent:
+                # "12 to 14 percent" says it once, for both.
+                parts[0] = replace(parts[0], is_percent=True)
         else:
             is_plus_minus = False
         position = end
@@ -252,6 +259,14 @@ def find_expressions(line: str) -> list[Expression]:
             start = match.start() + len(match.group()) - len(match.group().lstrip())
             found.append(Expression(start, end, tuple(parts), is_plus_minus))
     return sorted(found, key=lambda expression: expression.start)
+
+
+def _mixes_percent_and_money(first: re.Match[str], second: re.Match[str]) -> bool:
+    """Whether one of two figures is a percentage and the other an amount of money, as in "grew 14
+    percent to $4.4 billion"."""
+    is_percent = [match["percent"] is not None for match in (first, second)]
+    is_money = [match["unit"] is not None or "$" in match["sign"] for match in (first, second)]
+    return is_percent == [not money for money in is_money] and any(is_money) and any(is_percent)
 
 
 def _falls(first: re.Match[str], second: re.Match[str]) -> bool:
