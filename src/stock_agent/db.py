@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 from stock_agent.error_text import first_line
 from stock_agent.facts import Filing, FinancialFact, FinancialMetric
 from stock_agent.filing_text import Passage
-from stock_agent.market_calendar import HOLIDAY_LIST, IS_TRADING_DAY
+from stock_agent.market_calendar import HOLIDAY_LIST, IS_TRADING_DAY, LISTED_FROM
 
 
 @dataclass(frozen=True)
@@ -398,19 +398,21 @@ def newest_trading_days(conn: psycopg.Connection) -> list[StoredHistory]:
 
 
 def price_days(conn: psycopg.Connection, cik: int) -> list[date]:
-    """The Trading Days whose prices the Company must not lose, oldest first: without those on which
-    nothing was traded and the close stayed the same. The source sends such a row for a halted share
-    or a closed market, and may take it back."""
+    """The Trading Days whose prices the Company must not lose, oldest first: without those since
+    `LISTED_FROM` on which nothing was traded and the close stayed the same. The source sends such
+    a row for a halted share or a closed market, and may take it back; Ingestion warns when one of
+    these days is missing. It does not for older days, so they must stay."""
     rows = conn.execute(
         f"""
         SELECT trading_day FROM (
             SELECT trading_day,
-                   volume = 0 AND share_price = lag(share_price) OVER (ORDER BY trading_day) AS idle
+                   trading_day >= %(listed_from)s AND volume = 0
+                       AND share_price = lag(share_price) OVER (ORDER BY trading_day) AS idle
             FROM share_prices WHERE cik = %(cik)s AND {IS_TRADING_DAY}
         ) days
         WHERE idle IS NOT TRUE ORDER BY trading_day
         """,
-        {"cik": cik, "holidays": HOLIDAY_LIST},
+        {"cik": cik, "holidays": HOLIDAY_LIST, "listed_from": LISTED_FROM},
     ).fetchall()
     return [day for (day,) in rows]
 

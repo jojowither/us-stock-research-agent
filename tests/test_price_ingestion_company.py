@@ -413,3 +413,14 @@ def test_a_row_without_any_trade_can_be_taken_back(
     else:
         stored = price_ingestion.ingest_company("AAPL", transport=tiingo)
         assert stored.splitlines()[0] == "AAPL: stored the prices of 2 Trading Days"
+
+
+def test_an_old_day_without_any_trade_must_not_be_lost(apple, tiingo, tiingo_prices):
+    """No warning names a missing day of before the calendar, so the history is refused."""
+    days = [tiingo_day(f"2025-12-{day}", 11.0, 11.0) for day in (22, 23, 24)]
+    tiingo_prices["AAPL"] = [days[0], days[1] | {"volume": 0}, days[2]]
+    price_ingestion.ingest_company("AAPL", transport=tiingo)
+    tiingo_prices["AAPL"] = [days[0], days[2]]
+
+    with pytest.raises(price_ingestion.PriceIngestionFailure, match="lacks 1 of the 3"):
+        price_ingestion.ingest_company("AAPL", transport=tiingo)
