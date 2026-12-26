@@ -43,6 +43,7 @@ from earnings_signals.validation_report import ValidationReport
 from stock_agent import db
 from stock_agent.db import DailyPrice
 from stock_agent.db import add_company as add_company
+from stock_agent.market_calendar import HOLIDAY_LIST, IS_TRADING_DAY
 from stock_agent.passing import Failure
 
 # The item under which requests for a Company's EPS results are logged.
@@ -469,12 +470,13 @@ def last_looks(conn: psycopg.Connection) -> dict[str, datetime]:
 def price_days(conn: psycopg.Connection, since: date) -> dict[str, list[date]]:
     """The Trading Days from `since` on that each Company has a price of, by ticker."""
     rows = conn.execute(
-        """
+        f"""
         SELECT c.ticker, array_agg(s.trading_day) FROM share_prices s JOIN companies c USING (cik)
         -- A price of zero counts as none wherever returns are computed.
-        WHERE s.trading_day >= %s AND s.adjusted_close > 0 GROUP BY c.ticker
+        WHERE s.trading_day >= %(since)s AND s.adjusted_close > 0 AND {IS_TRADING_DAY}
+        GROUP BY c.ticker
         """,
-        (since,),
+        {"since": since, "holidays": HOLIDAY_LIST},
     ).fetchall()
     return dict(rows)
 
@@ -482,14 +484,15 @@ def price_days(conn: psycopg.Connection, since: date) -> dict[str, list[date]]:
 def last_price_days(conn: psycopg.Connection) -> dict[str, date]:
     """The last Trading Day each Company has a price of, by ticker."""
     rows = conn.execute(
-        """
+        f"""
         SELECT c.ticker, last.trading_day FROM companies c
         -- One step in the index for each Company, not a scan of every price.
         CROSS JOIN LATERAL (
-            SELECT trading_day FROM share_prices s WHERE s.cik = c.cik
+            SELECT trading_day FROM share_prices s WHERE s.cik = c.cik AND {IS_TRADING_DAY}
             ORDER BY trading_day DESC LIMIT 1
         ) last
-        """
+        """,
+        {"holidays": HOLIDAY_LIST},
     ).fetchall()
     return dict(rows)
 
@@ -1034,15 +1037,15 @@ def daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[Dai
 
 def _daily_prices(conn: psycopg.Connection, ticker: str, start: date) -> list[tuple[Any, ...]]:
     return conn.execute(
-        """
+        f"""
         SELECT s.trading_day, s.share_price, s.adjusted_close, s.adjusted_open, s.volume,
                -- Read as JSON, which has no such key before the next price Ingestion adds it.
                (to_jsonb(s) ->> 'split_factor')::numeric
         FROM share_prices s JOIN companies c USING (cik)
-        WHERE c.ticker = %s AND s.trading_day >= %s
+        WHERE c.ticker = %(ticker)s AND s.trading_day >= %(start)s AND {IS_TRADING_DAY}
         ORDER BY s.trading_day
         """,
-        (ticker, start),
+        {"ticker": ticker, "start": start, "holidays": HOLIDAY_LIST},
     ).fetchall()
 
 

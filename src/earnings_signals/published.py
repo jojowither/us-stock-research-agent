@@ -40,9 +40,11 @@ from earnings_signals.returns import (
     peer_relative_return,
     price_change,
     reaction_start,
+    trading_days_of,
 )
 from earnings_signals.trading_cost import TradingCost, cost_of
 from stock_agent.db import DailyPrice
+from stock_agent.market_calendar import LISTED_FROM
 from stock_agent.passing import Failure
 from stock_agent.price_checks import ByDay, by_day, closes_of
 
@@ -195,7 +197,7 @@ def _industry_prices(
     return _IndustryPrices(
         prices=prices,
         closes={ticker: closes_of(days) for ticker, days in prices.items()},
-        trading_days=sorted({day for days in prices.values() for day in days}),
+        trading_days=trading_days_of(prices),
     )
 
 
@@ -249,7 +251,7 @@ def _numbers(
 
 def _entry_day_ahead(announced_at: datetime) -> date | None:
     """The entry day by the calendar, for an announcement the stored prices do not go beyond."""
-    if eastern_date(announced_at) < trading_calendar.LISTED_FROM:
+    if eastern_date(announced_at) < LISTED_FROM:
         return None
     return trading_calendar.entry_day(announced_at)
 
@@ -260,7 +262,7 @@ def _reach_the_announcement(trading_days: Sequence[date], announced_at: datetime
     if day_after_announcement(trading_days, announced_at) is not None:
         return True
     last = close_before(trading_days, announced_at)
-    if last is None or last < trading_calendar.LISTED_FROM:
+    if last is None or last < LISTED_FROM:
         return False
     next_close = trading_calendar.in_time_deadline(datetime.combine(last, MARKET_CLOSE, EASTERN))
     return next_close >= announced_at

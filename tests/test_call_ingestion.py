@@ -1265,7 +1265,7 @@ def test_a_company_announcing_past_the_calendar_fails_alone(nvidia, run, source,
     assert run(now=late + timedelta(hours=1)) == 1
 
     [line] = capsys.readouterr().err.splitlines()
-    assert line.startswith("signals-ingest-calls: MSFT: the NYSE holidays in trading_calendar.py")
+    assert line.startswith("signals-ingest-calls: MSFT: the NYSE holidays in market_calendar.py")
     assert source.asked[0] == "NVDA 2027Q3"
 
 

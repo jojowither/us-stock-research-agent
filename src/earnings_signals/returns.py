@@ -3,7 +3,7 @@ apart the avoided and the kept calls are. Nothing here reads the store."""
 
 import random
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -47,6 +47,27 @@ DOUBTFUL_PRICE = "a stored price it needs looks wrong"
 
 # Adjusted Closes by ticker, then by Trading Day.
 type Closes = Mapping[str, Mapping[date, Decimal]]
+
+
+# On so few rows an idle day can be a halted share's.
+MIN_IDLE_ROWS = 5
+
+
+def trading_days_of(prices: Mapping[str, Mapping[date, DailyPrice]]) -> list[date]:
+    """The days on which any of the Companies has a price; oldest first. A day whose every row has
+    no volume and the close of the row before is none of them: the market was closed without being
+    in the calendar yet, as after a president's death."""
+    rows: Counter[date] = Counter()
+    idle: Counter[date] = Counter()
+    for own in prices.values():
+        rows.update(own.keys())
+        before: DailyPrice | None = None
+        for day in sorted(own):
+            price = own[day]
+            if before and price.volume == 0 and price.share_price == before.share_price:
+                idle[day] += 1
+            before = price
+    return sorted(day for day in rows if rows[day] != idle[day] or rows[day] < MIN_IDLE_ROWS)
 
 
 class Unmeasurable(Exception):

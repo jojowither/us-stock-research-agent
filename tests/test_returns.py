@@ -21,7 +21,9 @@ from earnings_signals.returns import (
     spread_change,
     spread_change_interval,
     spread_interval,
+    trading_days_of,
 )
+from stock_agent.db import DailyPrice
 
 # Around Good Friday, 2026-04-03: Wed, Thu, (holiday, weekend,) Mon, Tue, Wed, Thu, Fri, Mon.
 DAYS = [date(2026, 4, day) for day in (1, 2, 6, 7, 8, 9, 10, 13)]
@@ -359,3 +361,12 @@ def test_peers_that_never_move_give_no_beta():
     moves = beta_moves() | {"P1": [0] * len(BETA_DAYS)}
 
     assert beta(BETA_DAYS, closes_from(moves), "OWN", PEERS, BETA_END) is None
+
+
+def test_a_halted_share_alone_does_not_close_the_market():
+    ten = Decimal(10)
+    days = {day: DailyPrice(day, ten, ten, None, 0) for day in DAYS[:2]}
+
+    assert trading_days_of(dict.fromkeys(("A", "B", "C", "D"), days)) == DAYS[:2]
+    # The first row has none before it to compare with.
+    assert trading_days_of(dict.fromkeys(("A", "B", "C", "D", "E"), days)) == DAYS[:1]
