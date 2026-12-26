@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
@@ -77,6 +78,15 @@ def validated(conn, exported_on, capsys) -> psycopg.Connection:
     assert validation.main([]) == 0
     capsys.readouterr()
     return conn
+
+
+def save_newer_report(conn: psycopg.Connection, report: dict[str, Any]) -> None:
+    """Dated by the newest one: the server's clock can be behind the one that dated that."""
+    conn.execute(
+        "INSERT INTO earnings.validation_reports"
+        " SELECT max(created_at) + interval '1 second', %s FROM earnings.validation_reports",
+        (Jsonb(report),),
+    )
 
 
 def rows(folder: Path, name: str) -> list[dict[str, str]]:
@@ -525,12 +535,7 @@ def test_without_a_report_of_this_version_it_names_the_command_to_run(
 
 def test_a_report_without_the_increment_names_the_command_to_run(validated, tmp_path, capsys):
     old = latest_report(validated).model_dump(mode="json", exclude={"increment"})
-    # Newer for certain: the server's clock can be behind the one that dated the report.
-    validated.execute(
-        "INSERT INTO earnings.validation_reports"
-        " SELECT max(created_at) + interval '1 second', %s FROM earnings.validation_reports",
-        (Jsonb(old),),
-    )
+    save_newer_report(validated, old)
 
     assert validation_export.main([str(tmp_path)]) == 1
     assert error_line(capsys).endswith("run `uv run signals-validate` first")
@@ -648,9 +653,7 @@ def test_transcripts_that_were_never_checked_are_a_setup_problem(validated, tmp_
 def test_an_export_that_does_not_give_the_stored_result_fails_the_run(validated, tmp_path, capsys):
     report = latest_report(validated).model_dump(mode="json")
     report["increment"]["overlap"] = 5
-    validated.execute(
-        "INSERT INTO earnings.validation_reports VALUES (now(), %s)", (Jsonb(report),)
-    )
+    save_newer_report(validated, report)
 
     assert validation_export.main([str(tmp_path)]) == 1
     assert error_line(capsys) == (
