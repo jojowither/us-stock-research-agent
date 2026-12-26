@@ -2,8 +2,8 @@
 
 import { epsRange, usd, usdRange } from "../amounts";
 import type { FigureResult, ListedCall, OutlookResult } from "../api/api";
-import { change } from "../words";
-import { type Line, NOT_KNOWN } from "./releaseWords";
+import { change, upperFirst } from "../words";
+import { type Line, NOT_KNOWN, outdatedReading } from "./releaseWords";
 
 type Expected = NonNullable<FigureResult["expected"]>;
 type Kept = FigureResult & { expected: Expected };
@@ -14,7 +14,6 @@ const NAMES: Record<FigureResult["figure"], string> = {
   eps_gaap: "GAAP EPS",
   eps_non_gaap: "non-GAAP EPS",
 };
-const upperFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** "Revenue above, GAAP EPS within", or that nothing was compared. */
 export function resultAnswer(result: OutlookResult | null): string {
@@ -71,6 +70,8 @@ function withoutOutlook(
       return `No earnings release of ${before} is stored.`;
     case "before_not_read":
       return `The release of ${before} has not been read, so its outlook is not known.`;
+    case "before_outdated":
+      return `The outlook is not known: ${outdatedReading(`the release of ${before}`)}.`;
     case "no_outlook":
       return `No revenue or EPS outlook for ${quarter} was found in the release of ${before}.`;
   }
@@ -102,6 +103,8 @@ function notReported({ figure, not_compared }: FigureResult, name: string): stri
   switch (not_compared) {
     case "result_not_read":
       return `${name} not known (the release has not been read)`;
+    case "result_outdated":
+      return `${name} not known (${outdatedReading()})`;
     case "result_refused":
       return `${name} not known (the figure read did not match its quote)`;
     case "not_in_release":

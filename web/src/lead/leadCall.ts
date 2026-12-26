@@ -2,11 +2,14 @@ import type { Answer, LatestCalls, ListedCall, Problem } from "../api/api";
 import type { Choices } from "../choices";
 
 /** The call that leads the page when the reader named none: the newest flagged one, else the
- * newest read one, else the newest. `calls` come newest first, as the API sends them. */
+ * newest read one, else the newest. One whose transcript is in doubt leads only when every read
+ * one is: its score may miss a part of the call. `calls` come newest first, as the API sends
+ * them. */
 export function leadCall(calls: ListedCall[]): ListedCall | undefined {
-  return (
-    calls.find((call) => call.flagged) ?? calls.find((call) => call.state === "read") ?? calls[0]
-  );
+  const read = calls.filter((call) => call.state === "read");
+  const sure = read.filter((call) => call.doubt === null);
+  const from = sure.length > 0 ? sure : read;
+  return from.find((call) => call.flagged) ?? from[0] ?? calls[0];
 }
 
 export type CallsAnswer = Answer<"/signals/calls">;

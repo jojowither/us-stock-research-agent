@@ -161,7 +161,7 @@ One more Check, the **Increment**, measures what the signals add: among the call
 
 Only calls announced after the model's knowledge cutoff count, since a model may remember what a share did after an older one. That leaves few calls, so "no difference shown" is a likely and honest result. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
 
-The page at <http://localhost:8000> leads with one call, told like a story: a headline by fixed rules, the score, the quotes word for word and the published numbers. The band below the headline is the call itself, drawn from its transcript: tall is long sentences, dark is a long speech, and red is where a new warning is said. The Streamlit pages at <http://localhost:8501> show the same signals as a plain table, and the validation.
+The page at <http://localhost:8000> leads with one call, never one whose transcript is in doubt while another read one is not, told like a story: a headline by fixed rules, the score, the quotes word for word and the published numbers. The band below the headline is the call itself, drawn from its transcript: tall is long sentences, dark is a long speech, and red is where a new warning is said. The Streamlit pages at <http://localhost:8501> show the same signals as a plain table, and the validation.
 
 ![The earnings signals page with made-up Companies, scores and quotes](docs/images/earnings-signals.jpg)
 

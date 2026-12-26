@@ -22,6 +22,9 @@ const OUTDATED: Record<Exclude<ReadingRecord["standing"], "counts">, string> = {
 
 export const OUTDATED_READING = "Outdated reading";
 
+/** The same as `TranscriptNote`, where a score stands in a list. */
+export const DOUBTED_TRANSCRIPT = "Transcript in doubt";
+
 export const isOutdated = ({ record }: Pick<ReadCall, "record">) =>
   record != null && record.standing !== "counts";
 
@@ -46,10 +49,16 @@ export function ReadingNotes({ call }: { call: ReadCall }) {
 }
 
 /** That something speaks against the call's transcript, which is used all the same. */
-export function TranscriptNote({ call: { doubt } }: { call: Pick<ListedCall, "doubt"> }) {
+export function TranscriptNote({
+  call: { doubt },
+  className = "read-with",
+}: {
+  call: Pick<ListedCall, "doubt">;
+  className?: string;
+}) {
   if (doubt === null) return null;
   return (
-    <p className="read-with">
+    <p className={className}>
       <strong>Look at the transcript.</strong> It is used, but {holdInWords(doubt)}.
     </p>
   );

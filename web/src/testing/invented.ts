@@ -38,6 +38,7 @@ export const nothingPublished: PublishedNumbers = { reported_earlier: false };
 
 /** What the API says of a release without a Release Reading. */
 export const nothingReleased: ReleaseNumbers = {
+  is_outdated: false,
   outlook: "not_known",
   eps_basis: "not_known",
   eps_basis_not_stated: [],
@@ -120,6 +121,12 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     ...changes,
   };
 }
+
+export const doubt: NonNullable<ListedCall["doubt"]> = {
+  reason: "no_closing_words",
+  what: "the transcript may be cut off",
+  why: "it has no closing words at its end",
+};
 
 export const HOLD: Hold = {
   fiscal_quarter: "2026Q4",

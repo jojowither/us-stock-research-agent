@@ -1,5 +1,5 @@
 import type { ComingCall, ComingCalls, ComingCompany, Group } from "../api/api";
-import { isOutdated } from "../ReadingNotes";
+import { DOUBTED_TRANSCRIPT, isOutdated } from "../ReadingNotes";
 import { day } from "../time";
 import { GROUPS } from "../words";
 import type { ComingChoices } from "./choices";
@@ -116,6 +116,10 @@ export function missingIn(calls: ComingCall[]): string[] {
     ...lacking(
       "Last call not read",
       (call) => state(call) !== "read" && state(call) !== "older_format",
+    ),
+    ...lacking(
+      DOUBTED_TRANSCRIPT,
+      ({ last_call }) => last_call?.caution_score != null && last_call.doubt !== null,
     ),
     ...lacking("Reading outdated", ({ last_call }) => last_call !== null && isOutdated(last_call)),
     ...lacking("Reading in an older format", (call) => state(call) === "older_format"),

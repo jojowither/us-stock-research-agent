@@ -52,6 +52,8 @@
 
 .coming-index a span > :nth-child(2) {
   flex: none;
+  max-width: 65%;
+  text-align: right;
 }
 
 .coming-index a > :last-child > :first-child {

@@ -5,17 +5,17 @@ import {
   expectedFigures,
   type Line,
   notComparedWith,
+  outdatedReading,
   outlookSaid,
   WITHOUT_TOTALS,
 } from "../lead/releaseWords";
+import { upperFirst } from "../words";
 
 export interface Guided {
   /** What nobody can tell of it, which is not the same as no outlook; null when nothing is. */
   missing: "outlook" | "figures" | null;
   lines: Line[];
 }
-
-const upperFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** What the last release said of the quarter now coming, the figures first. */
 export function guided({ last_call, fiscal_quarter }: ComingCall): Guided {
@@ -37,7 +37,10 @@ export function guided({ last_call, fiscal_quarter }: ComingCall): Guided {
   }
   const missing = figuresKnown ? null : "figures";
   if (release.read_at == null) {
-    return { missing, lines: [`${upperFirst(first)}, its figures have not been read`] };
+    const why = release.is_outdated
+      ? `its figures are not shown: ${outdatedReading()}`
+      : "its figures have not been read";
+    return { missing, lines: [`${upperFirst(first)}, ${why}`] };
   }
   if (words.includes(WITHOUT_TOTALS)) {
     return { missing, lines: [WITHOUT_TOTALS] };

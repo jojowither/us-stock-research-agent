@@ -654,7 +654,7 @@ export interface components {
              * @description The same for EPS, in US dollars.
              */
             usd_from_midpoint: string | null;
-            /** @description `outlook_refused` and `result_refused`: the figure did not match its quote. `scope_changed`: the outlook was more than 40% above or below the quarter it was given in. `scope_not_checked`: the release before has no known revenue above zero or no known revenue outlook, so that cannot be told. `result_not_read`: there is no reading of the quarter's own release. `not_in_release`: none was found there; EPS on the other basis does not count. `share_split`, of EPS alone: the shares were split between the two announcements. `split_not_checked`: the stored prices do not cover the days between them. */
+            /** @description `outlook_refused` and `result_refused`: the figure did not match its quote. `scope_changed`: the outlook was more than 40% above or below the quarter it was given in. `scope_not_checked`: the release before has no known revenue above zero or no known revenue outlook, so that cannot be told. `result_not_read`: there is no reading of the quarter's own release. `result_outdated`: its reading is outdated and is made again by `signals-update`. `not_in_release`: none was found there; EPS on the other basis does not count. `share_split`, of EPS alone: the shares were split between the two announcements. `split_not_checked`: the stored prices between them are missing or do not settle it. */
             not_compared: components["schemas"]["NoResult"] | null;
         };
         /**
@@ -1130,13 +1130,13 @@ export interface components {
          * @description Why one figure is not compared.
          * @enum {string}
          */
-        NoResult: "outlook_refused" | "scope_changed" | "scope_not_checked" | "result_not_read" | "result_refused" | "not_in_release" | "share_split" | "split_not_checked";
+        NoResult: "outlook_refused" | "scope_changed" | "scope_not_checked" | "result_not_read" | "result_outdated" | "result_refused" | "not_in_release" | "share_split" | "split_not_checked";
         /**
          * NoResults
          * @description Why there is no outlook to compare anything with.
          * @enum {string}
          */
-        NoResults: "no_release_before" | "before_not_read" | "no_outlook";
+        NoResults: "no_release_before" | "before_not_read" | "before_outdated" | "no_outlook";
         /**
          * NotCompared
          * @description Why an outlook with known figures is not compared with the quarter just reported.
@@ -1180,7 +1180,7 @@ export interface components {
              * @description Revenue, GAAP EPS and non-GAAP EPS, each only when that outlook gave it. Empty for the reason in `not_compared`.
              */
             figures: components["schemas"]["FigureResult"][];
-            /** @description `no_release_before`: no Earnings Release is stored for the quarter before. `before_not_read`: there is no reading of it. `no_outlook`: no revenue or EPS outlook for this quarter was found in it. */
+            /** @description `no_release_before`: no Earnings Release is stored for the quarter before. `before_not_read`: there is no reading of it. `before_outdated`: its reading is outdated and is made again by `signals-update`. `no_outlook`: no revenue or EPS outlook for this quarter was found in it. */
             not_compared: components["schemas"]["NoResults"] | null;
         };
         /**
@@ -1352,9 +1352,15 @@ export interface components {
         ReleaseNumbers: {
             /**
              * Read At
-             * @description Null when there is no Release Reading of the stored release.
+             * @description Null when no Release Reading of the stored release counts.
              */
             read_at?: string | null;
+            /**
+             * Is Outdated
+             * @description One of it is stored, but made by another model, under other instructions or in an older format, so nothing of it is given until `signals-update` reads the release again. False with a null `read_at`: the release was never read.
+             * @default false
+             */
+            is_outdated: boolean;
             /** @description `new_period`: an outlook for a period that had none before, so it is compared with nothing. `none`: the release gives no outlook. */
             outlook: components["schemas"]["OutlookState"];
             next_quarter?: components["schemas"]["Outlook"] | null;

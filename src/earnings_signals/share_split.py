@@ -8,7 +8,7 @@ from itertools import pairwise
 from math import log
 
 from stock_agent.db import DailyPrice
-from stock_agent.price_checks import find_doubts
+from stock_agent.price_checks import find_doubts, find_large_moves
 
 # A dividend moves the two apart as well, by its share of the price: at most 1.2% on one day for
 # the Companies of both groups since December 2025. The smallest usual split, 5 for 4, moves them
@@ -25,7 +25,8 @@ def was_split(prices: Sequence[DailyPrice], after: date, until: date) -> bool | 
     """Whether a split or a reverse split took effect after `after` and up to `until`, both days of
     announcements. `prices` are oldest first; those outside the two days help to tell a split from
     a wrong price. None when they do not tell: they do not reach both days, one between them is
-    doubtful or not above zero, or a jump does not look like a split."""
+    doubtful or not above zero, both closes moved so far on one that it may be a split nobody
+    restated, or a jump does not look like a split."""
     start = max((p.trading_day for p in prices if p.trading_day <= after), default=None)
     end = min((p.trading_day for p in prices if p.trading_day >= until), default=None)
     if start is None or end is None:
@@ -34,6 +35,8 @@ def was_split(prices: Sequence[DailyPrice], after: date, until: date) -> bool | 
     if any(p.share_price <= 0 or p.adjusted_close <= 0 for p in covered):
         return None
     if find_doubts(prices).of_window(start, end) is not None:
+        return None
+    if any(start < day <= end for day in find_large_moves(prices)):
         return None
     jumps = _jumps(prices)
     between = [jump for jump in jumps if start < jump.day <= end]

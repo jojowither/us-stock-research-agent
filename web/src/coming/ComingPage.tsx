@@ -234,7 +234,7 @@ function reactionInShort(past: PastReaction, last: ComingCall["last_call"]): str
   ].join(", ");
 }
 
-/** "Score 3, flagged, outdated". */
+/** "Score 3, flagged, in doubt, outdated". */
 function scoreInShort(call: ComingCall["last_call"]): string {
   if (call === null) return "Not known";
   if (call.state === "older_format") return STATES.older_format;
@@ -242,6 +242,7 @@ function scoreInShort(call: ComingCall["last_call"]): string {
   return [
     `Score ${call.caution_score}`,
     ...(call.flagged ? ["flagged"] : []),
+    ...(call.doubt ? ["in doubt"] : []),
     ...(isOutdated(call) ? ["outdated"] : []),
   ].join(", ");
 }

@@ -51,6 +51,13 @@
   font-size: 18px;
 }
 
+.lead-doubt {
+  margin: 24px 0 0;
+  max-width: 46ch;
+  font-size: 21px;
+  line-height: 1.45;
+}
+
 .lead-standfirst {
   margin: 24px 0 0;
   max-width: 46ch;

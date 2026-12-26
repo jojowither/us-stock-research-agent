@@ -1,6 +1,6 @@
 import type { Answer, CompanyCall, HeldCall, LatestCalls } from "../api/api";
 import { CallLink, type StoryLinks } from "../CallLink";
-import { ReadingNotes, TranscriptNote } from "../ReadingNotes";
+import { DOUBTED_TRANSCRIPT, ReadingNotes, TranscriptNote } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { day, newYorkDate, useNow } from "../time";
 import { timeliness } from "../timeliness";
@@ -98,6 +98,7 @@ function Quarter({
         <span className={call.flagged ? "flagged" : undefined}>
           Caution score {call.caution_score}
           {call.flagged && ", flagged"}
+          {call.doubt && `, ${DOUBTED_TRANSCRIPT.toLowerCase()}`}
         </span>
         <span>{timeliness(call, now)}</span>
       </summary>

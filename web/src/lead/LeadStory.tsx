@@ -62,6 +62,7 @@ export function LeadStory(props: LeadStoryProps) {
               </p>
             )}
             <h1 id="lead-title">{headline(call, weights)}</h1>
+            <TranscriptNote call={call} className="lead-doubt" />
             <p className="lead-standfirst">
               {/* A model's words are shown exactly, never through Sentence. */}
               {next ? (
@@ -71,7 +72,6 @@ export function LeadStory(props: LeadStoryProps) {
                 "No warning was found in this call, so there is no quote to show.")
               )}
             </p>
-            <TranscriptNote call={call} />
           </div>
           <Score call={call} flagScore={flag_score} />
         </div>
