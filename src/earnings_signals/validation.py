@@ -102,7 +102,7 @@ from stock_agent import db
 from stock_agent.db import DailyPrice
 from stock_agent.error_text import first_line
 from stock_agent.passing import Failure
-from stock_agent.price_checks import ByDay, by_day, closes_of, find_large_moves
+from stock_agent.price_checks import ByDay, by_day, closes_of, find_large_moves, find_swings
 from stock_agent.settings import DatabaseSettings, explain
 
 # None of these is an option of the command: trying values until one looks good would fit the
@@ -161,6 +161,9 @@ class MeasuredCall:
     # The shares and days whose closes moved by more than a factor of 2 within the reaction or a
     # return of the call, its own or a Peer's.
     large_moves: frozenset[tuple[str, date]]
+    # The same for a move by a quarter that the next day took back, on a day one of them starts or
+    # ends on: between these days it changes no return.
+    swings: frozenset[tuple[str, date]]
     model: str
 
     def return_at(self, horizon: int) -> float | None:
@@ -211,6 +214,8 @@ class Stored:
 
     # The days on which a share's closes moved by more than a factor of 2, by ticker.
     large_moves: Mapping[str, Collection[date]] = field(default_factory=dict)
+    # The days whose move by a quarter or more the next day took back, by ticker.
+    swings: Mapping[str, Collection[date]] = field(default_factory=dict)
 
     def changes_after(
         self, read_at: datetime, source: store.Source, ticker: str
@@ -340,6 +345,7 @@ def _load(conn: psycopg.Connection) -> Stored:
         held=store.held_transcripts(conn, tickers),
         doubted=store.doubted_transcripts(conn),
         large_moves={ticker: find_large_moves(days.values()) for ticker, days in prices.items()},
+        swings={ticker: find_swings(days.values()) for ticker, days in prices.items()},
         source_versions={source: store.source_versions(conn, source) for source in store.Source},
     )
 
@@ -590,6 +596,13 @@ def _measure_call(
             for share in {ticker, *peers}
             for day in stored.large_moves.get(share, ())
             if start < day <= end
+        ),
+        swings=frozenset(
+            (share, day)
+            for start, end, peers in spans
+            for share in {ticker, *peers}
+            for day in (start, end)
+            if day in stored.swings.get(share, ())
         ),
         model=reading.model,
     )
@@ -963,7 +976,12 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"from the new one: {_calls_with(calls, lambda call: call.announcement_changed)}.",
         "Both closes moved by more than a factor of 2 in one day within the reaction or a return. "
         "A real crash can do this, and so can a split the source did not restate, so check the "
-        f"day; nothing is left out for it: {_large_moves(calls)}.",
+        "day; nothing is left out for it: "
+        f"{_shares_and_days(calls, lambda call: call.large_moves)}.",
+        "Both closes moved by a quarter or more and back the next day, on a day the reaction or a "
+        "return starts or ends on. A real share can do this, and so can an error in the source, so "
+        "check the day; nothing is left out for it: "
+        f"{_shares_and_days(calls, lambda call: call.swings)}.",
         f"With a Peer announcing between the announcement and the {MAIN_HORIZON}-day exit: "
         f"{sum(call.peer_announced for call in calls)} of {len(calls)}.",
         f"Published before the open but accepted by the SEC later, so the reaction starts from "
@@ -1021,11 +1039,13 @@ def _calls_with(calls: Sequence[MeasuredCall], holds: Callable[[MeasuredCall], b
     return f"{len(names)} of {len(calls)}{named}"
 
 
-def _large_moves(calls: Sequence[MeasuredCall]) -> str:
+def _shares_and_days(
+    calls: Sequence[MeasuredCall], days_of: Callable[[MeasuredCall], Collection[tuple[str, date]]]
+) -> str:
     """Each share and day with every call it is part of."""
     parts = []
-    for share, day in sorted({move for call in calls for move in call.large_moves}):
-        within = [call.result for call in calls if (share, day) in call.large_moves]
+    for share, day in sorted({move for call in calls for move in days_of(call)}):
+        within = [call.result for call in calls if (share, day) in days_of(call)]
         names = [
             f"{result.ticker} {result.fiscal_quarter}"
             + ("" if result.ticker == share else " as a Peer")

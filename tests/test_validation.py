@@ -2324,7 +2324,7 @@ def split_on(conn: psycopg.Connection, ticker: str, day: date, factor: int | Non
 
 
 def large_move_note(report: ValidationReport) -> str:
-    [note] = [note for note in report.notes if note.startswith("Both closes moved")]
+    [note] = [note for note in report.notes if note.startswith("Both closes moved by more than")]
     return note.rsplit("nothing is left out for it: ", 1)[1]
 
 
@@ -2381,3 +2381,42 @@ def test_prices_from_before_the_split_factor_was_kept_can_be_validated(conn):
         assert latest_report(conn).calls == 2
     finally:
         store.apply_schema(conn)
+
+
+def wrong_on(conn: psycopg.Connection, ticker: str, day: date, factor: str) -> str:
+    """Both closes are off by `factor` on that day alone. Returns what the note then names."""
+    conn.execute(
+        "UPDATE share_prices SET share_price = share_price * %(factor)s::numeric,"
+        " adjusted_close = adjusted_close * %(factor)s::numeric"
+        " WHERE cik = %(cik)s AND trading_day = %(day)s",
+        {"factor": factor, "cik": CIKS[ticker], "day": day},
+    )
+    assert validation.main([]) == 0
+    report = latest_report(conn)
+    assert (report.calls, report.excluded) == (2, {})
+    [note] = [n for n in report.notes if n.startswith("Both closes moved by a quarter")]
+    return note.rsplit("nothing is left out for it: ", 1)[1]
+
+
+@pytest.mark.parametrize("factor", ["1.3", "0.75"])
+@pytest.mark.parametrize(
+    "day",
+    [
+        pytest.param(date(2026, 4, 6), id="where the reaction starts"),
+        pytest.param(date(2026, 4, 7), id="the entry"),
+        pytest.param(date(2026, 4, 14), id="after 5 days"),
+        pytest.param(date(2026, 5, 5), id="after 20 days"),
+    ],
+)
+def test_a_swing_on_a_day_a_return_needs_is_kept_and_named(conn, day, factor):
+    two_chip_calls(conn).save_prices()
+
+    assert wrong_on(conn, "AMD", day, factor) == (
+        f"AMD on {day} (in AMD 2026Q2, NVDA 2026Q2 as a Peer)."
+    )
+
+
+def test_a_swing_between_the_days_a_return_needs_is_not_named(conn):
+    two_chip_calls(conn).save_prices()
+
+    assert wrong_on(conn, "AMD", date(2026, 4, 9), "1.3") == "none."
