@@ -216,8 +216,11 @@ def test_each_call_names_its_company_release_days_inputs_and_reading(validated, 
         "announced_on": "2026-04-20",
         "entry_day": "2026-04-21",
         "exit_day": "2026-04-28",
+        "eps_basis": "non_gaap",
         "eps_reported": "0.90",
-        "eps_estimated": "1.00",
+        "eps_outlook_low": "1.00",
+        "outlook_accession_number": "0000000001-26-000001",
+        "eps_not_known": "",
         "release_guidance": "lowered",
         "baseline_avoids": "true",
         "caution_score": "2",
@@ -307,6 +310,8 @@ def test_a_changed_digit_is_found_by_the_hash_and_by_the_arithmetic(validated, t
     ("column", "value", "words"),
     [
         ("eps_reported", "9.99", "baseline_avoids"),
+        ("eps_outlook_low", "0.90", "baseline_avoids"),
+        ("eps_not_known", "share_split", "baseline_avoids"),
         ("caution_score", "0", "flagged"),
         ("read_at", "2026-04-20T21:00:00+00:00", "no reading in reading_log.csv"),
     ],
@@ -582,6 +587,17 @@ def hold(conn: psycopg.Connection, ticker: str, quarter: str) -> None:
     save_call(conn, ticker, quarter, READ_AT - timedelta(days=1), wrong=True)
 
 
+def replace_release(conn: psycopg.Connection, quarter: str) -> None:
+    """Its Release Reading is of the one stored before."""
+    change_log(
+        conn,
+        "UPDATE earnings.release_reading_log SET reading ="
+        """ jsonb_set(reading, '{release_accession}', '"0000000001-26-000009"')"""
+        " WHERE cik = %s AND fiscal_quarter = %s",
+        (CIKS[CHIPS[9]], quarter),
+    )
+
+
 def read_differently(conn: psycopg.Connection, path: str, value: object) -> None:
     change_log(
         conn,
@@ -611,6 +627,23 @@ def read_differently(conn: psycopg.Connection, path: str, value: object) -> None
                 conn, "DELETE FROM earnings.call_reading_log WHERE cik = %s", (CIKS[CHIPS[9]],)
             ),
             id="no reading",
+        ),
+        *(
+            pytest.param(
+                lambda conn, quarter=quarter: replace_release(conn, quarter),
+                id=f"the release of {quarter} replaced",
+            )
+            for quarter in ("2026Q1", "2026Q2")
+        ),
+        pytest.param(
+            lambda conn: change_log(
+                conn,
+                "UPDATE earnings.release_reading_log SET reading ="
+                """ jsonb_set(reading, '{next_quarter,eps_non_gaap,low}', '"0.80"')"""
+                " WHERE cik = %s AND fiscal_quarter = '2026Q1'",
+                (CIKS[CHIPS[9]],),
+            ),
+            id="another EPS outlook",
         ),
     ],
 )

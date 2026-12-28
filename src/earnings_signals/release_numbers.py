@@ -221,12 +221,3 @@ def eps_basis_not_stated(
         )
         if eps is not None and not text.states_basis(eps, non_gaap=name is FigureName.EPS_NON_GAAP)
     ]
-
-
-def release_eps(reading: ReleaseReading | None) -> Decimal | None:
-    """The Company's own EPS for the Check: non-GAAP, or GAAP when the release gives no other.
-    None when not known, also when a non-GAAP figure was refused."""
-    if reading is None or FigureName.EPS_NON_GAAP in reading.refused:
-        return None
-    own = reading.eps_non_gaap or reading.eps_gaap
-    return None if own is None else own.value

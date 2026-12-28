@@ -275,14 +275,22 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "outlook": "new_period",
         "next_quarter_change": None,
         "next_quarter_not_compared": "scope_changed",
-        "release_eps": "0.90",
-        "release_eps_basis": "gaap",
+        "eps_condition": {
+            "basis": "gaap",
+            "low": "0.80",
+            "high": "0.90",
+            "reported": None,
+            "against": None,
+            "not_known": "result_refused",
+            "waits_for": None,
+        },
         "avoided_with_new_period_outlook": True,
-        "avoided_with_release_eps": False,
+        "avoided_by_old_definition": True,
+        "avoided_with_analysts_estimate": True,
     }
     calls = [
         measured(secondary=LATER, **from_release),
-        measured("AMD", opening_gap=None, cost_percent=None),
+        measured("AMD", eps=None, eps_pair_basis=None, opening_gap=None, cost_percent=None),
     ]
 
     text = measured_calls.as_csv([measured_calls.parse_measured_call(call) for call in calls])
@@ -306,10 +314,14 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "later_return_percent": "1.0",
         "later_peers_mean_percent": "3.0",
         "later_relative_percent": "-2.0",
-        "eps_reported": "1.10",
-        "eps_estimated": "1.00",
-        "eps_from_release": "0.90",
-        "eps_from_release_basis": "gaap",
+        "own_eps_basis": "gaap",
+        "own_eps_reported": "",
+        "own_eps_outlook_low": "0.80",
+        "own_eps_outlook_high": "0.90",
+        "own_eps_not_known": "result_refused",
+        "source_eps_reported": "1.10",
+        "source_eps_estimated": "1.00",
+        "source_eps_basis": "same",
         "release_guidance": "maintained",
         "outlook": "new_period",
         "next_quarter_change_percent": "",
@@ -330,8 +342,9 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "avoided_by_baseline": "False",
         "avoided_by_baseline_plus_signals": "True",
         "avoided_by_signals_only": "True",
+        "avoided_by_old_definition": "True",
         "avoided_with_new_period_outlook": "True",
-        "avoided_with_release_eps": "False",
+        "avoided_with_analysts_estimate": "True",
         "read_at": "2026-12-20T09:30:00+00:00",
         "in_time": "False",
         "opening_gap_percent": "-2.5",
@@ -341,7 +354,9 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
     }
     assert (amd["later_exit_day"], amd["opening_gap_percent"], amd["cost_percent"]) == ("", "", "")
     # Not known is an empty field, not False.
-    assert (amd["eps_from_release"], amd["avoided_with_release_eps"]) == ("", "")
+    assert (amd["avoided_by_old_definition"], amd["avoided_with_new_period_outlook"]) == ("", "")
+    assert (amd["source_eps_reported"], amd["source_eps_basis"]) == ("", "")
+    assert (amd["own_eps_reported"], amd["own_eps_not_known"]) == ("1.08", "")
 
 
 def test_the_csv_can_be_downloaded_only_when_there_are_calls(api):

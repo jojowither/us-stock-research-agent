@@ -11,7 +11,14 @@ from pydantic import BaseModel
 from earnings_signals.calls import eastern_date
 from earnings_signals.checks import increment_of
 from earnings_signals.reading_log import was_in_time
-from earnings_signals.validation_report import CallResult, Decision, Increment, Rule, SignalCard
+from earnings_signals.validation_report import (
+    CallResult,
+    Decision,
+    Increment,
+    Rule,
+    SignalCard,
+    WaitingCall,
+)
 
 FIXED_ON = date(2026, 12, 25)
 # When the developer confirmed the rule as it stands here. None would make it a proposal again,
@@ -40,8 +47,9 @@ REVIEW_DATES = (
 
 @dataclass(frozen=True)
 class KnownCall:
-    """One measured call as it could be judged from `known_on` on. A call whose EPS arrives after
-    it was given up is there twice: without its EPS until `replaced_on`, and with it from then."""
+    """One measured call as it could be judged from `known_on` on. A call for which something it
+    rests on arrives after that is there again: as it was until `replaced_on`, and as it is from
+    then."""
 
     call: CallResult
     known_on: date
@@ -70,7 +78,7 @@ class _Due:
 def signal_card(
     known: Sequence[KnownCall],
     *,
-    measured: int,
+    waiting: Sequence[WaitingCall],
     read_too_late: int,
     announced: int,
     in_time: int,
@@ -78,8 +86,8 @@ def signal_card(
     today: date,
     made: DecisionMade | None,
 ) -> SignalCard:
-    """`measured`, `read_too_late` (a part of it), `announced` and `in_time` are only of the
-    calls announced late enough to count here, and `known` has none of those read too late.
+    """`waiting`, `read_too_late`, `announced` and `in_time` are only of the calls announced late
+    enough to count here, and `known` has none of those read too late.
     `made` is the decision of an earlier report: it stands even when a figure it rests on was
     corrected since."""
     counted = [one for one in known if counts(eastern_date(one.call.announced_at))]
@@ -112,7 +120,8 @@ def signal_card(
         comparisons=comparisons,
         announced=announced,
         in_time=in_time,
-        waiting_for_eps=measured - read_too_late - len(current),
+        waiting_for_eps=len(waiting),
+        waiting=list(waiting),
         read_too_late=read_too_late,
         increment=increment_of(current),
         needed=NEEDED,

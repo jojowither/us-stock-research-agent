@@ -2,6 +2,7 @@
 
 import random
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -13,7 +14,9 @@ from earnings_signals import returns, stopping_rule, validation
 from earnings_signals.calls import Announcement, EpsResult
 from earnings_signals.checks import increment_of
 from earnings_signals.groups import Group, companies
-from earnings_signals.release_numbers import OutlookState
+from earnings_signals.outlook_result import EpsCondition, NoResults, ResultAgainst
+from earnings_signals.reading_log import ChosenReading, LoggedReading, Standing
+from earnings_signals.release_numbers import EpsBasis, OutlookState
 from earnings_signals.returns import Outcome, spread_change
 from earnings_signals.signals import Guidance
 from earnings_signals.stopping_rule import (
@@ -28,8 +31,33 @@ from earnings_signals.stopping_rule import (
     signal_card,
 )
 from earnings_signals.validation import MeasuredCall, Stored, known_calls, rules_avoiding
-from earnings_signals.validation_report import CallResult, Decision, HorizonReturn, SignalCard
+from earnings_signals.validation_report import (
+    CallResult,
+    Decision,
+    HorizonReturn,
+    SignalCard,
+    WaitingCall,
+)
 
+# Both releases are read and the Company met its outlook.
+SETTLED = EpsCondition(
+    basis=EpsBasis.NON_GAAP,
+    low=Decimal(1),
+    high=Decimal(1),
+    reported=Decimal(1),
+    against=ResultAgainst.WITHIN,
+    not_known=None,
+    waits_for=None,
+)
+WAITING = EpsCondition(
+    basis=None,
+    low=None,
+    high=None,
+    reported=None,
+    against=None,
+    not_known=NoResults.BEFORE_NOT_READ,
+    waits_for="2026Q4",
+)
 FIRST_MONDAY = date(2027, 1, 4)
 TODAY = date(2027, 12, 1)
 LONG_AFTER = ENDS_ON + timedelta(days=60)
@@ -99,17 +127,19 @@ def call(
         beta=None,
         relative_beta_adjusted=None,
         signals=[],
+        eps_condition=SETTLED,
         eps=None,
+        eps_pair_basis=None,
         release_guidance=Guidance.NONE,
         outlook=OutlookState.NONE,
         next_quarter_change=None,
-        release_eps=None,
         reaction=0,
         reaction_vs_peers=0,
         caution_score=0,
         avoided_by=sorted(avoiding),
+        avoided_by_old_definition=None,
         avoided_with_new_period_outlook=None,
-        avoided_with_release_eps=None,
+        avoided_with_analysts_estimate=False,
         read_at=announced_at
         if read_on is None
         else datetime(read_on.year, read_on.month, read_on.day, 12, tzinfo=UTC),
@@ -221,10 +251,14 @@ def card_of(
     today: date = TODAY,
     made: DecisionMade | None = None,
     known: list[KnownCall] | None = None,
+    waiting: Sequence[CallResult] = (),
 ) -> SignalCard:
     return signal_card(
         as_known(calls) if known is None else known,
-        measured=sum(stopping_rule.counts(c.announced_at.date()) for c in calls),
+        waiting=[
+            WaitingCall(ticker=c.ticker, fiscal_quarter=c.fiscal_quarter, release_of="2026Q4")
+            for c in waiting
+        ],
         read_too_late=sum(
             stopping_rule.counts(c.announced_at.date()) and not read_before_the_result(c)
             for c in calls
@@ -349,15 +383,13 @@ def test_only_a_reading_made_before_the_fifth_close_counts(read_at, counts):
     assert not read_before_the_result(found.model_copy(update={"migrated": True}))
 
 
-def test_calls_read_too_late_are_told_apart_from_those_waiting_for_eps():
+def test_calls_read_too_late_are_counted_apart():
     late = call(FIRST_MONDAY, 25, flagged=True, ticker="MU", read_on=date(2027, 10, 1))
     old = call(COUNTED_AFTER, 25, flagged=True, ticker="MU", read_on=date(2027, 10, 1))
-    calls = [*season(19), late, old]
 
-    card = card_of(calls, known=as_known(calls)[1:])
+    card = card_of([*season(19), late, old])
 
-    assert (card.decision, card.increment.flagged) == (Decision.NOT_YET, 18)
-    assert (card.read_too_late, card.waiting_for_eps) == (1, 1)
+    assert (card.decision, card.increment.flagged, card.read_too_late) == (Decision.NOT_YET, 19, 1)
 
 
 def test_a_call_read_after_the_deciding_day_changes_nothing_whenever_the_rule_is_run():
@@ -386,16 +418,19 @@ def test_a_day_decides_only_once_it_is_a_week_old():
     assert (after.decision, after.due_since) == (Decision.KEEP, known_on)
 
 
-def test_a_call_whose_eps_is_not_settled_does_not_count_and_is_named():
+def test_a_call_that_waits_for_a_release_does_not_count_and_is_named():
     calls = season(20)
 
-    card = card_of(calls, known=as_known(calls)[1:])
+    card = card_of(calls, known=as_known(calls)[1:], waiting=calls[:1])
 
     assert (card.decision, card.waiting_for_eps) == (Decision.NOT_YET, 1)
+    assert [(w.ticker, w.fiscal_quarter, w.release_of) for w in card.waiting] == [
+        (calls[0].ticker, "2027Q1", "2026Q4")
+    ]
     assert card.increment.flagged == 19
 
 
-def test_eps_after_it_was_given_up_counts_from_its_own_day_on():
+def test_what_arrives_after_a_call_counted_changes_it_from_its_own_day_on():
     calls = season(20)
     miss = call(FIRST_MONDAY, -3, flagged=True, baseline=True, ticker="AMD")
     first, *others = as_known(calls)
@@ -407,12 +442,11 @@ def test_eps_after_it_was_given_up_counts_from_its_own_day_on():
 
     card = card_of(calls, known=[*versions, *others])
 
-    # The twenty were complete while the call still counted without its EPS.
+    # The twenty were complete while the call still counted as it was.
     assert (card.decision, card.due_since) == (Decision.KEEP, calls[-1].main.exit_day)
     # On the day itself, too, the call is there once.
     for shown in (card, card_of(calls, today=replaced_on, known=[*versions, *others])):
         assert (shown.increment.flagged, shown.increment.overlap) == (19, 1)
-        assert shown.waiting_for_eps == 0
 
 
 def test_calls_announced_up_to_the_day_the_rule_was_written_never_count():
@@ -524,14 +558,15 @@ class Fact:
     ticker: str
     announced_on: date
     flagged: bool
-    # What the baseline does without the EPS and with it.
+    # What the baseline does before the source's EPS moved the start of the reaction and after it.
     avoided: tuple[bool, bool]
     relative: float
     prices_on: date
     read_on: date
     # None when the source never has it.
     eps_on: date | None
-    answers: list[date]
+    # When the release of the quarter before was read; None when it never is.
+    release_on: date | None
 
     def result(self, *, with_eps: bool) -> CallResult:
         return call(
@@ -550,24 +585,20 @@ def world(rng: random.Random) -> list[Fact]:
     for ticker in rng.sample(companies(Group.VALIDATION), 50):
         announced_on = date(2028, 1, 3) + timedelta(days=rng.randrange(5) + 7 * rng.randrange(9))
         flagged = rng.random() < share
-        # As Ingestion asks: weekly for 60 days, and again after the next announcement.
-        first = rng.randrange(1, 8)
-        asked = [first + 7 * n for n in range(9) if first + 7 * n < 60] + [92, 99, 106]
-        has_it_after = rng.choice([0, 0, 1, 9, 20, 58, 61, 80, 95, None])
-        found = next((d for d in asked if has_it_after is not None and d >= has_it_after), None)
-        without = rng.random() < 0.15
+        found = rng.choice([1, 1, 2, 9, 20, 61, 95, None])
+        release_read = rng.choice([-60] * 8 + [1, 9, 20, 61, 95, None])
+        without = rng.random() < 0.1
         facts.append(
             Fact(
                 ticker,
                 announced_on,
                 flagged,
-                (without, without or rng.random() < 0.3),
+                (without, without or rng.random() < 0.15),
                 rng.gauss(-effect if flagged else 0, 6),
                 announced_on + timedelta(days=8 + rng.randrange(7)),
                 announced_on + timedelta(days=rng.choice([1, 1, 1, 5, 7, 8, 9, 30])),
                 None if found is None else announced_on + timedelta(days=found),
-                # Once it is there, the source is not asked again.
-                [announced_on + timedelta(days=d) for d in asked if found is None or d <= found],
+                None if release_read is None else announced_on + timedelta(days=release_read),
             )
         )
     return facts
@@ -579,33 +610,32 @@ def run_on(day: date, facts: list[Fact], rng: random.Random, monkeypatch) -> Sig
     def is_there(arrival: date | None) -> bool:
         return arrival is not None and (arrival < day or (arrival == day and rng.random() < 0.5))
 
-    calls: list[MeasuredCall] = []
+    noon = time(17, tzinfo=UTC)
     tickers = companies(Group.VALIDATION)
     announcements: dict[str, list[Announcement]] = {ticker: [] for ticker in tickers}
     eps_results: dict[str, list[EpsResult]] = {ticker: [] for ticker in tickers}
     since: dict[str, dict[date, datetime]] = {ticker: {} for ticker in tickers}
-    answers: dict[str, list[datetime]] = {ticker: [] for ticker in tickers}
-    without_eps = {}
+    release_readings = {}
+    there = {}
     for fact in facts:
         if not (is_there(fact.prices_on) and is_there(fact.read_on)):
             continue
-        has_eps = fact.eps_on is not None and is_there(fact.eps_on)
-        calls.append(measured_call(fact.result(with_eps=has_eps)))
-        without_eps[fact.ticker] = measured_call(fact.result(with_eps=False))
-        at = calls[-1].result.announced_at
+        there[fact.ticker] = fact
         announcements[fact.ticker] = [
             Announcement(
                 ticker=fact.ticker,
                 fiscal_quarter="2027Q1",
                 period_end=fact.announced_on,
-                announced_at=at,
+                announced_at=fact.result(with_eps=False).announced_at,
                 accession_number="1",
                 release_text="Made up.",
             )
         ]
-        noon = time(17, tzinfo=UTC)
-        answers[fact.ticker] = [datetime.combine(d, noon) for d in fact.answers if d < day]
-        if has_eps and fact.eps_on is not None:
+        if fact.release_on is not None and is_there(fact.release_on):
+            read_at = datetime.combine(fact.release_on, noon)
+            chosen = ChosenReading(LoggedReading(None, read_at), Standing.COUNTS, 1)
+            release_readings[fact.ticker, "2026Q4"] = chosen
+        if fact.eps_on is not None and is_there(fact.eps_on):
             eps_results[fact.ticker] = [
                 EpsResult(
                     ticker=fact.ticker,
@@ -620,20 +650,24 @@ def run_on(day: date, facts: list[Fact], rng: random.Random, monkeypatch) -> Sig
     stored = Stored(
         announcements=announcements,
         readings={},
-        release_readings={},
+        release_readings=release_readings,
         eps_results=eps_results,
         eps_complete_since=since,
-        eps_answers=answers,
         prices={},
         closes={},
         trading_days=[],
         undated_readings=0,
     )
-    monkeypatch.setattr(
-        validation,
-        "_measure_stored_call",
-        lambda _, announcement, __: without_eps[announcement.ticker],
-    )
+
+    def measure(then: Stored, announcement: Announcement, _: Sequence[str]) -> MeasuredCall:
+        ticker = announcement.ticker
+        result = there[ticker].result(with_eps=bool(then.eps_results[ticker]))
+        is_read = (ticker, "2026Q4") in then.release_readings
+        condition = SETTLED if is_read else WAITING
+        return measured_call(result.model_copy(update={"eps_condition": condition}))
+
+    monkeypatch.setattr(validation, "_measure_stored_call", measure)
+    calls = [measure(stored, announcements[ticker][0], ()) for ticker in there]
     return card_of([c.result for c in calls], today=day, known=known_calls(stored, calls))
 
 
@@ -643,12 +677,10 @@ def measured_call(result: CallResult) -> MeasuredCall:
         announced_on=result.announced_at.date(),
         no_secondary=None,
         in_macro_week=False,
-        eps_missing=False,
         guidance_missing=False,
         peer_announced=False,
         pre_market_start=False,
         accepted_later=False,
-        eps_is_neither=False,
         has_unstated_eps=False,
         eps_changed=False,
         announcement_changed=False,
@@ -741,7 +773,7 @@ def useless_score(rng: random.Random) -> list[Fact]:
                 announced_on + timedelta(days=8),
                 announced_on + timedelta(days=1),
                 announced_on + timedelta(days=1),
-                [announced_on + timedelta(days=1)],
+                announced_on - timedelta(days=60),
             )
         )
     return facts

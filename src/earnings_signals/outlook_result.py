@@ -1,6 +1,6 @@
 """What a Company reported for a quarter against the outlook it gave for it one quarter before,
-from its two Release Readings alone. It is for the reader and enters neither the Caution Score nor
-the baseline (ADR 0008). Nothing here reads the store."""
+from its two Release Readings alone. Its EPS is also the validation's baseline's EPS condition; it
+never enters the Caution Score (ADR 0008). Nothing here reads the store."""
 
 from decimal import Decimal
 from enum import StrEnum
@@ -9,7 +9,11 @@ from typing import Literal, assert_never
 from pydantic import BaseModel, Field
 
 from earnings_signals.calls import FiscalQuarter, previous_quarter
-from earnings_signals.release_numbers import next_quarter_change, next_quarter_not_compared
+from earnings_signals.release_numbers import (
+    EpsBasis,
+    next_quarter_change,
+    next_quarter_not_compared,
+)
 from earnings_signals.release_reading import Amount, FigureName, Range, ReleaseReading
 
 
@@ -88,8 +92,8 @@ class FigureResult(BaseModel):
 
 
 class OutlookResult(BaseModel):
-    """What the Company reported against the outlook it gave one quarter before. It enters neither
-    the Caution Score nor the baseline."""
+    """What the Company reported against the outlook it gave one quarter before. It never enters the
+    Caution Score; the validation's published numbers use its EPS."""
 
     quarter_before: FiscalQuarter = Field(description="The quarter whose release gave the outlook.")
     figures: list[FigureResult] = Field(
@@ -102,6 +106,34 @@ class OutlookResult(BaseModel):
         "and is made again by `signals-update`. `no_outlook`: no revenue or EPS outlook for this "
         "quarter was found in it."
     )
+
+
+class EpsCondition(BaseModel):
+    """The baseline's EPS condition: it warns when the Company's own EPS is below the low end of the
+    outlook it gave for the quarter, both from its own releases and on one basis."""
+
+    basis: EpsBasis | None = Field(
+        description="`non_gaap`, or `gaap` when the outlook gave no non-GAAP EPS; null without an "
+        "EPS outlook."
+    )
+    low: Decimal | None = Field(description="The low end of the outlook, or its one figure.")
+    high: Decimal | None
+    reported: Decimal | None = Field(description="On the same basis, from the quarter's release.")
+    against: ResultAgainst | None = Field(
+        description="Only `below` warns; exactly on the low end is `within`."
+    )
+    not_known: NoResult | NoResults | None = Field(
+        description="Why the two are not compared, so that the condition does not warn; the "
+        "reasons are those of the Outlook Result. `no_outlook`: no EPS outlook was found."
+    )
+    waits_for: FiscalQuarter | None = Field(
+        description="The quarter whose release is stored and has no reading that counts yet, "
+        "although the condition needs it."
+    )
+
+    @property
+    def warns(self) -> bool:
+        return self.against is ResultAgainst.BELOW
 
 
 def outlook_result(
@@ -139,6 +171,37 @@ def outlook_result(
         quarter_before=quarter_before,
         figures=figures,
         not_compared=None if figures else NoResults.NO_OUTLOOK,
+    )
+
+
+UNREAD_BEFORE = (NoResults.BEFORE_NOT_READ, NoResults.BEFORE_OUTDATED)
+UNREAD_SINCE = (NoResult.RESULT_NOT_READ, NoResult.RESULT_OUTDATED)
+
+
+def eps_condition(result: OutlookResult, quarter: FiscalQuarter) -> EpsCondition:
+    """The baseline's EPS condition of `quarter`, from its Outlook Result. GAAP counts only when
+    the outlook gave no non-GAAP EPS, a refused one included."""
+    rows = {row.figure: row for row in result.figures}
+    row = rows.get(FigureName.EPS_NON_GAAP) or rows.get(FigureName.EPS_GAAP)
+    if row is None:
+        why = result.not_compared or NoResults.NO_OUTLOOK
+        return EpsCondition(
+            basis=None,
+            low=None,
+            high=None,
+            reported=None,
+            against=None,
+            not_known=why,
+            waits_for=result.quarter_before if why in UNREAD_BEFORE else None,
+        )
+    return EpsCondition(
+        basis=EpsBasis.NON_GAAP if row.figure is FigureName.EPS_NON_GAAP else EpsBasis.GAAP,
+        low=None if row.expected is None else row.expected.low,
+        high=None if row.expected is None else row.expected.high,
+        reported=row.reported,
+        against=row.against,
+        not_known=row.not_compared,
+        waits_for=quarter if row.not_compared in UNREAD_SINCE else None,
     )
 
 
