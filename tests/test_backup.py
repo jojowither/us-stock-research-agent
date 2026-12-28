@@ -57,6 +57,7 @@ def filled(earnings_database, transcript, announcement, eps_result, reading) -> 
         store.save_transcript(conn, 1, transcript, NOW)
         store.save_announcement(conn, 1, announcement)
         store.save_eps_results(conn, 1, [eps_result], NOW)
+        store.keep_eps_answer(conn, 1, {"symbol": "NVDA", "quarterlyEarnings": []}, NOW)
         store.save_reading(conn, 1, reading, NOW)
         expected = NewExpectation(
             ticker="NVDA",

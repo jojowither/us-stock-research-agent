@@ -7,13 +7,16 @@ from decimal import Decimal
 import pytest
 
 from earnings_signals.outlook_result import (
+    EpsCondition,
     FigureResult,
     NoResult,
     NoResults,
     OutlookResult,
     ResultAgainst,
+    eps_condition,
     outlook_result,
 )
+from earnings_signals.release_numbers import EpsBasis
 from earnings_signals.release_reading import (
     Amount,
     FigureName,
@@ -260,6 +263,13 @@ def test_an_outlook_for_another_scope_is_not_compared_nor_is_its_eps(low, is_com
     assert all(f.expected for f in figures)
 
 
+def test_a_known_split_is_the_reason_even_before_the_release_is_read():
+    result = of(expecting_eps("5.00", "5.20", "eps_gaap"), None, True)
+
+    assert only(result, "eps_gaap").not_compared is NoResult.SHARE_SPLIT
+    assert only(result, "revenue").not_compared is NoResult.RESULT_NOT_READ
+
+
 def test_a_release_not_read_yet_leaves_the_outlook_to_be_seen():
     figure = only(of(expecting(), None))
 
@@ -324,3 +334,160 @@ def test_a_first_quarter_follows_the_fourth_of_the_year_before():
 
     assert result.quarter_before == "2026Q4"
     assert only(result).against is ResultAgainst.BELOW
+
+
+def expecting_both(gaap: tuple[str, str] | None, non_gaap: tuple[str, str] | None, **changes):
+    revenue = RevenueRange(low=Decimal(95), high=Decimal(105), quote=BEFORE)
+    ranges = {
+        name: Range(low=Decimal(given[0]), high=Decimal(given[1]), quote=BEFORE)
+        for name, given in (("eps_gaap", gaap), ("eps_non_gaap", non_gaap))
+        if given
+    }
+    outlook = Outlook.model_validate({"period": "2027Q3", "revenue": revenue, **ranges})
+    return expecting(next_quarter=outlook, **changes)
+
+
+def condition(before: ReleaseReading | None, now: ReleaseReading | None, **known) -> EpsCondition:
+    options = {"before_is_stored": True, "was_split": False} | known
+    return eps_condition(outlook_result("2027Q3", before, now, **options), "2027Q3")
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "reported", "against"),
+    [
+        pytest.param("0.50", "0.60", "0.49", "below", id="below the low end"),
+        pytest.param("0.50", "0.60", "0.50", "within", id="equal to the low end"),
+        pytest.param("0.50", "0.60", "0.54", "within", id="within, below the middle"),
+        pytest.param("0.50", "0.50", "0.49", "below", id="below a single figure"),
+        pytest.param("0.50", "0.50", "0.50", "within", id="equal to a single figure"),
+        pytest.param("-0.30", "-0.20", "-0.31", "below", id="a larger loss"),
+        pytest.param("-0.30", "-0.20", "-0.10", "above", id="a smaller loss"),
+    ],
+)
+def test_the_eps_condition_warns_only_below_the_low_end(low, high, reported, against):
+    found = condition(expecting_both(None, (low, high)), reporting(eps_non_gaap=eps(reported)))
+
+    assert found.warns is (against == "below")
+    assert found == EpsCondition(
+        basis=EpsBasis.NON_GAAP,
+        low=Decimal(low),
+        high=Decimal(high),
+        reported=Decimal(reported),
+        against=ResultAgainst(against),
+        not_known=None,
+        waits_for=None,
+    )
+
+
+HIGH, LOW = ("2.00", "2.20"), ("0.10", "0.20")
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "basis", "warns", "why"),
+    [
+        # GAAP far below its own outlook says nothing while there is a non-GAAP one.
+        pytest.param(
+            expecting_both(HIGH, LOW),
+            {"eps_gaap": eps("0.01"), "eps_non_gaap": eps("0.15")},
+            EpsBasis.NON_GAAP,
+            False,
+            None,
+            id="non-GAAP goes first",
+        ),
+        pytest.param(
+            expecting_both(LOW, None),
+            {"eps_gaap": eps("0.05"), "eps_non_gaap": eps("0.90")},
+            EpsBasis.GAAP,
+            True,
+            None,
+            id="GAAP without a non-GAAP outlook",
+        ),
+        pytest.param(
+            expecting_both(HIGH, LOW),
+            {"eps_gaap": eps("0.01")},
+            EpsBasis.NON_GAAP,
+            False,
+            NoResult.NOT_IN_RELEASE,
+            id="only GAAP reported",
+        ),
+        pytest.param(
+            expecting_both(LOW, None, refused=[FigureName.NEXT_QUARTER_EPS_NON_GAAP]),
+            {"eps_gaap": eps("0.05"), "eps_non_gaap": eps("0.05")},
+            EpsBasis.NON_GAAP,
+            False,
+            NoResult.OUTLOOK_REFUSED,
+            id="a refused non-GAAP outlook is one",
+        ),
+        pytest.param(
+            expecting_both(None, HIGH),
+            {"refused": [FigureName.EPS_NON_GAAP]},
+            EpsBasis.NON_GAAP,
+            False,
+            NoResult.RESULT_REFUSED,
+            id="the result refused",
+        ),
+        pytest.param(
+            expecting(),
+            {"eps_non_gaap": eps("0.05")},
+            None,
+            False,
+            NoResults.NO_OUTLOOK,
+            id="a revenue outlook alone",
+        ),
+    ],
+)
+def test_the_eps_condition_compares_one_basis_and_names_why_it_is_not_known(
+    before, now, basis, warns, why
+):
+    found = condition(before, reporting(**now))
+
+    assert (found.basis, found.warns, found.not_known, found.waits_for) == (basis, warns, why, None)
+
+
+@pytest.mark.parametrize(
+    ("known", "why"),
+    [
+        ({"was_split": True}, NoResult.SHARE_SPLIT),
+        ({"was_split": None}, NoResult.SPLIT_NOT_CHECKED),
+    ],
+)
+def test_the_eps_condition_does_not_warn_across_a_split(known, why):
+    found = condition(expecting_both(None, HIGH), reporting(eps_non_gaap=eps("0.50")), **known)
+
+    assert (found.warns, found.not_known, found.waits_for) == (False, why, None)
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "known", "waits_for"),
+    [
+        pytest.param(None, None, {}, "2027Q2", id="the release before not read"),
+        pytest.param(None, None, {"before_is_outdated": True}, "2027Q2", id="or outdated"),
+        pytest.param(None, None, {"before_is_stored": False}, None, id="no release before"),
+        pytest.param(expecting_both(None, HIGH), None, {}, "2027Q3", id="its own not read"),
+        pytest.param(
+            expecting_both(None, HIGH),
+            None,
+            {"now_is_outdated": True},
+            "2027Q3",
+            id="its own outdated",
+        ),
+        # Whatever its own release says then changes nothing.
+        pytest.param(expecting(), None, {}, None, id="its own not needed"),
+        pytest.param(
+            expecting_both(None, HIGH),
+            None,
+            {"was_split": True},
+            None,
+            id="split, so never compared",
+        ),
+        pytest.param(
+            expecting_both(None, HIGH), None, {"was_split": None}, "2027Q3", id="split not known"
+        ),
+        pytest.param(expecting_both(None, HIGH, revenue=None), None, {}, None, id="scope"),
+    ],
+)
+def test_the_eps_condition_names_the_release_it_waits_for(before, now, known, waits_for):
+    found = condition(before, now, **known)
+
+    assert (found.waits_for, found.warns) == (waits_for, False)
+    assert found.not_known is not None

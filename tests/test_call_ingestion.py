@@ -618,6 +618,78 @@ def test_eps_that_got_no_answer_is_asked_for_on_the_next_run(nvidia, run, source
     assert source.asked == ["NVDA EPS"]
 
 
+def test_the_whole_eps_answer_is_kept_without_the_key(nvidia, run, source):
+    quarter = quarter_ended("2026-10-31", "2026-11-17", eps="None")
+    answers = [
+        {"symbol": "NVDA", "note": f"apikey={KEY}", "quarterlyEarnings": [quarter]},
+        {},
+    ]
+    for week, answer in enumerate(answers):
+        source.answers["NVDA EPS"] = httpx.Response(200, json=answer)
+        assert run("NVDA", now=NEWEST + timedelta(days=7 * week, hours=1)) == 0
+
+    assert kept_answers(nvidia) == [answers[0] | {"note": "apikey=***"}, {}]
+
+
+def kept_answers(database: str) -> list[object]:
+    with psycopg.connect(database) as conn:
+        rows = conn.execute(
+            "SELECT value FROM earnings.source_history WHERE source = 'eps_answers' ORDER BY id"
+        ).fetchall()
+    return [value for (value,) in rows]
+
+
+@pytest.mark.parametrize(
+    ("answer", "kept"),
+    [
+        (
+            {"symbol": "NVDA", "earnings": [{"eps": 1.1, KEY: f"apikey={KEY.lower()}"}]},
+            {"symbol": "NVDA", "earnings": [{"eps": 1.1, "***": "apikey=***"}]},
+        ),
+        ({"symbol": "AMD", "quarterlyEarnings": []}, {"symbol": "AMD", "quarterlyEarnings": []}),
+        ([{"eps": "1.10"}], [{"eps": "1.10"}]),
+    ],
+    ids=["another-format", "another-company", "a-list"],
+)
+def test_an_eps_answer_that_cannot_be_used_is_kept_and_fails(
+    nvidia, run, source, capsys, eps_result, answer, kept
+):
+    stored = eps_result.model_copy(update={"reported_on": NEWEST.date()})
+    with psycopg.connect(nvidia) as conn:
+        store.save_eps_results(conn, 1, [stored], NOW)
+        conn.execute("DELETE FROM earnings.source_requests")
+        conn.execute("UPDATE earnings.eps_results SET reported_eps = NULL")
+        before = store.find_eps_results(conn, "NVDA")
+    source.answers["NVDA EPS"] = httpx.Response(200, json=answer)
+
+    assert run("NVDA") == 1
+
+    assert "EPS results" in capsys.readouterr().err
+    assert kept_answers(nvidia) == [kept]
+    with psycopg.connect(nvidia) as conn:
+        assert store.find_eps_results(conn, "NVDA") == before
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        {"Information": LIMIT_MESSAGE},
+        {"Error Message": "Invalid API call."},
+        {"Note": f"The key {KEY} is busy."},
+        {"message": LIMIT_MESSAGE},
+        LIMIT_MESSAGE,
+    ],
+    ids=["limit", "error", "note", "under-another-name", "text"],
+)
+def test_a_notice_in_place_of_eps_results_is_never_kept(nvidia, run, source, notice):
+    source.answers["NVDA EPS"] = httpx.Response(200, json=notice)
+
+    run("NVDA")
+
+    assert "NVDA EPS" in source.asked
+    assert kept_answers(nvidia) == []
+
+
 @pytest.mark.parametrize("body", [{}, {"symbol": "NVDA", "quarterlyEarnings": []}])
 def test_no_eps_results_in_the_source_is_a_note_that_keeps_the_stored_ones(
     nvidia, run, source, capsys, eps_result, body

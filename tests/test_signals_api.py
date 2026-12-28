@@ -43,7 +43,15 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
     assert datetime.fromisoformat(call.pop("announced_at")) == announcement.announced_at
     assert datetime.fromisoformat(call.pop("read_at")) == READ_AT
     # Tested on their own, here and in test_signals_list_api.py.
-    for name in ("published", "release", "outlook_result", "transcript_requests", "record"):
+    for name in (
+        "published",
+        "release",
+        "outlook_result",
+        "transcript_requests",
+        "record",
+        "eps_pair_basis",
+        "eps_pair_not_shown",
+    ):
         del call[name]
     assert call == {
         "ticker": "NVDA",

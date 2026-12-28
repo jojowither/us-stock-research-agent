@@ -1,10 +1,12 @@
 """What adding the Call Signals to a baseline changed, and the Checks that ask it again with one
-thing changed. The Checks were chosen on 2026-12-25, after a first result had been seen (ADR 0008),
-so their definitions are fixed and none of them replaces the main result."""
+thing changed. The Checks were chosen after results had been seen (ADR 0008), so their definitions
+are fixed and none of them replaces the main result."""
 
 from collections.abc import Sequence
+from datetime import date
 
 from earnings_signals.calls import eastern_date
+from earnings_signals.eps_basis import RULE_SINCE, PairBasis
 from earnings_signals.release_numbers import OutlookState
 from earnings_signals.returns import (
     Outcome,
@@ -25,6 +27,15 @@ from earnings_signals.validation_report import (
     Rule,
     Weeks,
 )
+
+# Only calls announced after its day are an honest test of a Check.
+ADDED_ON = {
+    Check.REACTION_ONLY: date(2026, 12, 25),
+    Check.WITHOUT_ANNOUNCING_PEERS: date(2026, 12, 25),
+    Check.BETA_ADJUSTED: date(2026, 12, 25),
+    Check.NEW_PERIOD_OUTLOOK: date(2026, 12, 25),
+    Check.ANALYSTS_ESTIMATE: RULE_SINCE,
+}
 
 
 def improvement_between(
@@ -69,6 +80,7 @@ def _check_result(check: Check, calls: Sequence[CallResult], horizon: int) -> Ch
         combined.append(Outcome(announced_on, avoids or flagged, value))
     return CheckResult(
         check=check,
+        added_on=ADDED_ON[check],
         calls=len(baseline),
         used=used,
         improvement=improvement_between(baseline, combined, Weeks.ALL, horizon),
@@ -84,13 +96,13 @@ def _uses_its_change(check: Check, call: CallResult) -> bool:
             return any(peer.announced for peer in call.peers)
         case Check.NEW_PERIOD_OUTLOOK:
             return call.outlook is OutlookState.NEW_PERIOD and call.next_quarter_change is not None
-        case Check.RELEASE_EPS:
-            return call.release_eps is not None and call.eps is not None
+        case Check.ANALYSTS_ESTIMATE:
+            return call.eps_pair_basis is PairBasis.SAME
 
 
 def _return_under(check: Check, call: CallResult) -> float | None:
     match check:
-        case Check.REACTION_ONLY | Check.NEW_PERIOD_OUTLOOK | Check.RELEASE_EPS:
+        case Check.REACTION_ONLY | Check.NEW_PERIOD_OUTLOOK | Check.ANALYSTS_ESTIMATE:
             return call.main.relative
         case Check.WITHOUT_ANNOUNCING_PEERS:
             return call.relative_without_announcing
@@ -105,8 +117,8 @@ def _baseline_avoids(check: Check, call: CallResult) -> bool | None:
             return call.reaction_vs_peers < 0
         case Check.NEW_PERIOD_OUTLOOK:
             return call.avoided_with_new_period_outlook
-        case Check.RELEASE_EPS:
-            return call.avoided_with_release_eps
+        case Check.ANALYSTS_ESTIMATE:
+            return call.avoided_with_analysts_estimate
         case Check.WITHOUT_ANNOUNCING_PEERS | Check.BETA_ADJUSTED:
             return Rule.BASELINE in call.avoided_by
 

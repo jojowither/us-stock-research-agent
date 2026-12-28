@@ -141,6 +141,10 @@ class ListedCall:
     previous_score: int | None
     published: Published
     release: Release
+    # Whether the two figures of `published.eps` are on one basis; None without them.
+    eps_pair_basis: str | None
+    # Why that is not shown; None otherwise.
+    eps_pair_not_shown: str | None
 
     @property
     def is_unread(self) -> bool:
@@ -256,6 +260,8 @@ def parse_listed_call(body: dict[str, Any]) -> ListedCall:
         previous_score=body["previous_score"],
         published=parse_published(body["published"]),
         release=parse_release(body["release"]),
+        eps_pair_basis=body.get("eps_pair_basis"),
+        eps_pair_not_shown=body.get("eps_pair_not_shown"),
     )
 
 
@@ -299,6 +305,7 @@ def csv_row(call: ListedCall, position_usd: int) -> dict[str, object]:
         "next_quarter_change_percent": release.next_quarter_change,
         "next_quarter_not_compared": release.next_quarter_not_compared,
         "eps_basis": release.eps_basis,
+        "eps_pair_basis": call.eps_pair_basis,
         "read_with_previous_call": None if reading is None else reading.had_previous_call,
         "read_with_release": None if reading is None else reading.had_release,
         "reading_standing": None if record is None else record.standing,

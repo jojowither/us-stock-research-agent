@@ -121,8 +121,24 @@ The first outlook a Company gives for a period, which has no earlier one to be c
 _Avoid_: No outlook, initial guidance, forecast
 
 **Outlook Result**:
-What a Company reported for a Fiscal Quarter against the outlook it gave one quarter before: above, within or below its range, each figure on its own basis, and EPS only when the shares were not split in between. It comes from two Release Readings, is for the reader, and never enters the Caution Score or the baseline.
+What a Company reported for a Fiscal Quarter against the outlook it gave one quarter before: above, within or below its range, each figure on its own basis, and EPS only when the shares were not split in between. It comes from two Release Readings and never enters the Caution Score. An EPS below its range is one of the three warnings of the Published Numbers.
 _Avoid_: Beat, miss, surprise (those are against analysts' estimates)
+
+**Published Numbers**:
+The baseline the Call Signals must improve on. It avoids a call when two of three warn: the Company's own EPS is below the low end of the outlook it gave one quarter before, the release lowers an outlook, or the share did worse than its Peers right after the announcement. A figure that is not known does not warn. In the code and the API, `published` holds more: every number around a call that anyone can look up, and its `eps` is the EPS Pair, which this baseline no longer uses.
+_Avoid_: Fundamentals, consensus miss
+
+**EPS Condition**:
+The first of the three warnings of the Published Numbers: the Company's own EPS is below the low end of the outlook it gave one quarter before, both from its own releases and on one basis. When the two cannot be compared it is not known, with a reason, and does not warn.
+_Avoid_: EPS miss, earnings surprise
+
+**EPS Pair**:
+The reported EPS and the analysts' estimate that the outside source gives for one quarter, without saying on which basis each is.
+_Avoid_: Surprise, beat, miss
+
+**EPS Pair Basis**:
+Whether the reported EPS and its estimate are shown, by the Company's own releases of the quarter and the one before, to be on its non-GAAP basis: same, different (one is, the other is not) or not shown. Only with same can the EPS be called above or below the estimate.
+_Avoid_: Uncertain, wrong EPS
 
 **Caution Score**:
 The fixed sum of weights of a Call Reading's signals that are New in the Call. A Company is Flagged when it reaches the threshold.
@@ -195,10 +211,6 @@ _Avoid_: Overnight return, jump, slippage
 **Trading Cost**:
 The estimated cost, in percent, of buying and later selling one share position, from the share's volatility and trading volume. An assumption, not a measurement.
 _Avoid_: Commission, fee, slippage (each is only a part)
-
-**Uncertain EPS**:
-A reported EPS from the outside source that is neither the GAAP nor the non-GAAP figure of the Company's own Earnings Release, or a figure of that release that only the model calls GAAP or non-GAAP. It is marked where it is shown and counted in the Validation Report; no result changes.
-_Avoid_: Wrong EPS
 
 **Validation Report**:
 The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.

@@ -42,10 +42,10 @@ CHECKS = {
         "When the release compares no outlook, the published numbers count it as a warning if the "
         "middle of the outlook for the next quarter's revenue is below the revenue just reported",
     ),
-    "release_eps": (
-        "Earnings per share from the release",
-        "The company's own non-GAAP figure, or its GAAP one when there is no other, is compared "
-        "with the same estimate",
+    "analysts_estimate": (
+        "Analysts' estimate",
+        "The published numbers warn when the reported earnings per share are below the analysts' "
+        "estimate, used only when both are shown to be on the company's non-GAAP basis",
     ),
 }
 
@@ -124,6 +124,8 @@ class SignalCard:
     """When the score is judged, and how far that is."""
 
     fixed_on: str
+    # None in a report made before the EPS condition was changed.
+    eps_condition_fixed_on: str | None
     # None while the rule is a proposal.
     confirmed_on: str | None
     counted_after: str
@@ -141,8 +143,8 @@ class SignalCard:
     due_since: str | None
     # Newly avoided calls known when the rule was confirmed; None while it is not.
     known_at_confirmation: int | None
-    # Measured calls that do not count yet.
-    waiting_for_eps: int
+    # Measured calls that do not count yet, each with the quarter whose release is not read.
+    waiting_for_release: list[str]
     # Measured calls that never count.
     read_too_late: int
 
@@ -164,6 +166,7 @@ class Check:
 
     title: str
     changes: str
+    added_on: str
     calls: int
     # Those in which it used what it changes; in the others it is the main result again.
     used: int
@@ -270,6 +273,7 @@ def parse_card(body: dict[str, Any] | None) -> SignalCard | None:
         raise ValueError("a signal card without its increment")
     return SignalCard(
         fixed_on=str(body["fixed_on"]),
+        eps_condition_fixed_on=body.get("eps_condition_fixed_on"),
         confirmed_on=body["confirmed_on"],
         counted_after=str(body["counted_after"]),
         comparisons=int(body["comparisons"]),
@@ -284,7 +288,10 @@ def parse_card(body: dict[str, Any] | None) -> SignalCard | None:
         decided_by=parse_increment(body["decided_by"]),
         due_since=body["due_since"],
         known_at_confirmation=body["known_at_confirmation"],
-        waiting_for_eps=int(body["waiting_for_eps"]),
+        waiting_for_release=[
+            f"{call['ticker']} {call['fiscal_quarter']} (the release of {call['release_of']})"
+            for call in body["waiting_for_release"]
+        ],
         read_too_late=int(body["read_too_late"]),
     )
 
@@ -309,6 +316,7 @@ def parse_check(body: dict[str, Any]) -> Check:
     return Check(
         title,
         changes,
+        str(body["added_on"]),
         int(body["calls"]),
         int(body["used"]),
         parse_improvement(body["improvement"]),
@@ -565,6 +573,7 @@ def show_checks(report: Report) -> None:
             {
                 "Check": check.title,
                 "What changes": check.changes,
+                "Added on": check.added_on,
                 "Calls": check.calls,
                 "Calls tested": check.used,
                 "Avoided only by the signals": check.improvement.newly_avoided,
@@ -583,9 +592,9 @@ def show_checks(report: Report) -> None:
         "in which that plays a part. In the others the check is the main result again, so without "
         "one it has tested nothing yet. "
         "A check that measures fewer calls than the main result differs from it in its calls too, "
-        "not only in its rule. The checks were added on "
-        "2026-12-25, after a first result had been seen, and do not replace the main result: "
-        "only calls announced after that date are an honest test of them."
+        "not only in its rule. Each check was added after results had been seen: "
+        "only calls announced after the day it was added are an honest test of it. The checks do "
+        "not replace the main result."
     )
 
 
@@ -692,17 +701,23 @@ def show_card(card: SignalCard | None) -> None:
     if card.known_at_confirmation is not None:
         weaker = ", which weakens the test" if card.known_at_confirmation else ""
         confirmed += f" (newly avoided calls known by then: {card.known_at_confirmation}{weaker})"
+    eps_condition = (
+        ""
+        if card.eps_condition_fixed_on is None
+        else f", its EPS condition on {card.eps_condition_fixed_on}"
+    )
+    waiting = f": {', '.join(card.waiting_for_release)}" if card.waiting_for_release else ""
     lines = [
-        f"**Definition fixed on:** {card.fixed_on}{confirmed}. Only calls announced after "
-        f"{card.counted_after} count here",
+        f"**Definition fixed on:** {card.fixed_on}{confirmed}{eps_condition}. Only calls "
+        f"announced after {card.counted_after} count here",
         f"**Comparisons in this report:** {card.comparisons} intervals. The more there are, the "
         "more likely one of them leaves out zero by chance",
         f"**Read in time:** {card.in_time} of {card.announced} announced calls",
         f"**Newly avoided calls:** {newly}. The published numbers keep them and the signals flag "
         f"them. Not in time, but counted all the same: {card.increment.flagged_not_in_time}",
         f"**Overlap:** {card.increment.overlap}",
-        f"**Not counted yet:** {card.waiting_for_eps} measured calls whose earnings per share are "
-        "not settled yet",
+        f"**Not counted yet:** {len(card.waiting_for_release)} measured calls for which an "
+        f"earnings release that the published numbers need is not read yet{waiting}",
         f"**Never counted:** {card.read_too_late} measured calls that were read only after the "
         "close of their fifth trading day, when the result could be seen, or whose reading has no "
         "proven time",
@@ -721,9 +736,9 @@ def show_card(card: SignalCard | None) -> None:
         f"and the quotes stay. Without an interval from {card.needed} calls by {card.ends_on}, the "
         "answer is “could not be measured”, and the validation ends. Only calls known on the day "
         "that allowed the decision count, and a day is looked at a week later, so the day of the "
-        "run changes nothing. A call counts once its earnings per share are known, or given up 60 "
-        "days after the announcement. Only calls read before the close of their fifth trading day "
-        "count, so nobody can choose what to read by the finished result. Not passing means no "
+        "run changes nothing. A call counts from its fifth day on, once the releases that the "
+        "published numbers need are read. Only calls read before the close of their fifth trading "
+        "day count, so nobody can choose what to read by the finished result. Not passing means no "
         "evidence, not proof of no effect: 20 calls can only show a difference of about 5.5 points "
         "reliably. With a true effect of 3 points the score would be retired about half of "
         "the time."
@@ -906,9 +921,17 @@ def show_definitions(report: Report) -> None:
 - **Fed or inflation weeks:** calls with a Fed decision or a consumer price report between
   the announcement and the end of the main measure. The others are quiet.
 - **Published numbers** (the baseline): avoids a call when at least two of these three warn:
-  earnings per share below the estimate, an outlook lowered in the earnings release, and a share
-  that did worse than its peers from the last close before the announcement to the entry. A
-  missing estimate is no warning. That reaction is never counted as a result.
+  the company's own earnings per share below the low end of the outlook it gave one quarter
+  before, an outlook lowered in the earnings release, and a share that did worse than its peers
+  from the last close before the announcement to the entry. Earnings that cannot be compared, for
+  example because the company gave no such outlook, are no warning; the notes count each reason.
+  That reaction is never counted as a result. Up to 2026-12-28 the first of the three was the
+  outside source's figure below the analysts' estimate, so only calls announced after that day
+  are an honest test.
+- **Earnings per share on one basis:** GAAP is the official US accounting. Non-GAAP is the
+  company's own version, which leaves out some costs, often the shares it pays its employees
+  with, and so is usually higher. Which of the two a figure is, is its basis. Only figures on
+  one basis can be compared: otherwise a difference may come from the accounting alone.
 - **Signals only:** avoids a call with a score of 2 or more. The score adds up the signals that
   are new in the call: guidance cut 3, customer delay 2, milestone delay 2, funding pressure 2,
   cautious tone 1.
@@ -921,16 +944,18 @@ def show_definitions(report: Report) -> None:
   quarter's revenue is below the revenue just reported, which can be the season alone. A release
   without any outlook, or without one for the next quarter's revenue, is no warning. An outlook
   more than 40% above or below the quarter just reported is not compared, since the scope has
-  probably changed, for example by a merger; the notes name the call. Earnings per
-  share from the release takes the company's own non-GAAP figure, or its GAAP one when there is
-  no other, against the same estimate; without an estimate it is no warning either. A call that a
+  probably changed, for example by a merger; the notes name the call. The analysts'
+  estimate replaces the first of the three warnings by the outside source's earnings per share
+  below its estimate, only when the company's own releases show both to be on its non-GAAP basis;
+  otherwise it is no warning. A call that a
   check cannot measure, or for which a figure it needs is not known, is left out of that check
   only.
 - **Trading cost** of buying and selling one share position: 0.05% plus twice the daily
   volatility times the square root of the position divided by the daily dollar volume, both from
   the 20 trading days before the announcement.
 - **Fixed in advance:** the score's weights and threshold were set before any result was seen.
-  The checks were not: they came after a first result.
+  The checks were not: they came after a first result, and the one with the analysts' estimate
+  on 2026-12-28.
 """
         )
 

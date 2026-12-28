@@ -13,7 +13,7 @@ import httpx
 import psycopg
 from pydantic import ValidationError
 
-from earnings_signals import call_ingestion, store
+from earnings_signals import call_ingestion, eps_pairs, store
 from earnings_signals.announcement_ingestion import ingest_announcements
 from earnings_signals.call_ingestion import (
     UNREACHED,
@@ -78,7 +78,8 @@ def main(
         "newest release of a Company expected to announce within "
         f"{EXPECTED_DAYS_AHEAD} days is read even when its call is not: it holds the outlook for "
         "the coming quarter. So is the release one quarter before it, whose outlook its results "
-        "are compared with. "
+        "are compared with. Last comes the release one quarter before each call the validation can "
+        "measure, whose outlook the baseline compares its EPS with. "
         "Prices have a command of their own, stock-ingest-prices.",
     )
     parser.add_argument(
@@ -87,7 +88,8 @@ def main(
         default=DEFAULT_READINGS,
         metavar="N",
         help="read at most N calls, each with its release, which costs money. A release read "
-        "alone counts as one too. Up to a third of N is kept for the releases of Companies "
+        "alone counts as one too; the output says how many the limit leaves for a later run. "
+        "Up to a third of N is kept for the releases of Companies "
         "expected soon, the first ones first; only calls that can still be read in time go "
         "before them (default: %(default)s)",
     )
@@ -178,12 +180,14 @@ def main(
 def _print_new_calls(
     settings: UpdateSettings, started: datetime, now: datetime, *, dry_run: bool
 ) -> int:
-    """How old the stored data is now, what the sources changed since the run before, a line for
+    """How old the stored data is now, which EPS pairs are not on one basis, what the sources
+    changed since the run before, a line for
     each transcript this run found after its deadline and one for each New Call, the first deadline
     first. Returns the exit code."""
     try:
         with db.connect(settings.database_url) as conn:
             fresh = describe(find_freshness(conn, now))
+            pairs = eps_pairs.describe_recent(conn, now)
             changed, listed_until = changes_to_list(conn, will_save=not dry_run)
             late = _found_late(conn, started)
             lines = _new_calls(conn, started, now)
@@ -196,7 +200,7 @@ def _print_new_calls(
         _complain(f"the database could not list the new calls ({first_line(error)})")
         return 1
     lines = lines or ["No new calls: none that was announced can still be read in time."]
-    print("\n".join([*fresh, *changed, *late, *lines]))
+    print("\n".join([*fresh, *pairs, *changed, *late, *lines]))
     return 0
 
 

@@ -118,6 +118,8 @@ export function listedCall(changes: Partial<ListedCall> = {}): ListedCall {
     published: nothingPublished,
     release: nothingReleased,
     outlook_result: nothingBefore,
+    eps_pair_basis: null,
+    eps_pair_not_shown: null,
     ...changes,
   };
 }

@@ -48,9 +48,21 @@ class Peer:
 
 @dataclass(frozen=True)
 class Eps:
-    # None when the source gives only the estimate.
-    reported: Decimal | None
+    """The outside source's pair."""
+
+    reported: Decimal
     estimated: Decimal
+
+
+@dataclass(frozen=True)
+class EpsCondition:
+    """The company's own figure against the outlook it gave one quarter before."""
+
+    basis: str | None
+    low: Decimal | None
+    high: Decimal | None
+    reported: Decimal | None
+    not_known: str | None
 
 
 @dataclass(frozen=True)
@@ -70,23 +82,24 @@ class MeasuredCall:
     relative_beta_adjusted: float | None
     # Each kind found, and whether it was new in the call.
     signals: dict[str, bool]
+    eps_condition: EpsCondition
     # None when no result is stored.
     eps: Eps | None
+    eps_pair_basis: str | None
     release_guidance: str
     # From the release alone; None when not known.
     outlook: str
     next_quarter_change: float | None
     next_quarter_not_compared: str | None
-    release_eps: Decimal | None
-    release_eps_basis: str | None
     reaction: float
     reaction_vs_peers: float
     caution_score: int
     avoided_by: list[str]
-    # What the published numbers do in the two checks on the release; None when a figure is not
-    # known.
+    # What the published numbers did by their definition up to 2026-12-28; None for a later call.
+    avoided_by_old_definition: bool | None
+    # What they do in the two checks that change one of them; None when a figure is not known.
     avoided_with_new_period_outlook: bool | None
-    avoided_with_release_eps: bool | None
+    avoided_with_analysts_estimate: bool
     read_at: datetime
     in_time: bool
     # Both None where the stored prices lack the open or the volume.
@@ -135,9 +148,20 @@ def parse_signals(body: list[dict[str, Any]]) -> dict[str, bool]:
 def parse_eps(body: dict[str, Any] | None) -> Eps | None:
     if body is None:
         return None
-    reported = body["reported"]
-    return Eps(
-        None if reported is None else Decimal(str(reported)), Decimal(str(body["estimated"]))
+    return Eps(Decimal(str(body["reported"])), Decimal(str(body["estimated"])))
+
+
+def dollars(value: Any) -> Decimal | None:
+    return None if value is None else Decimal(str(value))
+
+
+def parse_eps_condition(body: dict[str, Any]) -> EpsCondition:
+    return EpsCondition(
+        basis=body["basis"],
+        low=dollars(body["low"]),
+        high=dollars(body["high"]),
+        reported=dollars(body["reported"]),
+        not_known=body["not_known"],
     )
 
 
@@ -157,19 +181,20 @@ def parse_measured_call(body: dict[str, Any]) -> MeasuredCall:
         beta=number(body["beta"]),
         relative_beta_adjusted=number(body["relative_beta_adjusted"]),
         signals=parse_signals(body["signals"]),
+        eps_condition=parse_eps_condition(body["eps_condition"]),
         eps=parse_eps(body["eps"]),
+        eps_pair_basis=body["eps_pair_basis"],
         release_guidance=str(body["release_guidance"]),
         outlook=str(body["outlook"]),
         next_quarter_change=number(body["next_quarter_change"]),
         next_quarter_not_compared=not_compared(body.get("next_quarter_not_compared")),
-        release_eps=None if body["release_eps"] is None else Decimal(str(body["release_eps"])),
-        release_eps_basis=body.get("release_eps_basis"),
         reaction=float(body["reaction"]),
         reaction_vs_peers=float(body["reaction_vs_peers"]),
         caution_score=int(body["caution_score"]),
         avoided_by=[str(rule) for rule in body["avoided_by"]],
+        avoided_by_old_definition=body["avoided_by_old_definition"],
         avoided_with_new_period_outlook=body["avoided_with_new_period_outlook"],
-        avoided_with_release_eps=body["avoided_with_release_eps"],
+        avoided_with_analysts_estimate=bool(body["avoided_with_analysts_estimate"]),
         read_at=datetime.fromisoformat(body["read_at"]),
         in_time=bool(body["in_time"]),
         opening_gap=number(body["opening_gap"]),
@@ -186,8 +211,12 @@ def signal_columns(call: MeasuredCall) -> dict[str, bool]:
     return columns
 
 
+def plain_number(value: Decimal | None) -> str | None:
+    return None if value is None else f"{value:f}"
+
+
 def csv_row(call: MeasuredCall) -> dict[str, object]:
-    later = call.secondary
+    later, own = call.secondary, call.eps_condition
     return {
         "ticker": call.ticker,
         "fiscal_quarter": call.fiscal_quarter,
@@ -206,12 +235,14 @@ def csv_row(call: MeasuredCall) -> dict[str, object]:
         "later_return_percent": later and later.own,
         "later_peers_mean_percent": later and later.peers_mean,
         "later_relative_percent": later and later.relative,
-        "eps_reported": None
-        if call.eps is None or call.eps.reported is None
-        else f"{call.eps.reported:f}",
-        "eps_estimated": call.eps and f"{call.eps.estimated:f}",
-        "eps_from_release": None if call.release_eps is None else f"{call.release_eps:f}",
-        "eps_from_release_basis": call.release_eps_basis,
+        "own_eps_basis": own.basis,
+        "own_eps_reported": plain_number(own.reported),
+        "own_eps_outlook_low": plain_number(own.low),
+        "own_eps_outlook_high": plain_number(own.high),
+        "own_eps_not_known": own.not_known,
+        "source_eps_reported": call.eps and plain_number(call.eps.reported),
+        "source_eps_estimated": call.eps and plain_number(call.eps.estimated),
+        "eps_pair_basis": call.eps_pair_basis,
         "release_guidance": call.release_guidance,
         "outlook": call.outlook,
         "next_quarter_change_percent": call.next_quarter_change,
@@ -221,8 +252,9 @@ def csv_row(call: MeasuredCall) -> dict[str, object]:
         **signal_columns(call),
         "caution_score": call.caution_score,
         **{f"avoided_by_{rule}": rule in call.avoided_by for rule in RULES},
+        "avoided_by_old_definition": call.avoided_by_old_definition,
         "avoided_with_new_period_outlook": call.avoided_with_new_period_outlook,
-        "avoided_with_release_eps": call.avoided_with_release_eps,
+        "avoided_with_analysts_estimate": call.avoided_with_analysts_estimate,
         "read_at": call.read_at.isoformat(),
         "in_time": call.in_time,
         "opening_gap_percent": call.opening_gap,

@@ -1,7 +1,7 @@
 /** What a Release Reading says, as lines for the reader. */
 
 import { epsRange, usd, usdRange } from "../amounts";
-import type { EpsAgainstEstimate, ReleaseNumbers } from "../api/api";
+import type { EpsAgainstEstimate, EpsPairBasis, EpsPairNotShown, ReleaseNumbers } from "../api/api";
 import { change, upperFirst } from "../words";
 
 /** A line that the reader should not pass over. */
@@ -191,13 +191,30 @@ export function outlookLines(
   ];
 }
 
+/** Whether the source's two figures are on one basis. As in ui/signals_page.py. */
+const PAIR: Record<EpsPairBasis, string> = {
+  same: "Both are on the company’s non-GAAP basis.",
+  different: "The two are on different bases, so they are not compared.",
+  not_shown: "Whether the two are on one basis is not shown, so they are not compared.",
+};
+
+/** To stand after a colon. As in ui/signals_page.py. */
+const WHY_NOT_SHOWN: Record<EpsPairNotShown, string> = {
+  release_not_read: "the release of this quarter has no current reading",
+  before_not_read: "the release of the quarter before has no current reading",
+  no_non_gaap_eps: "no non-GAAP figure is known from the release",
+  no_outlook: "no non-GAAP outlook is known from the release of the quarter before",
+  reported_not_settled: "the release does not tell which of its figures the reported one is",
+  may_be_split: "the shares were split since the quarter before, or the prices do not tell",
+  estimate_away: "the estimate is too far from the company’s own outlook to tell",
+  neither: "neither is on the company’s non-GAAP basis",
+};
+
 const BASIS: Record<ReleaseNumbers["eps_basis"], Line> = {
   gaap: `${SOURCE}’s figure is the GAAP one.`,
   non_gaap: `${SOURCE}’s figure is the non-GAAP one.`,
   both: `${SOURCE}’s figure is the same as both.`,
-  neither: {
-    stressed: `${SOURCE}’s figure is not one of these, so it may not compare with the estimate.`,
-  },
+  neither: `${SOURCE}’s figure is not one of these.`,
   not_known: `Which of them ${SOURCE} gives is not known.`,
 };
 
@@ -212,14 +229,17 @@ function notStated({ eps_basis_not_stated: names }: ReleaseNumbers): Stressed[] 
   ];
 }
 
-/** The source's figure against its estimate, and the Company's own two beside it. */
+/** The source's figure beside its estimate, whether the two can be compared, and the Company's own
+ * two. */
 export function epsLines(
   eps: EpsAgainstEstimate | null | undefined,
   release: ReleaseNumbers,
+  pairBasis: EpsPairBasis | null | undefined,
+  notShown?: EpsPairNotShown | null,
 ): Line[] {
   const { eps_gaap, eps_non_gaap, eps_basis, refused, read_at, is_outdated } = release;
   const lines: Line[] = eps
-    ? againstEstimate(eps)
+    ? pairLines(eps, pairBasis, notShown)
     : [NOT_KNOWN, "No reported figure with an estimate is known for this announcement."];
   if (read_at == null) {
     const why = is_outdated ? outdatedReading("its release") : "without a reading of its release";
@@ -235,7 +255,28 @@ export function epsLines(
   ];
 }
 
-function againstEstimate({ reported, estimated }: EpsAgainstEstimate): Line[] {
+function pairLines(...given: Parameters<typeof epsInShort>): Line[] {
+  const [figure, estimate, basis] = epsInShort(...given);
+  return [figure, estimate, given[1] === "different" ? { stressed: basis } : basis];
+}
+
+/** The reported figure, what the estimate says of it, and whether the two can be compared. */
+export function epsInShort(
+  eps: EpsAgainstEstimate,
+  pairBasis: EpsPairBasis | null | undefined,
+  notShown?: EpsPairNotShown | null,
+): [string, string, string] {
+  const basis = PAIR[pairBasis ?? "not_shown"];
+  const why = notShown ? `${basis.slice(0, -1)}: ${WHY_NOT_SHOWN[notShown]}.` : basis;
+  return [...besideEstimate(eps, pairBasis), why];
+}
+
+/** Above or below only when both are shown to be on one basis. */
+function besideEstimate(
+  { reported, estimated }: EpsAgainstEstimate,
+  pairBasis: EpsPairBasis | null | undefined,
+): [string, string] {
+  if (pairBasis !== "same") return [reported, `the estimate is ${estimated}, both from ${SOURCE}`];
   // Texts, so that no digit is lost; as numbers only to compare them.
   const surprise = Number(reported) - Number(estimated);
   const words =

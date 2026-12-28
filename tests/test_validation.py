@@ -14,9 +14,11 @@ from signals_fixtures import OTHER_CALL, as_before_the_logs, change_log
 from signals_fixtures import call as made_up_call
 
 from earnings_signals import macro_events, stopping_rule, store, validation
-from earnings_signals.calls import EASTERN, Announcement, EpsResult
+from earnings_signals.calls import EASTERN, Announcement, EpsResult, previous_quarter
+from earnings_signals.eps_basis import PairBasis
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.held_transcript import HoldReason, Verdict
+from earnings_signals.outlook_result import NoResult, NoResults
 from earnings_signals.reading import instructions_hash
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_numbers import NotCompared, OutlookState
@@ -24,6 +26,7 @@ from earnings_signals.release_reading import (
     Amount,
     FigureName,
     Outlook,
+    Range,
     ReleaseReading,
     RevenueAmount,
     RevenueRange,
@@ -46,6 +49,7 @@ from earnings_signals.validation_report import (
     Check,
     Coverage,
     Decision,
+    EpsBasisRule,
     Improvement,
     Rule,
     RuleResult,
@@ -61,12 +65,39 @@ SOFTWARE = VALIDATION_GROUP["software"]
 HOLIDAYS = {date(2026, 4, 3), date(2026, 5, 25)}
 # Mondays: five weeks in a row, one chip maker and one software Company announcing in each.
 MONDAYS = [date(2026, 4, 6) + timedelta(weeks=week) for week in range(5)]
+ACCESSION = "0000000001-26-000001"
 CIKS = {ticker: cik for cik, ticker in enumerate((*CHIPS, *SOFTWARE), start=1)}
 
 
 def weekdays(first: date, last: date) -> list[date]:
     days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
     return [day for day in days if day.weekday() < 5 and day not in HOLIDAYS]
+
+
+def own_eps(gaap: str | None = None, non_gaap: str | None = None) -> dict[str, object]:
+    figures = {"eps_gaap": gaap, "eps_non_gaap": non_gaap}
+    return {
+        name: Amount(value=Decimal(value), quote="Made up.")
+        for name, value in figures.items()
+        if value is not None
+    }
+
+
+def expecting_eps(
+    low: str = "1.00",
+    high: str = "1.00",
+    basis: str = "eps_non_gaap",
+    quarter: str = "2026Q2",
+) -> dict[str, object]:
+    """A release that expects this EPS for `quarter`, the next one, and the same revenue again."""
+    revenue = RevenueRange(low=Decimal(100), high=Decimal(100), quote="Made up.")
+    eps = Range(low=Decimal(low), high=Decimal(high), quote="Made up.")
+    outlook = {"period": quarter, "revenue": revenue, basis: eps}
+    return {
+        "gives_outlook": True,
+        "revenue": RevenueAmount(value=Decimal(100), quote="Made up."),
+        "next_quarter": Outlook.model_validate(outlook),
+    }
 
 
 class Market:
@@ -82,6 +113,9 @@ class Market:
         # Adjusted opens; a day not listed has none.
         self.opens: dict[tuple[str, date], str] = {}
         self.without_volume: set[str] = set()
+        # Release Readings of the announced quarters, stored with the prices.
+        self.unsaved_readings: dict[tuple[str, str], dict[str, object]] = {}
+        self.read_releases: set[tuple[str, str]] = set()
         for ticker, cik in CIKS.items():
             store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
 
@@ -103,8 +137,10 @@ class Market:
         eps_at: datetime | None = None,
         **reading_fields: object,
     ) -> None:
-        """An announcement with its EPS (against 1.00) and reading; `at` is in UTC, by default
-        16:30 in New York in summer."""
+        """An announcement with its reading and its EPS, in the source against an estimate of 1.00
+        and in the Company's own releases against an outlook of 1.00, both non-GAAP. Without `eps`
+        the source has none and there is no release of the quarter before. `at` is in UTC, by
+        default 16:30 in New York in summer."""
         cik, quarter = CIKS[ticker], f"2026Q{(day.month + 2) // 3}"
         store.save_announcement(
             self.conn,
@@ -114,7 +150,7 @@ class Market:
                 fiscal_quarter=quarter,
                 period_end=date(2026, 3, 31),
                 announced_at=datetime.combine(day, at, UTC),
-                accession_number="0000000001-26-000001",
+                accession_number=ACCESSION,
                 release_text="Made up.",
             ),
         )
@@ -128,6 +164,13 @@ class Market:
                 estimated_eps=Decimal("1.00"),
             )
             store.save_eps_results(self.conn, cik, [result], eps_at or datetime.now(UTC))
+            read = {"read_at": eps_at or datetime.now(UTC)}
+            self.announce_before(ticker, quarter)
+            if (ticker, previous_quarter(quarter)) not in self.read_releases:
+                self.read_release(
+                    ticker, expecting_eps(quarter=quarter) | read, previous_quarter(quarter)
+                )
+            self.unsaved_readings[ticker, quarter] = own_eps(non_gaap=eps) | read
         if guidance is not None:
             delay = CallSignal(
                 kind=SignalKind.CUSTOMER_DELAY,
@@ -144,24 +187,50 @@ class Market:
                 instructions_hash=instructions_hash(),
                 had_previous_call=True,
                 had_release=True,
-                release_accession="0000000001-26-000001",
+                release_accession=ACCESSION,
             ).model_copy(update=reading_fields)
             store.save_reading(self.conn, cik, reading, read_at or datetime.now(UTC))
 
+    def announce_before(self, ticker: str, quarter: str, text: str = "Made up.") -> None:
+        """The announcement of the quarter before `quarter`, on a day from which on every test
+        has prices: the first of them can be a holiday."""
+        stored = store.find_announcements(self.conn, ticker)
+        if any(found.fiscal_quarter == previous_quarter(quarter) for found in stored):
+            return
+        store.save_announcement(
+            self.conn,
+            CIKS[ticker],
+            Announcement(
+                ticker=ticker,
+                fiscal_quarter=previous_quarter(quarter),
+                period_end=date(2025, 12, 31),
+                announced_at=datetime.combine(
+                    max(self.days[1], date(2026, 2, 18)), time(21, 30), UTC
+                ),
+                accession_number=ACCESSION,
+                release_text=text,
+            ),
+        )
+
     def read_release(self, ticker: str, fields: dict[str, object], quarter: str = "2026Q2") -> None:
-        """A Release Reading of the release `announce` stores; without fields it holds nothing."""
+        """A Release Reading of a release `announce` stores. `fields` go before those of a reading
+        not saved yet."""
+        fields = self.unsaved_readings.pop((ticker, quarter), {}) | fields
+        self.read_releases.add((ticker, quarter))
         reading = ReleaseReading(
             ticker=ticker,
             fiscal_quarter=quarter,
             gives_outlook=False,
             model=VALIDATED_MODEL,
             instructions_hash=release_instructions_hash(),
-            release_accession="0000000001-26-000001",
+            release_accession=ACCESSION,
             read_at=datetime.now(UTC),
         ).model_copy(update=fields)
         store.save_release_reading(self.conn, CIKS[ticker], reading)
 
     def save_prices(self) -> None:
+        for ticker, quarter in list(self.unsaved_readings):
+            self.read_release(ticker, {}, quarter)
         for ticker, cik in CIKS.items():
             close, prices = Decimal(100), []
             for day in self.days:
@@ -334,7 +403,10 @@ def test_each_call_left_out_is_counted_once_with_its_reason(conn, capsys):
         "no price on a needed Trading Day": 2,
     }
     assert report.models == [VALIDATED_MODEL]
-    assert "Without a matching EPS result, counted as not negative: 1 of 1." in report.notes
+    assert (
+        "The EPS condition is not known, so it does not warn, where no release is stored for the "
+        "quarter before: 1 of 1 (MU 2026Q2)."
+    ) in report.notes
     # QCOM announced on the second day of MU's window.
     assert "With a Peer announcing between the announcement and the 5-day exit: 1 of 1." in (
         report.notes
@@ -703,16 +775,17 @@ def test_the_decision_survives_late_eps_and_older_reports(conn, run_on, confirme
         assert again.increment != again.decided_by
 
 
-def test_a_call_without_eps_does_not_count_for_the_card_until_it_has_one(
+def test_a_call_waits_off_the_card_while_a_release_it_needs_is_not_read(
     conn, capsys, run_on, confirmed
 ):
-    """The review's case: ten calls without EPS would have made twenty, and a decision, before
-    their misses arrived and the baseline avoided them."""
+    """Ten calls whose releases of the quarter before are unread would have made twenty, and a
+    decision, before their misses were known and the baseline avoided them."""
     market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
     late = [ticker for week in range(5) for ticker in SOFTWARE[5 * week + 1 : 5 * week + 3]]
     twenty_newly_avoided(market, without_eps=late)
     for week in range(5):  # A reaction below zero, the baseline's other warning.
         for ticker in late[2 * week : 2 * week + 2]:
+            market.announce_before(ticker, "2026Q1")
             market.step(ticker, date(2027, 1, 5) + timedelta(weeks=week), "0.9")
     market.save_prices()
 
@@ -720,108 +793,232 @@ def test_a_call_without_eps_does_not_count_for_the_card_until_it_has_one(
 
     report = latest_report(conn)
     found = card(report)
-    assert (found.decision, found.waiting_for_eps) == (Decision.NOT_YET, 10)
+    assert (found.decision, len(found.waiting_for_release)) == (Decision.NOT_YET, 10)
+    assert {(w.ticker, w.fiscal_quarter, w.release_of) for w in found.waiting_for_release} == {
+        (ticker, "2026Q1", "2025Q4") for ticker in late
+    }
     assert found.increment.flagged == 10
     # The main result and the increment of all calls take them as they stand.
     assert report.increment is not None
     assert (improvement(report).newly_avoided, report.increment.flagged) == (20, 20)
-    assert "not settled yet: 10." in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert f"{late[0]} 2026Q1 for the release of 2025Q4" in printed
+
+    arrived = {"read_at": datetime(2027, 3, 1, 12, tzinfo=UTC)}
+    for ticker in late:
+        market.read_release(ticker, expecting_eps(quarter="2026Q1") | arrived, "2025Q4")
+    run_on(date(2027, 3, 20))
+    assert validation.main([]) == 0
+    # Now that there is an outlook, their own releases are needed too.
+    found = card(latest_report(conn))
+    assert {(w.fiscal_quarter, w.release_of) for w in found.waiting_for_release} == {
+        ("2026Q1", "2026Q1")
+    }
+    assert len(found.waiting_for_release) == 10
 
     for ticker in late:
-        [announced] = store.find_announcements(conn, ticker)
-        missed = EpsResult(
-            ticker=ticker,
-            period_end=date(2026, 12, 31),
-            reported_on=announced.announced_at.date(),
-            report_time=None,
-            reported_eps=Decimal("0.90"),
-            estimated_eps=Decimal("1.00"),
-        )
-        arrived = datetime(2027, 3, 1, 12, tzinfo=UTC)
-        store.save_eps_results(conn, CIKS[ticker], [missed], arrived)
-    run_on(date(2027, 3, 20))
+        market.read_release(ticker, own_eps(non_gaap="0.90") | arrived, "2026Q1")
     assert validation.main([]) == 0
 
     found = card(latest_report(conn))
-    assert (found.decision, found.waiting_for_eps) == (Decision.NOT_YET, 0)
+    assert (found.decision, found.waiting_for_release) == (Decision.NOT_YET, [])
     assert (found.increment.flagged, found.increment.overlap) == (10, 10)
 
 
-@pytest.mark.parametrize(
-    ("answered_after", "given_up_after"),
-    [([], None), ([1, 52], None), ([53], 60), ([53, 92], 60), ([60], 60), ([92, 99], 92)],
-)
-def test_missing_eps_is_given_up_by_dates_alone(answered_after, given_up_after):
-    announced_on = date(2027, 1, 4)
-    answers = [
-        datetime.combine(announced_on + timedelta(days=days), time(17), UTC)
-        for days in answered_after
-    ]
-
-    expected = None if given_up_after is None else announced_on + timedelta(days=given_up_after)
-    assert validation.eps_given_up_on(announced_on, answers) == expected
+def after(days: int) -> datetime:
+    """13:00 in New York, `days` after an announcement on 2027-01-04."""
+    return datetime.combine(date(2027, 1, 4) + timedelta(days=days), time(17), UTC)
 
 
-@pytest.mark.parametrize(
-    ("arrived_after", "versions"),
-    [
-        # Known before it would have been given up.
-        (3, [(8, None, True)]),
-        (59, [(59, None, True)]),
-        # After that the call counted without it for a while.
-        (92, [(60, 92, False), (92, None, True)]),
-        # Not known when: from the day it would have been given up, and with the figures.
-        (None, [(60, None, True)]),
-    ],
-)
-def test_each_call_counts_from_the_day_its_eps_is_settled(conn, arrived_after, versions):
-    announced_on = date(2027, 1, 4)
-
-    def after(days: int) -> datetime:
-        return datetime.combine(announced_on + timedelta(days=days), time(17), UTC)
-
-    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
-    market.announce(
-        "NVDA", announced_on, eps="0.90", read_at=after(1), eps_at=after(arrived_after or 0)
-    )
-    market.step("NVDA", date(2027, 1, 5), "0.9")
-    market.save_prices()
-    if arrived_after is None:
-        conn.execute("UPDATE earnings.eps_results SET fetched_at = NULL, complete_since = NULL")
-    store.log_request(conn, CIKS["NVDA"], store.EPS_ITEM, after(57), answered=True)
-
+def versions(conn: psycopg.Connection) -> list[tuple[int, int | None, bool]]:
+    """Of the one measured call: from which day after its announcement it counts, until which, and
+    whether the baseline avoids it then."""
     stored = validation._load(conn)
     calls, _ = validation.measure(stored)
+    [call] = [call.result for call in calls]
     known = validation.known_calls(stored, calls)
+    # Without a day to end on, a version is the call as it is measured now.
+    assert [one.call for one in known if one.replaced_on is None] in ([], [call])
 
-    assert [
+    def days(day: date) -> int:
+        return (day - date(2027, 1, 4)).days
+
+    return [
         (
-            (one.known_on - announced_on).days,
-            one.replaced_on and (one.replaced_on - announced_on).days,
+            days(one.known_on),
+            None if one.replaced_on is None else days(one.replaced_on),
             Rule.BASELINE in one.call.avoided_by,
         )
         for one in known
-    ] == versions
-    assert [known[-1].call] == [call.result for call in calls]
+    ]
 
 
-def test_only_an_answer_about_the_companys_eps_gives_it_up(conn):
+@pytest.mark.parametrize(
+    ("before_read", "own_read", "expected"),
+    [
+        # The fifth day after the entry is eight after the announcement.
+        pytest.param(-60, 1, [(8, None, True)], id="both before the fifth day"),
+        pytest.param(3, 20, [(20, None, True)], id="its own later"),
+        pytest.param(90, 1, [(90, None, True)], id="the one before later"),
+        pytest.param(None, 1, [], id="the one before never"),
+        pytest.param(1, None, [], id="its own never"),
+    ],
+)
+def test_a_call_counts_from_the_day_both_releases_are_read(conn, before_read, own_read, expected):
     market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
-    in_time = datetime(2027, 1, 5, 12, tzinfo=UTC)
-    market.announce("NVDA", date(2027, 1, 4), eps=None, read_at=in_time)
+    market.announce("NVDA", date(2027, 1, 4), eps=None, read_at=after(1))
+    market.announce_before("NVDA", "2026Q1")
+    market.step("NVDA", date(2027, 1, 5), "0.9")
+    if before_read is not None:
+        read = {"read_at": after(before_read)}
+        market.read_release("NVDA", expecting_eps(quarter="2026Q1") | read, "2025Q4")
+    if own_read is not None:
+        read = {"read_at": after(own_read)}
+        market.read_release("NVDA", own_eps(non_gaap="0.90") | read, "2026Q1")
     market.save_prices()
-    asked = datetime(2027, 3, 20, tzinfo=UTC)
-    store.log_request(conn, CIKS["NVDA"], store.EPS_ITEM, asked, answered=False)
-    store.log_request(conn, CIKS["NVDA"], "2027Q1", asked, answered=True)
-    store.log_request(conn, CIKS["AMD"], store.EPS_ITEM, asked, answered=True)
 
-    stored = validation._load(conn)
-    calls, _ = validation.measure(stored)
+    assert versions(conn) == expected
 
-    assert (len(calls), validation.known_calls(stored, calls)) == (1, [])
 
-    store.log_request(conn, CIKS["NVDA"], store.EPS_ITEM, asked, answered=True)
-    assert len(validation.known_calls(validation._load(conn), calls)) == 1
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param({}, id="gives no outlook"),
+        pytest.param(
+            {"gives_outlook": True, "refused": [FigureName.NEXT_QUARTER_EPS_NON_GAAP]},
+            id="its outlook refused",
+        ),
+    ],
+)
+def test_a_call_does_not_wait_for_its_own_release_when_that_can_change_nothing(conn, before):
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    market.announce("NVDA", date(2027, 1, 4), eps=None, read_at=after(1))
+    market.announce_before("NVDA", "2026Q1")
+    market.read_release("NVDA", before | {"read_at": after(-9)}, "2025Q4")
+    market.save_prices()
+
+    assert versions(conn) == [(8, None, False)]
+
+
+def test_a_quarter_before_without_a_release_is_settled(conn):
+    """Dated by its 10-Q, so stored with an empty text."""
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    market.announce("NVDA", date(2027, 1, 4), eps=None, read_at=after(1))
+    market.announce_before("NVDA", "2026Q1", text="")
+    market.save_prices()
+
+    assert versions(conn) == [(8, None, False)]
+    condition = validation.measure(validation._load(conn))[0][0].result.eps_condition
+    assert condition.not_known is NoResults.NO_RELEASE_BEFORE
+
+
+def test_an_announcement_of_the_quarter_before_that_arrives_late_does_not_rewrite_the_past(conn):
+    """The call counted without it until then; from then on it waits for the reading."""
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    market.announce("NVDA", date(2027, 1, 4), read_at=after(1), eps="0.90", eps_at=after(1))
+    market.step("NVDA", date(2027, 1, 5), "0.9")
+    market.save_prices()
+    change_history(conn, "2025Q4", after(30))
+    change_log(
+        conn,
+        "UPDATE earnings.release_reading_log SET read_at = %s WHERE fiscal_quarter = '2025Q4'",
+        [after(40)],
+    )
+
+    assert versions(conn) == [(8, 30, False), (40, None, True)]
+
+
+def change_history(conn: psycopg.Connection, quarter: str, recorded_at: datetime) -> None:
+    """As if the announcement of `quarter` had arrived then."""
+    conn.execute("ALTER TABLE earnings.source_history DISABLE TRIGGER USER")
+    conn.execute(
+        "UPDATE earnings.source_history SET recorded_at = %s"
+        " WHERE source = 'announcements' AND item = %s",
+        [recorded_at, quarter],
+    )
+    conn.execute("ALTER TABLE earnings.source_history ENABLE TRIGGER USER")
+
+
+def test_the_sources_eps_that_arrives_late_moves_the_reaction_from_that_day_on(conn):
+    """It says the release came before the open, so the day's fall belongs to the reaction."""
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    market.announce(
+        "NVDA",
+        date(2027, 1, 4),
+        at=time(21, 30),
+        read_at=after(1),
+        eps_at=after(20),
+        pre_market=True,
+    )
+    market.step("NVDA", date(2027, 1, 4), "0.9")
+    market.read_release("NVDA", own_eps(non_gaap="0.90") | {"read_at": after(1)}, "2026Q1")
+    market.save_prices()
+    change_log(
+        conn,
+        "UPDATE earnings.release_reading_log SET read_at = %s WHERE fiscal_quarter = '2025Q4'",
+        [after(1)],
+    )
+
+    assert versions(conn) == [(8, 20, False), (20, None, True)]
+
+
+def test_a_later_reading_of_a_release_changes_no_counted_call(conn, run_on):
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    market.announce("NVDA", date(2027, 1, 4), read_at=after(1), eps="0.90", eps_at=after(1))
+    market.step("NVDA", date(2027, 1, 5), "0.9")
+    market.save_prices()
+    assert validation.main([]) == 0
+    before = latest_report(conn)
+
+    # It finds a lower outlook, which the reported figure would meet.
+    again = expecting_eps("0.80", "0.80", quarter="2026Q1") | {"read_at": after(30)}
+    market.read_release("NVDA", again, "2025Q4")
+    assert validation.main([]) == 0
+
+    assert latest_report(conn).measured == before.measured
+    assert card(latest_report(conn)).increment == card(before).increment
+    assert versions(conn) == [(8, None, True)]
+
+
+def test_a_condition_that_was_waiting_in_a_report_is_not_named_as_changed(conn, run_on):
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    market.announce("NVDA", date(2027, 1, 4), eps=None, read_at=after(1))
+    market.announce_before("NVDA", "2026Q1")
+    market.save_prices()
+    assert validation.main([]) == 0
+
+    market.read_release("NVDA", {"read_at": after(30)}, "2025Q4")
+    assert validation.main([]) == 0
+
+    assert only_call(conn).eps_condition.waits_for is None
+    assert not any("no longer what it was" in note for note in latest_report(conn).notes)
+
+
+def test_a_condition_that_a_replaced_release_changed_is_named(conn, capsys, run_on):
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    for ticker in ("NVDA", "AMD"):
+        market.announce(ticker, date(2027, 1, 4), read_at=after(1), eps="0.90", eps_at=after(1))
+        market.step(ticker, date(2027, 1, 5), "0.9")
+    market.save_prices()
+    assert validation.main([]) == 0
+    named = "no longer what it was when a report first had it settled"
+    assert named not in capsys.readouterr().out
+
+    corrected = "0000000001-26-000002"
+    conn.execute(
+        "UPDATE earnings.announcements SET accession_number = %s"
+        " WHERE cik = %s AND fiscal_quarter = '2025Q4'",
+        [corrected, CIKS["NVDA"]],
+    )
+    # Until it is read the call waits; after that it counts from the day of the new reading.
+    assert validation.main([]) == 0
+    assert [w.ticker for w in card(latest_report(conn)).waiting_for_release] == ["NVDA"]
+    read = {"read_at": after(30), "release_accession": corrected}
+    market.read_release("NVDA", expecting_eps("0.80", quarter="2026Q1") | read, "2025Q4")
+    for _ in range(2):  # Not only in the first report after it.
+        assert validation.main([]) == 0
+        [note] = [note for note in latest_report(conn).notes if named in note]
+        assert note.endswith("NVDA 2026Q1 (settled in the report of 2027-03-01).")
 
 
 def test_a_call_read_after_its_fifth_day_is_in_the_main_result_and_not_on_the_card(
@@ -841,7 +1038,7 @@ def test_a_call_read_after_its_fifth_day_is_in_the_main_result_and_not_on_the_ca
     report = latest_report(conn)
     found = card(report)
     assert improvement(report).newly_avoided == 22
-    assert (found.increment.flagged, found.read_too_late, found.waiting_for_eps) == (21, 1, 0)
+    assert (found.increment.flagged, found.read_too_late, found.waiting_for_release) == (21, 1, [])
     assert (
         "- Measured but never counted, since they were read only after the close of their fifth "
         "Trading Day, or the time of the reading is not proven: 1."
@@ -852,7 +1049,7 @@ def test_a_reading_from_the_old_tables_is_never_in_time_nor_on_the_card(conn, ru
     """Anyone who can write to the database could give one an early time."""
     market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
     at = datetime(2027, 1, 5, 12, tzinfo=UTC)
-    market.announce("NVDA", date(2027, 1, 4), flagged=True, read_at=at, eps_at=at)
+    market.announce("NVDA", date(2027, 1, 4), flagged=True, read_at=at, eps=None)
     market.save_prices()
     as_before_the_logs(conn)
     store.apply_schema(conn)
@@ -903,6 +1100,9 @@ def test_the_calls_seen_before_the_rule_are_in_the_increment_and_not_on_the_card
     assert (
         "- All measured calls: +4.17, 95% interval +4.17 to +4.17 (10 flagged (weeks: 5), 5 not "
         "flagged, overlap 0)"
+    ) in printed
+    assert (
+        "- Definition fixed on 2026-12-25, its EPS condition on 2026-12-28. Comparisons in"
     ) in printed
     assert "- Newly avoided: 0 of the 20 calls needed. Not In Time among them" in printed
     assert "- Increment (interim, no decision): 0 flagged" in printed
@@ -957,13 +1157,13 @@ def test_the_coverage_counts_every_announced_call_by_week_and_industry(conn, cap
     market = Market(conn, last=date(2026, 12, 28), first=date(2026, 11, 2))
     sunday, monday, friday = date(2026, 12, 27), date(2026, 12, 28), date(2027, 1, 1)
     # Only the Sunday's entry day has a price yet. That of the Friday, a holiday, is 2027-01-04.
-    market.announce("NVDA", sunday, read_at=datetime(2026, 12, 28, 12, tzinfo=UTC))
-    market.announce("AMD", monday, read_at=datetime(2026, 12, 29, 20, 59, tzinfo=UTC))
-    market.announce("AVGO", friday, read_at=datetime(2027, 1, 4, 20, 59, tzinfo=UTC))
-    market.announce("QCOM", friday, model="another-model")
-    market.announce("TXN", friday, read_at=datetime(2027, 1, 4, 21, tzinfo=UTC))
+    market.announce("NVDA", sunday, eps=None, read_at=datetime(2026, 12, 28, 12, tzinfo=UTC))
+    market.announce("AMD", monday, eps=None, read_at=datetime(2026, 12, 29, 20, 59, tzinfo=UTC))
+    market.announce("AVGO", friday, eps=None, read_at=datetime(2027, 1, 4, 20, 59, tzinfo=UTC))
+    market.announce("QCOM", friday, eps=None, model="another-model")
+    market.announce("TXN", friday, eps=None, read_at=datetime(2027, 1, 4, 21, tzinfo=UTC))
     # Late on a Sunday in New York, but Monday in UTC.
-    market.announce("MSFT", monday, at=time(3), guidance=None)
+    market.announce("MSFT", monday, at=time(3), eps=None, guidance=None)
     market.save_prices()
 
     assert validation.main([]) == 0
@@ -1331,11 +1531,7 @@ def test_the_adjusted_returns_change_only_what_the_share_is_compared_with(conn):
     assert call.beta == pytest.approx(2)
     assert call.relative_beta_adjusted == pytest.approx(10 - 2 * 47 / 24)
     checks = latest_report(conn).checks
-    # No Release Reading is stored: an outlook that is compared is known without one, the
-    # Company's own EPS is not.
-    assert [(found.check, found.calls) for found in checks] == list(
-        zip(Check, (1, 1, 1, 1, 0), strict=True)
-    )
+    assert [(found.check, found.calls) for found in checks] == [(check, 1) for check in Check]
 
 
 @pytest.mark.parametrize(("announcing", "relative"), [(19, 10), (20, None)])
@@ -1474,8 +1670,8 @@ def test_a_first_outlook_below_the_reported_quarter_counts_in_its_check_alone(
     conn, guidance, fields, outlook, change, avoided
 ):
     market = Market(conn, last=date(2026, 5, 12))
-    # The EPS beats and the share falls, so the outlook decides.
-    market.announce("NVDA", MONDAYS[0], guidance=Guidance(guidance))
+    # The EPS is not known and the share falls, so the outlook decides.
+    market.announce("NVDA", MONDAYS[0], eps=None, guidance=Guidance(guidance))
     market.step("NVDA", date(2026, 4, 7), "0.90")
     if fields is not None:
         market.read_release("NVDA", fields)
@@ -1500,111 +1696,236 @@ def test_a_first_outlook_below_the_reported_quarter_counts_in_its_check_alone(
     )
 
 
-def own_eps(gaap: str | None = None, non_gaap: str | None = None) -> dict[str, object]:
-    figures = {"eps_gaap": gaap, "eps_non_gaap": non_gaap}
-    return {
-        name: Amount(value=Decimal(value), quote="Made up.")
-        for name, value in figures.items()
-        if value is not None
-    }
+GAAP, NON_GAAP = "eps_gaap", "eps_non_gaap"
 
 
 @pytest.mark.parametrize(
-    ("source", "fields", "used", "avoided"),
+    ("before", "own", "avoided", "why"),
     [
-        pytest.param("1.10", own_eps("1.50", "0.99"), "0.99", True, id="non-GAAP comes first"),
-        pytest.param("1.10", own_eps("0.50", "1.00"), "1.00", False, id="equal is not below"),
-        pytest.param("0.90", own_eps("0.50", "1.20"), "1.20", False, id="the source alone misses"),
-        pytest.param("1.10", own_eps("-0.10"), "-0.10", True, id="GAAP when there is no other"),
+        pytest.param(expecting_eps("1.00", "1.20"), own_eps("0.10", "0.99"), True, None, id="miss"),
+        pytest.param(expecting_eps("1.00", "1.20"), own_eps(None, "1.00"), False, None, id="equal"),
         pytest.param(
-            "0.90",
-            own_eps("0.50") | {"refused": [FigureName.EPS_NON_GAAP]},
-            None,
-            None,
-            id="non-GAAP refused",
+            expecting_eps("-0.30", "-0.20"), own_eps(None, "-0.31"), True, None, id="a larger loss"
         ),
-        pytest.param("0.90", {}, None, None, id="no figure"),
-        pytest.param("0.90", None, None, None, id="release not read"),
-        # As in the main baseline: a missing estimate is no warning.
-        pytest.param(None, own_eps("-9.00"), "-9.00", False, id="no estimate"),
-        pytest.param(None, {}, None, None, id="no estimate and no figure"),
+        pytest.param(
+            expecting_eps("0.50", "0.60", basis=GAAP),
+            own_eps("0.49", "1.50"),
+            True,
+            None,
+            id="GAAP",
+        ),
+        pytest.param(
+            expecting_eps(), own_eps("0.10"), False, "not_in_release", id="GAAP reported alone"
+        ),
+        pytest.param({}, own_eps("0.10", "0.10"), False, "no_outlook", id="no outlook"),
+        pytest.param(
+            expecting_eps(),
+            own_eps("0.10") | {"refused": [FigureName.EPS_NON_GAAP]},
+            False,
+            "result_refused",
+            id="refused",
+        ),
     ],
 )
-def test_the_releases_eps_replaces_the_sources_in_its_check_alone(
-    conn, source, fields, used, avoided
+def test_the_baseline_sets_the_companys_own_eps_against_its_own_outlook(
+    conn, before, own, avoided, why
 ):
+    """The source says the opposite each time, and that decides nothing."""
     market = Market(conn, last=date(2026, 5, 12))
     # The outlook is maintained and the share falls, so the EPS decides.
-    market.announce("NVDA", MONDAYS[0], eps=source)
+    market.announce("NVDA", MONDAYS[0], eps=None)
+    save_source_eps(conn, "1.10" if avoided else "0.90")
+    market.announce_before("NVDA", "2026Q2")
+    market.read_release("NVDA", before, "2026Q1")
+    market.read_release("NVDA", own)
     market.step("NVDA", date(2026, 4, 7), "0.90")
-    if fields is not None:
-        market.read_release("NVDA", fields)
     market.save_prices()
 
     assert validation.main([]) == 0
 
     call = only_call(conn)
-    assert call.release_eps == (None if used is None else Decimal(used))
-    basis = "non_gaap" if fields and "eps_non_gaap" in fields else "gaap"
-    assert call.release_eps_basis == (None if used is None else basis)
-    assert call.avoided_with_release_eps is avoided
-    assert (Rule.BASELINE in call.avoided_by) == (source == "0.90")
-    # The source's figure stays the reported one.
-    assert (None if call.eps is None else str(call.eps.reported)) == source
-    check = latest_report(conn).checks[list(Check).index(Check.RELEASE_EPS)]
-    assert check.calls == int(avoided is not None)
-    assert check.used == int(avoided is not None and source is not None)
+    assert (Rule.BASELINE in call.avoided_by, call.eps_condition.not_known) == (avoided, why)
+    # Up to 2026-12-28 the source's pair decided.
+    assert call.avoided_by_old_definition is not avoided
+    said = ("kept before, avoided now", "avoided before, kept now")
+    [note] = [note for note in latest_report(conn).notes if "was changed on 2026-12-28" in note]
+    assert note.endswith(f"under both definitions: NVDA 2026Q2 {said[not avoided]}.")
+    assert "only calls announced after 2026-12-28 are an honest test" in note
 
 
-@pytest.mark.parametrize(("days_off", "avoided"), [(0, True), (3, True), (4, False)])
-def test_the_estimate_counts_in_the_eps_check_without_the_sources_own_figure(
-    conn, days_off, avoided
+def save_source_eps(
+    conn: psycopg.Connection, reported: str, estimated: str = "1.00", ticker: str = "NVDA"
+) -> None:
+    """The outside source's pair for the call announced on MONDAYS[0]."""
+    result = EpsResult(
+        ticker=ticker,
+        period_end=date(2026, 3, 31),
+        reported_on=MONDAYS[0],
+        report_time="post-market",
+        reported_eps=Decimal(reported),
+        estimated_eps=Decimal(estimated),
+    )
+    store.save_eps_results(conn, CIKS[ticker], [result], datetime.now(UTC))
+
+
+def test_the_eps_condition_does_not_compare_across_a_split(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0], eps="0.90")
+    market.step("NVDA", date(2026, 4, 7), "0.90")
+    market.save_prices()
+    # Two for one: the days before it were traded at twice the price.
+    conn.execute(
+        "UPDATE share_prices SET share_price = share_price * 2 WHERE cik = %s AND trading_day < %s",
+        [CIKS["NVDA"], date(2026, 3, 16)],
+    )
+
+    assert validation.main([]) == 0
+
+    call = only_call(conn)
+    assert (call.eps_condition.not_known, Rule.BASELINE in call.avoided_by) == (
+        "share_split",
+        False,
+    )
+    # Nor is the source's pair shown to be on one basis then.
+    assert call.eps_pair_basis is PairBasis.NOT_SHOWN
+
+
+def test_the_old_definition_is_shown_only_for_calls_known_when_it_changed(conn, run_on):
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    at = datetime(2026, 12, 29, 12, tzinfo=UTC)
+    market.announce("NVDA", date(2026, 12, 28), read_at=at, eps_at=at)
+    market.announce("AMD", date(2026, 12, 29), read_at=at, eps_at=at)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    found = {call.ticker: call.avoided_by_old_definition for call in report.measured}
+    assert found == {"NVDA": False, "AMD": None}
+    [note] = [note for note in report.notes if "was changed on 2026-12-28" in note]
+    assert "NVDA 2026Q4 kept before, kept now." in note
+    assert "AMD" not in note
+
+
+@pytest.mark.parametrize(
+    ("source", "own", "outlook", "basis", "avoided"),
+    [
+        # A miss of the estimate that still meets the Company's own range.
+        pytest.param(("1.00", "1.04"), "1.00", ("0.95", "1.05"), "same", True, id="a miss"),
+        pytest.param(("1.04", "1.04"), "1.04", ("0.95", "1.05"), "same", False, id="equal"),
+        pytest.param(("0.40", "1.00"), "1.10", ("0.95", "1.05"), "different", False, id="reported"),
+        pytest.param(
+            ("1.10", "0.40"), "1.10", ("0.95", "1.05"), "different", False, id="estimated"
+        ),
+        pytest.param(("0.40", "0.50"), "1.10", ("0.95", "1.05"), "not_shown", False, id="both"),
+        pytest.param(None, "1.10", ("0.95", "1.05"), None, False, id="no pair"),
+    ],
+)
+def test_the_analysts_estimate_counts_only_on_the_companys_non_gaap_basis(
+    conn, source, own, outlook, basis, avoided
 ):
     market = Market(conn, last=date(2026, 5, 12))
-    market.announce("NVDA", MONDAYS[0])
-    conn.execute(
-        "UPDATE earnings.eps_results SET reported_eps = NULL, reported_on = reported_on + %s::int",
-        [days_off],
-    )
+    market.announce("NVDA", MONDAYS[0], eps=None)
+    if source is not None:
+        save_source_eps(conn, *source)
+    market.announce_before("NVDA", "2026Q2")
+    market.read_release("NVDA", expecting_eps(*outlook), "2026Q1")
+    market.read_release("NVDA", own_eps("0.40", own))
     market.step("NVDA", date(2026, 4, 7), "0.90")
-    market.read_release("NVDA", own_eps("0.99"))
     market.save_prices()
 
     assert validation.main([]) == 0
 
     call = only_call(conn)
-    assert call.avoided_with_release_eps is avoided
+    assert (call.eps_pair_basis, call.avoided_with_analysts_estimate) == (basis, avoided)
     assert Rule.BASELINE not in call.avoided_by
-    if avoided:
-        assert call.eps is not None
-        assert (call.eps.reported, call.eps.estimated) == (None, Decimal("1.00"))
-    else:
-        assert call.eps is None
+    check = latest_report(conn).checks[list(Check).index(Check.ANALYSTS_ESTIMATE)]
+    # A pair on another basis is not known, and the call stays in the Check.
+    assert (check.calls, check.used) == (1, int(basis == "same"))
+
+
+def test_the_notes_count_each_reason_and_name_the_calls(conn, capsys):
+    market = Market(conn, last=date(2026, 5, 12))
+    market.announce("NVDA", MONDAYS[0], eps="0.90")
+    market.announce("AMD", MONDAYS[0])
+    market.announce("AVGO", MONDAYS[0], eps=None)
+    for ticker in ("TXN", "INTC"):
+        market.announce(ticker, MONDAYS[0], eps=None)
+        market.announce_before(ticker, "2026Q2")
+    market.read_release("AMD", own_eps("0.40"))
+    market.read_release("INTC", expecting_eps(basis=GAAP), "2026Q1")
+    market.read_release("INTC", own_eps("1.00"))
+    # On another basis than the Company's own 1.10, which its estimate is on.
+    save_source_eps(conn, "0.40", ticker="AMD")
+    save_source_eps(conn, "0.40", ticker="TXN")
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
     report = latest_report(conn)
-    assert report.checks[-1].used == int(avoided)
-    # The main baseline still has no EPS.
-    assert "Without a matching EPS result, counted as not negative: 1 of 1." in report.notes
+    assert report.eps_basis_rule == EpsBasisRule(number=1, fixed_on=date(2026, 12, 28))
+    notes = report.notes
+    assert (
+        "The EPS condition of the published numbers: the Company's own EPS below the low end of "
+        "the outlook it gave one quarter before. It warned for 1 of 5 (NVDA 2026Q2); compared as "
+        "GAAP, since the outlook gave no non-GAAP EPS: 1 of 5 (INTC 2026Q2)."
+    ) in notes
+    assert (
+        "The EPS condition is not known, so it does not warn, where no release is stored for the "
+        "quarter before: 1 of 5 (AVGO 2026Q2); the release before is not read yet: 1 of 5 "
+        "(TXN 2026Q2)."
+    ) in notes
+    assert (
+        "The outside source does not say on which basis its EPS figures are. Of the measured calls "
+        "with both figures, the Company's own releases show reported and estimated to be on "
+        "different bases for 1 of 3 (AMD 2026Q2), and do not show their basis for 1 of 3 "
+        "(TXN 2026Q2). Only the Check with the analysts' estimate uses the source's figures, and "
+        "of none of these."
+    ) in notes
+    [check] = [note for note in notes if note.startswith("Check Analysts' estimate: ")]
+    assert "1 of its 5 calls used the source's EPS and estimate" in check
+    assert "The rule for this is number 1, fixed on 2026-12-28." in check
+    assert "EPS from the release" not in check
+    assert all(note in capsys.readouterr().out for note in (check,))
 
 
-def test_the_notes_say_how_much_each_check_on_the_release_tested(conn, capsys):
+def test_every_measured_pair_whose_basis_is_not_shown_is_named(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    tickers = CHIPS[:12]
+    for ticker in tickers:
+        market.announce(ticker, MONDAYS[0], eps=None)
+        save_source_eps(conn, "0.40", ticker=ticker)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    [note] = [note for note in latest_report(conn).notes if "do not show their basis" in note]
+    names = ", ".join(sorted(f"{ticker} 2026Q2" for ticker in tickers))
+    assert f"do not show their basis for 12 of 12 ({names})." in note
+
+
+def test_every_reason_an_eps_condition_is_not_known_has_words():
+    assert {*validation.EPS_NOT_KNOWN} == {*NoResult, *NoResults}
+
+
+def test_the_notes_say_how_much_the_new_period_check_tested(conn):
     market = Market(conn, last=date(2026, 5, 12))
     # Of six calls: two first outlooks compared, one of the year alone, one compared by the
     # Company, one refused, one release not read.
     for ticker in ("NVDA", "AMD", "AVGO", "TXN", "INTC"):
-        market.announce(ticker, MONDAYS[0], guidance=Guidance.NONE)
+        market.announce(ticker, MONDAYS[0], eps=None, guidance=Guidance.NONE)
     market.announce("QCOM", MONDAYS[0], eps=None)
-    market.read_release("NVDA", REVENUE | next_quarter(80) | own_eps("0.50"))
-    market.read_release("AMD", REVENUE | next_quarter(120) | own_eps("1.50"))
-    market.read_release("AVGO", REVENUE | next_quarter(None) | own_eps("1.50"))
-    market.read_release("QCOM", own_eps("1.50"))
+    market.read_release("NVDA", REVENUE | next_quarter(80))
+    market.read_release("AMD", REVENUE | next_quarter(120))
+    market.read_release("AVGO", REVENUE | next_quarter(None))
+    market.read_release("QCOM", {})
     market.read_release("TXN", REFUSED_REVENUE | next_quarter(80))
     market.save_prices()
 
     assert validation.main([]) == 0
 
     report = latest_report(conn)
-    outlook, eps = report.checks[3:]
-    assert [(c.calls, c.used) for c in (outlook, eps)] == [(4, 2), (4, 3)]
+    assert (report.checks[3].calls, report.checks[3].used) == (4, 2)
     assert (
         "Check New-period outlook: 2 of its 4 calls used a first outlook for the next quarter; the "
         "others are as in the main result. Left out because a figure is not known: 2. An outlook "
@@ -1612,20 +1933,18 @@ def test_the_notes_say_how_much_each_check_on_the_release_tested(conn, capsys):
     ) in report.notes
     assert not any("more than 40%" in note for note in report.notes)
     assert (
-        "Check EPS from the release: 3 of its 4 calls used the release's figure; the others have "
-        "no estimate, which counts as not negative, as in the main result: 1. Left out because "
-        "the release's figure is not known: 2."
-    ) in report.notes
-    assert (
         "A Check that measures fewer calls than the main result differs from it in its calls "
         "too, not only in its rule."
     ) in report.notes
 
 
-def test_the_notes_name_the_calls_whose_eps_is_uncertain(conn):
+UNSTATED_BASIS = "The release does not say whether an EPS figure of its own is GAAP or non-GAAP"
+
+
+def test_the_notes_name_the_calls_whose_release_does_not_state_its_eps_basis(conn):
     market = Market(conn, last=date(2026, 5, 12))
     for ticker in ("NVDA", "AMD", "TXN", "INTC"):
-        market.announce(ticker, MONDAYS[0], eps="0.90")
+        market.announce(ticker, MONDAYS[0], eps=None)
     market.read_release("NVDA", own_eps("0.90", "1.20"))
     market.read_release("AMD", own_eps("0.70", "1.20"))
     market.read_release("TXN", own_eps("0.70"))
@@ -1640,13 +1959,7 @@ def test_the_notes_name_the_calls_whose_eps_is_uncertain(conn):
 
     assert validation.main([]) == 0
 
-    notes = latest_report(conn).notes
-    assert (
-        "Uncertain EPS: the source's reported figure is neither the GAAP nor the non-GAAP figure "
-        "of the Company's own release, so it may not compare with the estimate. The baseline uses "
-        "it as it is: 2 of 4 (AMD 2026Q2, TXN 2026Q2)."
-    ) in notes
-    [not_stated] = [note for note in notes if "the model's word alone" in note]
+    [not_stated] = [note for note in latest_report(conn).notes if note.startswith(UNSTATED_BASIS)]
     # NVDA's and AMD's releases never say non-GAAP, yet a non-GAAP figure was read in them.
     assert not_stated.endswith(": 3 of 4 (AMD 2026Q2, INTC 2026Q2, NVDA 2026Q2).")
 
@@ -1690,29 +2003,34 @@ def test_a_check_that_used_nothing_says_it_has_tested_nothing(conn, capsys):
     assert validation.main([]) == 0
 
     outlook, eps = latest_report(conn).checks[3:]
-    assert [(c.calls, c.used) for c in (outlook, eps)] == [(20, 0), (0, 0)]
+    assert [(c.calls, c.used) for c in (outlook, eps)] == [(20, 0), (20, 20)]
     # It has an interval, but it is the main result's own.
     assert outlook.improvement.low is not None
     lines = capsys.readouterr().out.splitlines()
-    start = lines.index("- New-period outlook (20 calls, none used what the Check changes)")
+    start = lines.index(
+        "- New-period outlook (added on 2026-12-25; 20 calls, none used what the Check changes)"
+    )
     assert lines[start + 1] == (
         "  This Check has tested nothing yet: in each of its calls it is the same as the main "
         "result."
     )
 
 
-def test_the_checks_on_the_release_still_need_two_of_three(conn):
+def test_the_checks_that_change_a_condition_still_need_two_of_three(conn):
     market = Market(conn, last=date(2026, 5, 12))
     # The share does not move: no second warning beside the one each Check adds.
-    market.announce("NVDA", MONDAYS[0], guidance=Guidance.NONE)
-    market.read_release("NVDA", REVENUE | next_quarter(80) | own_eps("0.50"))
+    market.announce("NVDA", MONDAYS[0], eps="1.00", guidance=Guidance.NONE)
+    market.read_release("NVDA", REVENUE | next_quarter(80))
+    save_source_eps(conn, "1.00", "1.04")
     market.save_prices()
 
     assert validation.main([]) == 0
 
     call = only_call(conn)
+    assert call.eps_pair_basis is PairBasis.SAME
     # Never both changes at once: that would make two warnings.
-    assert (call.avoided_with_new_period_outlook, call.avoided_with_release_eps) == (False, False)
+    found = (call.avoided_with_new_period_outlook, call.avoided_with_analysts_estimate)
+    assert found == (False, False)
 
 
 @pytest.mark.parametrize(
@@ -1727,7 +2045,7 @@ def test_the_checks_on_the_release_still_need_two_of_three(conn):
 def test_a_release_reading_that_does_not_count_is_not_known(conn, changes):
     market = Market(conn, last=date(2026, 5, 12))
     market.announce("NVDA", MONDAYS[0], guidance=Guidance.NONE)
-    market.read_release("NVDA", REVENUE | next_quarter(80) | own_eps("0.50"))
+    market.read_release("NVDA", REVENUE | next_quarter(80))
     change_log(
         conn, "UPDATE earnings.release_reading_log SET reading = reading || %s", [Jsonb(changes)]
     )
@@ -1737,61 +2055,53 @@ def test_a_release_reading_that_does_not_count_is_not_known(conn, changes):
 
     call = only_call(conn)
     assert call.outlook is OutlookState.NOT_KNOWN
-    assert (call.next_quarter_change, call.release_eps) == (None, None)
-    assert (call.avoided_with_new_period_outlook, call.avoided_with_release_eps) == (None, None)
+    assert (call.next_quarter_change, call.avoided_with_new_period_outlook) == (None, None)
+    assert call.eps_condition.waits_for == "2026Q1"
 
 
 def other_notes(report: ValidationReport) -> list[str]:
-    """Those that do not rest on a Release Reading."""
-    own = ("Check ", "Uncertain EPS: ")
-    return [note for note in report.notes if not note.startswith(own)]
+    """Those that are not about the Checks."""
+    return [note for note in report.notes if not note.startswith("Check ")]
 
 
-def test_the_main_result_is_the_same_with_and_without_release_readings(conn):
+def test_the_main_result_is_the_same_with_and_without_the_sources_eps(conn):
     market = Market(conn, last=date(2026, 5, 12))
     newly_avoided_weeks(market, ["0.98", "1.10", "0.97", "1.03", "0.95"])
-    change_log(
-        conn,
-        "UPDATE earnings.call_reading_log"
-        """ SET reading = reading || '{"release_guidance": "none"}'"""
-        " WHERE reading->>'release_guidance' = 'maintained'",
-    )
     for week, monday in enumerate(MONDAYS):  # the entry day, so a reaction below zero
         market.step(SOFTWARE[week], monday + timedelta(days=1), "0.99")
     market.save_prices()
+    # Every pair a miss, on the Company's own basis.
+    conn.execute("UPDATE earnings.eps_results SET estimated_eps = 1.04, reported_eps = 1.02")
+    change_log(
+        conn,
+        "UPDATE earnings.release_reading_log SET reading ="
+        """ jsonb_set(reading, '{eps_non_gaap,value}', '"1.02"')"""
+        " WHERE reading->'eps_non_gaap'->>'value' IS NOT NULL",
+    )
+    assert validation.main([]) == 0
+    with_pairs = latest_report(conn)
+    conn.execute("DELETE FROM earnings.eps_results")
     assert validation.main([]) == 0
     without = latest_report(conn)
 
-    # Under both Checks every call with a falling share is now avoided.
-    for call in without.measured:
-        market.read_release(
-            call.ticker, REVENUE | next_quarter(80) | own_eps("0.50"), call.fiscal_quarter
-        )
-    assert validation.main([]) == 0
-    with_readings = latest_report(conn)
-
-    assert [found.calls for found in without.checks[3:]] == [5, 0]
-    assert [found.calls for found in with_readings.checks[3:]] == [20, 20]
-    assert with_readings.checks[:3] == without.checks[:3]
-    from_the_release = {
-        "outlook",
-        "next_quarter_change",
-        "release_eps",
-        "release_eps_basis",
-        "avoided_with_new_period_outlook",
-        "avoided_with_release_eps",
+    assert [found.used for found in with_pairs.checks[3:]] == [0, 20]
+    assert [found.used for found in without.checks[3:]] == [0, 0]
+    assert with_pairs.checks[:4] == without.checks[:4]
+    of_the_pair = {
+        "eps",
+        "eps_pair_basis",
+        "avoided_by_old_definition",
+        "avoided_with_analysts_estimate",
     }
     left_out = {
         "created_at": True,
         "checks": True,
         "notes": True,
-        "measured": {"__all__": from_the_release},
+        "measured": {"__all__": of_the_pair},
     }
-    assert with_readings.model_dump(exclude=left_out) == without.model_dump(exclude=left_out)
-    assert other_notes(with_readings) == other_notes(without)
-    for field in ("avoided_with_new_period_outlook", "avoided_with_release_eps"):
-        changed = [call for call in with_readings.measured if getattr(call, field)]
-        assert any(Rule.BASELINE not in call.avoided_by for call in changed)
+    assert with_pairs.model_dump(exclude=left_out) == without.model_dump(exclude=left_out)
+    changed = [call for call in with_pairs.measured if call.avoided_with_analysts_estimate]
+    assert any(Rule.BASELINE not in call.avoided_by for call in changed)
 
 
 def test_the_main_result_is_the_same_with_and_without_the_checks(conn, monkeypatch):
@@ -1806,7 +2116,7 @@ def test_the_main_result_is_the_same_with_and_without_the_checks(conn, monkeypat
 
     assert validation.main([]) == 0
     with_checks = latest_report(conn)
-    assert [found.calls for found in with_checks.checks] == [20, 20, 20, 20, 0]
+    assert [found.calls for found in with_checks.checks] == [20] * 5
     # As before the Checks: prices from 45 days before the first announcement, and no Check.
     monkeypatch.setattr(validation, "PRICES_FROM", date(2026, 2, 15))
     monkeypatch.setattr(validation, "check_results", lambda calls, horizon: [])
@@ -1838,17 +2148,17 @@ def test_the_summary_shows_the_checks_after_the_main_answer(conn, capsys):
 
     lines = capsys.readouterr().out.splitlines()
     start = lines.index(
-        "Checks: the same question with one thing changed. Added on 2026-12-25, after a first "
-        "result had been seen: only calls announced after that date are an honest test of them, "
-        "and none replaces the answer above."
+        "Checks: the same question with one thing changed. Each was added after results had been "
+        "seen, so only calls announced after the day it was added are an honest test of it, and "
+        "none replaces the answer above."
     )
     assert start == 9
     # No share moved up to its entry day's close in the first week, but later calls react to
     # what the week before did to their Peers.
-    assert lines[start + 1].startswith("- Reaction-only baseline (20 calls, ")
+    assert lines[start + 1].startswith("- Reaction-only baseline (added on 2026-12-25; 20 calls, ")
     assert lines[start + 3].startswith(
-        "- Without announcing Peers (20 calls, 10 avoided by the signals alone): the signals "
-        "change the spread by +"
+        "- Without announcing Peers (added on 2026-12-25; 20 calls, 10 avoided by the signals "
+        "alone): the signals change the spread by +"
     )
     assert lines[start + 4] == (
         "  In this sample the signals improved on the published numbers alone; an early "
@@ -1856,13 +2166,10 @@ def test_the_summary_shows_the_checks_after_the_main_answer(conn, capsys):
     )
     # No average under the minimum sample.
     assert lines[start + 5 : start + 7] == [
-        "- Adjusted for Beta (0 calls)",
+        "- Adjusted for Beta (added on 2026-12-25; 0 calls)",
         "  This Check has tested nothing yet: it can measure no call.",
     ]
-    assert lines[start + 9 : start + 11] == [
-        "- EPS from the release (0 calls)",
-        "  This Check has tested nothing yet: it can measure no call.",
-    ]
+    assert lines[start + 9].startswith("- Analysts' estimate (added on 2026-12-28; 20 calls, ")
 
 
 def test_a_check_under_the_minimum_shows_its_counts_and_no_change(conn, capsys):
@@ -1876,7 +2183,9 @@ def test_a_check_under_the_minimum_shows_its_counts_and_no_change(conn, capsys):
     without = latest_report(conn).checks[1]
     assert without.improvement.spread_change is not None
     lines = capsys.readouterr().out.splitlines()
-    start = lines.index("- Without announcing Peers (10 calls, 1 avoided by the signals alone)")
+    start = lines.index(
+        "- Without announcing Peers (added on 2026-12-25; 10 calls, 1 avoided by the signals alone)"
+    )
     assert lines[start + 1] == f"  {validation.TOO_FEW_NEW}"
 
 
@@ -1934,24 +2243,20 @@ def test_a_peer_accepted_after_the_exit_day_is_not_announcing_and_the_notes_say_
     ) in latest_report(conn).notes
 
 
-GOOD, BAD = (Decimal("1.1"), Decimal(1)), (Decimal("0.9"), Decimal(1))
-
-
 @pytest.mark.parametrize(
-    ("eps", "guidance", "reaction", "avoids"),
+    ("warnings", "avoids"),
     [
-        (BAD, Guidance.LOWERED, -1.0, True),
-        (BAD, Guidance.LOWERED, 1.0, True),
-        (BAD, Guidance.MAINTAINED, -1.0, True),
-        (GOOD, Guidance.LOWERED, -1.0, True),
-        (None, Guidance.LOWERED, -1.0, True),
-        (BAD, Guidance.NONE, 1.0, False),
-        (None, Guidance.LOWERED, 1.0, False),
-        ((Decimal(1), Decimal(1)), Guidance.LOWERED, 0.0, False),
+        ((True, True, True), True),
+        ((True, True, False), True),
+        ((True, False, True), True),
+        ((False, True, True), True),
+        ((True, False, False), False),
+        ((False, True, False), False),
+        ((False, False, True), False),
     ],
 )
-def test_the_baseline_avoids_on_two_of_three(eps, guidance, reaction, avoids):
-    assert baseline_avoids(eps, guidance, reaction) is avoids
+def test_the_baseline_avoids_on_two_of_three(warnings, avoids):
+    assert baseline_avoids(*warnings) is avoids
 
 
 def test_the_combined_rule_avoids_when_either_does():
@@ -2265,22 +2570,22 @@ def test_a_trading_cost_is_not_known_with_a_doubtful_price_among_its_days(conn):
     assert costs["NVDA"] is not None
 
 
-def test_uncertain_eps_is_not_known_without_a_release_reading(conn):
-    market = two_chip_calls(conn)
+def test_an_unstated_eps_basis_is_not_known_without_a_release_reading(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    for ticker in ("NVDA", "AMD"):
+        market.announce(ticker, MONDAYS[0], eps=None)
     market.save_prices()
 
     assert validation.main([]) == 0
 
-    uncertain = [n for n in latest_report(conn).notes if n.startswith("Uncertain EPS: ")]
-    assert [note.rsplit(": ", 1)[1] for note in uncertain] == [
-        "not known, as no call has a current Release Reading."
-    ] * 2
+    [not_stated] = [n for n in latest_report(conn).notes if n.startswith(UNSTATED_BASIS)]
+    assert not_stated.endswith(": not known, as no call has a current Release Reading.")
 
     market.read_release("NVDA", own_eps("0.70", "1.20"))
     assert validation.main([]) == 0
 
-    [neither, _] = [n for n in latest_report(conn).notes if n.startswith("Uncertain EPS: ")]
-    assert neither.endswith(
+    [not_stated] = [n for n in latest_report(conn).notes if n.startswith(UNSTATED_BASIS)]
+    assert not_stated.endswith(
         ": 1 of 1 (NVDA 2026Q2), and not known for 1 without a current Release Reading."
     )
 

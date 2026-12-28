@@ -177,7 +177,9 @@
         "quarter_before": "2026Q3",
         "figures": [],
         "not_compared": "no_release_before"
-      }
+      },
+      "eps_pair_basis": "same",
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "BBB",
@@ -244,7 +246,9 @@
         "quarter_before": "2026Q3",
         "figures": [],
         "not_compared": "no_release_before"
-      }
+      },
+      "eps_pair_basis": "not_shown",
+      "eps_pair_not_shown": "before_not_read"
     },
     {
       "ticker": "CCC",
@@ -301,7 +305,9 @@
         "quarter_before": "2026Q3",
         "figures": [],
         "not_compared": "no_release_before"
-      }
+      },
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "DDD",
@@ -356,7 +362,9 @@
         "quarter_before": "2026Q3",
         "figures": [],
         "not_compared": "no_release_before"
-      }
+      },
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "FFF",
@@ -416,7 +424,9 @@
         "quarter_before": "2026Q3",
         "figures": [],
         "not_compared": "no_release_before"
-      }
+      },
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "GGG",
@@ -471,7 +481,9 @@
         "quarter_before": "2026Q3",
         "figures": [],
         "not_compared": "no_release_before"
-      }
+      },
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "EEE",
@@ -541,7 +553,9 @@
         "eps_basis": "not_known",
         "refused": []
       },
-      "outlook_result": null
+      "outlook_result": null,
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     }
   ]
 }

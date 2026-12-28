@@ -22,6 +22,8 @@ from earnings_signals.calls import (
     Transcript,
     Turn,
     eastern_date,
+    of_present_company,
+    present_company_since,
 )
 from earnings_signals.expectations import NewExpectation, WrittenExpectation
 from earnings_signals.hand_check import HandCheck, LockedAnswers
@@ -48,6 +50,8 @@ from stock_agent.passing import Failure
 
 # The item under which requests for a Company's EPS results are logged.
 EPS_ITEM = "eps"
+# Its whole answers in the source history. No table holds them, so no trigger stores them.
+EPS_ANSWERS = "eps_answers"
 
 type CallKey = tuple[str, FiscalQuarter]
 
@@ -386,8 +390,9 @@ class SourceVersion:
 
 
 def source_versions(conn: psycopg.Connection, source: Source) -> dict[str, list[SourceVersion]]:
-    """Every version of the source's items by ticker, oldest first; empty in a database the next
-    Ingestion has yet to migrate."""
+    """Every version of the source's items by ticker, oldest first, without the EPS results of
+    another Company that had the ticker before; empty in a database the next Ingestion has yet to
+    migrate."""
     if not _exists(conn, "earnings.source_history"):
         return {}
     rows = conn.execute(
@@ -405,7 +410,20 @@ def source_versions(conn: psycopg.Connection, source: Source) -> dict[str, list[
     found: dict[str, list[SourceVersion]] = {}
     for ticker, *version in rows:
         found.setdefault(ticker, []).append(SourceVersion(*version))
+    if source is Source.EPS_RESULTS:
+        return {ticker: _of_present_company(versions) for ticker, versions in found.items()}
     return found
+
+
+def _of_present_company(versions: list[SourceVersion]) -> list[SourceVersion]:
+    """Their removal from the table is no change that the source made."""
+    reported = {
+        version.item: date.fromisoformat(str(version.value["reported_on"]))
+        for version in versions
+        if version.value is not None
+    }
+    since = present_company_since(reported.values())
+    return [version for version in versions if since is None or reported[version.item] >= since]
 
 
 def history_end(conn: psycopg.Connection, *, wait: str | None = None) -> int:
@@ -500,8 +518,10 @@ def last_price_days(conn: psycopg.Connection) -> dict[str, date]:
 def save_eps_results(
     conn: psycopg.Connection, cik: int, results: list[EpsResult], fetched_at: datetime
 ) -> None:
-    """Replace the Company's EPS results. One whose figures the source gives again unchanged keeps
-    the time it was first fetched, also when that is not known."""
+    """Replace the Company's EPS results, without those of another one that had its ticker before.
+    One whose figures the source gives again unchanged keeps the time it was first fetched, also
+    when that is not known."""
+    results = of_present_company(results)
     with conn.transaction():
         conn.execute(
             "DELETE FROM earnings.eps_results WHERE cik = %s AND period_end <> ALL(%s)",
@@ -591,7 +611,8 @@ def request_history(conn: psycopg.Connection, ticker: str) -> dict[str, RequestH
 
 
 def find_eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
-    """The Company's stored EPS results, oldest first."""
+    """The Company's stored EPS results, oldest first, without those of another one that had its
+    ticker before, which an earlier version stored."""
     with conn.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
             """
@@ -603,7 +624,33 @@ def find_eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]:
             """,
             (ticker,),
         ).fetchall()
-    return [EpsResult.model_validate(row) for row in rows]
+    return of_present_company([EpsResult.model_validate(row) for row in rows])
+
+
+def keep_eps_answer(
+    conn: psycopg.Connection, cik: int, answer: object, fetched_at: datetime
+) -> None:
+    """Add the source's whole answer to a request for the Company's EPS results to the source
+    history, unless it is the same as the one before. It must hold no key."""
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO earnings.source_history (source, cik, item, value, fetched_at)
+            SELECT %(source)s, %(cik)s, %(item)s, %(answer)s, %(fetched_at)s
+            WHERE %(answer)s IS DISTINCT FROM (
+                SELECT value FROM earnings.source_history
+                WHERE source = %(source)s AND cik = %(cik)s AND item = %(item)s
+                ORDER BY id DESC LIMIT 1
+            )
+            """,
+            {
+                "source": EPS_ANSWERS,
+                "cik": cik,
+                "item": EPS_ITEM,
+                "answer": Jsonb(answer),
+                "fetched_at": fetched_at,
+            },
+        )
 
 
 def eps_complete_since(conn: psycopg.Connection, ticker: str) -> dict[date, datetime]:
@@ -618,19 +665,6 @@ def eps_complete_since(conn: psycopg.Connection, ticker: str) -> dict[date, date
         (ticker,),
     ).fetchall()
     return {period_end: since for period_end, since in rows if since is not None}
-
-
-def eps_answers(conn: psycopg.Connection, ticker: str) -> list[datetime]:
-    """When the source answered a request for the Company's EPS results, "it has none" included;
-    oldest first."""
-    rows = conn.execute(
-        """
-        SELECT s.asked_at FROM earnings.source_requests s JOIN companies c USING (cik)
-        WHERE c.ticker = %s AND s.item = %s AND s.answered ORDER BY s.asked_at
-        """,
-        (ticker, EPS_ITEM),
-    ).fetchall()
-    return [asked_at for (asked_at,) in rows]
 
 
 def save_reading(

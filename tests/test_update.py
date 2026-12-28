@@ -962,6 +962,16 @@ def test_what_a_source_changed_since_the_run_before_is_listed_once(run, empty_da
     assert [line for line in changes(capsys) if "now 7.5" in line] == []
 
 
+def test_a_run_says_in_one_line_which_new_eps_pairs_are_not_on_one_basis(run, capsys):
+    for argv in ([], ["--dry-run"]):
+        assert run(*argv) == 0
+        lines = [line for line in capsys.readouterr().out.splitlines() if "EPS and est" in line]
+        assert lines == [
+            "Reported EPS and estimate of the last 100 days: 0 of 1 on the same basis; 0 "
+            "on different bases; 1 with a basis not shown: NVDA 2027Q3."
+        ]
+
+
 def test_a_change_during_the_first_run_is_listed(run, empty_database, capsys):
     # Stored by another command before, with another release.
     announce_new(empty_database, NVDA, "NVDA", ANNOUNCED - timedelta(hours=2), "2027Q3")

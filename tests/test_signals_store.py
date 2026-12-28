@@ -604,6 +604,48 @@ def test_a_changed_eps_result_keeps_the_figures_before(earnings_database, eps_re
         assert kept == [1.1, 1.2, None]
 
 
+def test_results_of_an_earlier_company_under_the_ticker_are_neither_used_nor_stored(
+    earnings_database, eps_result
+):
+    earlier = eps_result.model_copy(
+        update={"period_end": date(2020, 3, 31), "reported_on": date(2020, 4, 30)}
+    )
+    with psycopg.connect(earnings_database) as conn:
+        store.save_eps_results(conn, 1, [earlier], NOW)
+        # As a version stored them that did not know the rule.
+        conn.execute(
+            "INSERT INTO earnings.eps_results (cik, period_end, reported_on) VALUES (1, %s, %s)",
+            (eps_result.period_end, eps_result.reported_on),
+        )
+        assert [r.period_end for r in store.find_eps_results(conn, "NVDA")] == [
+            eps_result.period_end
+        ]
+
+        store.save_eps_results(conn, 1, [earlier, eps_result], LATER)
+
+        assert store.find_eps_results(conn, "NVDA") == [eps_result]
+        assert conn.execute("SELECT period_end FROM earnings.eps_results").fetchall() == [
+            (eps_result.period_end,)
+        ]
+
+
+def test_the_whole_eps_answer_is_kept_when_it_differs_from_the_one_before(earnings_database):
+    first = {"symbol": "NVDA", "annualEarnings": [], "quarterlyEarnings": [{"a": "1"}]}
+    second = first | {"quarterlyEarnings": [{"a": "2"}]}
+    with psycopg.connect(earnings_database) as conn:
+        store.add_company(conn, Company(cik=2, ticker="AMD", name="Other (made up)"))
+        for answer in (first, first, second, first):
+            store.keep_eps_answer(conn, 1, answer, NOW)
+        store.keep_eps_answer(conn, 2, first, LATER)
+
+        assert history(conn, "eps_answers") == [
+            ("eps", first, NOW),
+            ("eps", second, NOW),
+            ("eps", first, NOW),
+            ("eps", first, LATER),
+        ]
+
+
 @pytest.mark.parametrize("table", ["source_history", "transcript_verdicts"])
 @pytest.mark.parametrize(
     "change", ["DELETE FROM {}", "UPDATE {} SET id = DEFAULT", "TRUNCATE {} CASCADE"]
