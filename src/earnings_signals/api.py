@@ -220,6 +220,7 @@ def signals_router(database_url: str) -> APIRouter:
         calls = []
         for call in found.calls:
             published = numbers.get((ticker, call.fiscal_quarter), PublishedNumbers())
+            pair = company.eps_pair(call.fiscal_quarter, published.eps)
             calls.append(
                 CompanyCall(
                     **call.model_dump(),
@@ -231,7 +232,8 @@ def signals_router(database_url: str) -> APIRouter:
                         published,
                     ),
                     outlook_result=company.outlook_result(call.fiscal_quarter),
-                    eps_pair_basis=company.eps_pair_basis(call.fiscal_quarter, published.eps),
+                    eps_pair_basis=pair.basis,
+                    eps_pair_not_shown=pair.why_not_shown,
                 )
             )
         return calls

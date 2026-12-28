@@ -23,7 +23,8 @@ from earnings_signals.calls import (
     reported_earlier,
 )
 from earnings_signals.checks import check_results, improvement_between, increment_of
-from earnings_signals.eps_basis import RULE_SINCE as ESTIMATE_CHECK_SINCE
+from earnings_signals.eps_basis import RULE_SINCE as EPS_BASIS_RULE_SINCE
+from earnings_signals.eps_basis import RULE_VERSION as EPS_BASIS_RULE_VERSION
 from earnings_signals.eps_basis import PairBasis
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.held_transcript import Doubt, HoldReason, in_words
@@ -88,6 +89,7 @@ from earnings_signals.validation_report import (
     CheckResult,
     Coverage,
     Decision,
+    EpsBasisRule,
     HorizonReturn,
     Improvement,
     Increment,
@@ -558,7 +560,7 @@ def _measure_call(
 
     pair = None if eps_result is None else eps_result.numbers
     eps = None if pair is None else EpsAgainstEstimate(reported=pair[0], estimated=pair[1])
-    basis = company.eps_pair_basis(announcement.fiscal_quarter, eps)
+    basis = company.eps_pair(announcement.fiscal_quarter, eps).basis
     missed_the_estimate = eps is not None and eps.reported < eps.estimated
 
     outlook = outlook_state(reading.release_guidance, release)
@@ -858,6 +860,7 @@ def build_report(
         in_time_results=[_rule_result(in_time, rule, Weeks.ALL, MAIN_HORIZON) for rule in Rule],
         in_time_improvement=_improvement(in_time, Weeks.ALL, MAIN_HORIZON),
         checks=checks,
+        eps_basis_rule=EpsBasisRule(number=EPS_BASIS_RULE_VERSION, fixed_on=EPS_BASIS_RULE_SINCE),
         measured=sorted(
             (call.result for call in calls), key=lambda call: call.announced_at, reverse=True
         ),
@@ -1358,8 +1361,8 @@ def _check_notes(checks: Sequence[CheckResult], measured: Sequence[CallResult]) 
             notes.append(
                 f"Check {name}: {found.used} of its {found.calls} calls used the source's EPS and "
                 "estimate; in the others the two are not shown to be on the Company's non-GAAP "
-                "basis, so the EPS condition is not known and does not warn. The rule was fixed on "
-                f"{ESTIMATE_CHECK_SINCE}."
+                "basis, so the EPS condition is not known and does not warn. The rule for this "
+                f"is number {EPS_BASIS_RULE_VERSION}, fixed on {EPS_BASIS_RULE_SINCE}."
             )
     return notes
 
@@ -1387,9 +1390,9 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
         *_answer(main_results[Rule.BASELINE]),
         *_answer(main_results[Rule.BASELINE_PLUS_SIGNALS]),
         "",
-        "Checks: the same question with one thing changed. Added on 2026-12-25, the one with the "
-        f"analysts' estimate on {ESTIMATE_CHECK_SINCE}, after results had been seen: only calls "
-        "announced after that date are an honest test of them, and none replaces the answer above.",
+        "Checks: the same question with one thing changed. Each was added after results had "
+        "been seen, so only calls announced after the day it was added are an honest test of it, "
+        "and none replaces the answer above.",
         *(line for check in report.checks for line in _check_answer(check)),
         "",
         *_increment_lines(report.increment),
@@ -1539,9 +1542,9 @@ def _card_lines(card: SignalCard | None) -> list[str]:
 def _waiting(card: SignalCard) -> str:
     named = ", ".join(
         f"{call.ticker} {call.fiscal_quarter} for the release of {call.release_of}"
-        for call in card.waiting
+        for call in card.waiting_for_release
     )
-    return f"{card.waiting_for_eps}{f' ({named})' if named else ''}"
+    return f"{len(card.waiting_for_release)}{f' ({named})' if named else ''}"
 
 
 def _decision_lines(card: SignalCard) -> list[str]:
@@ -1616,17 +1619,18 @@ def _answer(result: RuleResult) -> list[str]:
 
 def _check_answer(result: CheckResult) -> list[str]:
     """Under the minimum sample a Check shows its counts and no change."""
-    name = CHECK_NAMES[result.check]
+    name, added = CHECK_NAMES[result.check], f"added on {result.added_on}"
     if not result.calls:
-        return [f"- {name} (0 calls)", f"  {TESTED_NOTHING}: it can measure no call."]
+        return [f"- {name} ({added}; 0 calls)", f"  {TESTED_NOTHING}: it can measure no call."]
     if not result.used:
         return [
-            f"- {name} ({result.calls} calls, none used what the Check changes)",
+            f"- {name} ({added}; {result.calls} calls, none used what the Check changes)",
             f"  {TESTED_NOTHING}: in each of its calls it is the same as the main result.",
         ]
     improvement = result.improvement
     line = (
-        f"- {name} ({result.calls} calls, {improvement.newly_avoided} avoided by the signals alone)"
+        f"- {name} ({added}; {result.calls} calls, {improvement.newly_avoided} avoided by the "
+        "signals alone)"
     )
     if improvement.low is not None:
         line += (

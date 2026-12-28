@@ -15,6 +15,7 @@ export interface NumbersProps {
     | "fiscal_quarter"
     | "outlook_result"
     | "eps_pair_basis"
+    | "eps_pair_not_shown"
   >;
   isCallRead: boolean;
   /** The position the trading cost is for. */
@@ -35,7 +36,7 @@ export function Numbers({ call, isCallRead, positionUsd, previousScore }: Number
         <Entry label="Result against the last outlook" lines={resultLines(call)} />
         <Entry
           label="Earnings per share"
-          lines={epsLines(published.eps, release, call.eps_pair_basis)}
+          lines={epsLines(published.eps, release, call.eps_pair_basis, call.eps_pair_not_shown)}
         />
         <Entry label="Share’s reaction" lines={reaction(published, group)} />
         <Entry label="Deadline to be read in time" lines={deadline(published, now)} />

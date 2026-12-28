@@ -50,6 +50,7 @@ def test_a_read_call_is_served_with_its_score_and_evidence(
         "transcript_requests",
         "record",
         "eps_pair_basis",
+        "eps_pair_not_shown",
     ):
         del call[name]
     assert call == {

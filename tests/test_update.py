@@ -967,8 +967,8 @@ def test_a_run_says_in_one_line_which_new_eps_pairs_are_not_on_one_basis(run, ca
         assert run(*argv) == 0
         lines = [line for line in capsys.readouterr().out.splitlines() if "EPS and est" in line]
         assert lines == [
-            "Reported EPS and estimate of the last 100 days: 1 of 1 not shown to be on the "
-            "same basis: NVDA 2027Q3 (basis not shown)."
+            "Reported EPS and estimate of the last 100 days: 0 of 1 on the same basis; 0 "
+            "on different bases; 1 with a basis not shown: NVDA 2027Q3."
         ]
 
 

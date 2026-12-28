@@ -69,6 +69,17 @@ NOT_ONE_BASIS = {
     "different": "The two are on different bases, so they are not compared",
     "not_shown": "Whether the two are on one basis is not shown, so they are not compared",
 }
+# Why the basis is not shown, to stand after a colon. As in web/src/lead/releaseWords.ts.
+WHY_NOT_SHOWN = {
+    "release_not_read": "the release of this quarter has no current reading",
+    "before_not_read": "the release of the quarter before has no current reading",
+    "no_non_gaap_eps": "no non-GAAP figure is known from the release",
+    "no_outlook": "no non-GAAP outlook is known from the release of the quarter before",
+    "reported_not_settled": "the release does not tell which of its figures the reported one is",
+    "may_be_split": "the shares were split since the quarter before, or the prices do not tell",
+    "estimate_away": "the estimate is too far from the company's own outlook to tell",
+    "neither": "neither is on the company's non-GAAP basis",
+}
 # A quote is one or two sentences; anything longer is cut, so no transcript is ever shown.
 MAX_QUOTE_LENGTH = 320
 ALL = "All industries"
@@ -113,6 +124,7 @@ class Call:
     doubt: str | None
     published: Published
     eps_pair_basis: str | None
+    eps_pair_not_shown: str | None
 
 
 @dataclass(frozen=True)
@@ -167,6 +179,7 @@ def parse_call(body: dict[str, Any]) -> Call:
         doubt=parse_doubt(body["doubt"]),
         published=parse_published(body["published"]),
         eps_pair_basis=body.get("eps_pair_basis"),
+        eps_pair_not_shown=body.get("eps_pair_not_shown"),
     )
 
 
@@ -237,7 +250,9 @@ def show_signal(signal: Signal, *, earlier_outlook_asked: bool) -> None:
             show_quote(quote)
 
 
-def eps_in_words(eps: tuple[Decimal, Decimal] | None, pair_basis: str | None) -> str:
+def eps_in_words(
+    eps: tuple[Decimal, Decimal] | None, pair_basis: str | None, not_shown: str | None
+) -> str:
     """Above or below only when both figures are shown to be on one basis."""
     if eps is None:
         return "not known"
@@ -245,6 +260,8 @@ def eps_in_words(eps: tuple[Decimal, Decimal] | None, pair_basis: str | None) ->
     if pair_basis != SAME_BASIS:
         # An API from before the basis was told gives none.
         why = NOT_ONE_BASIS[pair_basis or "not_shown"]
+        if not_shown is not None:
+            why += f": {WHY_NOT_SHOWN[not_shown]}"
         return f"{reported}; the estimate is {estimated}. {why}"
     if reported == estimated:
         return f"{reported}, as estimated, both on the company's non-GAAP basis"
@@ -296,12 +313,16 @@ def cost_in_words(numbers: Published, position_usd: int) -> str:
 
 
 def show_published(
-    numbers: Published, position_usd: int, outlook: str | None, pair_basis: str | None
+    numbers: Published,
+    position_usd: int,
+    outlook: str | None,
+    pair_basis: str | None,
+    not_shown: str | None,
 ) -> None:
     """The numbers around a call; `outlook` is None when its release has not been read, and
-    `pair_basis` as the API's `eps_pair_basis`."""
+    `pair_basis` and `not_shown` as the API's `eps_pair_basis` and `eps_pair_not_shown`."""
     lines = [
-        f"- **Earnings per share:** {eps_in_words(numbers.eps, pair_basis)}",
+        f"- **Earnings per share:** {eps_in_words(numbers.eps, pair_basis, not_shown)}",
         *([] if outlook is None else [f"- **Outlook in the release:** {outlook}"]),
         f"- **Share's reaction:** {reaction_in_words(numbers)}",
         "- **Entry day:** "
@@ -321,7 +342,9 @@ def show_call(call: Call, position_usd: int) -> None:
     show_doubt(call.doubt)
     guidance = GUIDANCE.get(call.release_guidance, call.release_guidance)
     outlook = guidance if call.had_release else "not known"
-    show_published(call.published, position_usd, outlook, call.eps_pair_basis)
+    show_published(
+        call.published, position_usd, outlook, call.eps_pair_basis, call.eps_pair_not_shown
+    )
     missing = [
         text
         for text, had in (
@@ -371,7 +394,9 @@ def show_unread(listed: ListedCall, position_usd: int) -> None:
     )
     previous = "not known" if listed.previous_score is None else listed.previous_score
     st.markdown(f"- **Previous caution score:** {previous}")
-    show_published(listed.published, position_usd, None, listed.eps_pair_basis)
+    show_published(
+        listed.published, position_usd, None, listed.eps_pair_basis, listed.eps_pair_not_shown
+    )
 
 
 def show_company(listed: ListedCall, held: list[Hold], position_usd: int) -> None:

@@ -274,31 +274,37 @@ def pair(stored_call, announcement, eps_result, release_reading):
     return run
 
 
+def reasons() -> list[str | None]:
+    return [call["eps_pair_not_shown"] for call in both() if call["fiscal_quarter"] == "2027Q3"]
+
+
 def bases() -> list[str | None]:
     return [call["eps_pair_basis"] for call in both() if call["fiscal_quarter"] == "2027Q3"]
 
 
 @pytest.mark.parametrize(
-    ("own", "outlook", "basis"),
+    ("own", "outlook", "basis", "why"),
     [
-        ("1.10", "1.01", "same"),
-        ("1.10", "1.50", "different"),
-        ("1.60", "1.01", "different"),
-        ("1.10", None, "not_shown"),
+        ("1.10", "1.01", "same", None),
+        ("1.10", "1.50", "different", None),
+        ("1.60", "1.01", "different", None),
+        ("1.10", None, "not_shown", "no_outlook"),
     ],
 )
 def test_a_pair_of_reported_and_estimate_says_whether_both_are_on_one_basis(
-    pair, own, outlook, basis
+    pair, own, outlook, basis, why
 ):
     pair(own, outlook)
 
     assert bases() == [basis] * 2
+    assert reasons() == [why] * 2
 
 
 def test_the_basis_of_a_pair_is_not_shown_across_a_split(pair):
     pair("1.10", "1.01", split=True)
 
     assert bases() == ["not_shown"] * 2
+    assert reasons() == ["may_be_split"] * 2
 
 
 def test_the_basis_of_a_pair_is_not_shown_while_prices_do_not_tell_of_a_split(pair):
@@ -307,6 +313,7 @@ def test_the_basis_of_a_pair_is_not_shown_while_prices_do_not_tell_of_a_split(pa
         conn.execute("DELETE FROM share_prices")
 
     assert bases() == ["not_shown"] * 2
+    assert reasons() == ["may_be_split"] * 2
 
 
 @pytest.mark.parametrize(
@@ -316,9 +323,15 @@ def test_the_basis_of_a_pair_is_not_shown_while_prices_do_not_tell_of_a_split(pa
         (
             "1.10",
             "1.50",
-            "1 of 1 not shown to be on the same basis: NVDA 2027Q3 (different bases).",
+            "0 of 1 on the same basis; 1 on different bases: NVDA 2027Q3; "
+            "0 with a basis not shown.",
         ),
-        ("1.10", None, "1 of 1 not shown to be on the same basis: NVDA 2027Q3 (basis not shown)."),
+        (
+            "1.10",
+            None,
+            "0 of 1 on the same basis; 0 on different bases; "
+            "1 with a basis not shown: NVDA 2027Q3.",
+        ),
     ],
 )
 def test_the_recent_pairs_that_are_not_on_one_basis_are_counted_and_named(

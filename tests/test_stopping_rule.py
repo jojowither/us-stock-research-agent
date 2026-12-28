@@ -424,8 +424,8 @@ def test_a_call_that_waits_for_a_release_does_not_count_and_is_named():
 
     card = card_of(calls, known=as_known(calls)[1:], waiting=calls[:1])
 
-    assert (card.decision, card.waiting_for_eps) == (Decision.NOT_YET, 1)
-    assert [(w.ticker, w.fiscal_quarter, w.release_of) for w in card.waiting] == [
+    assert (card.decision, len(card.waiting_for_release)) == (Decision.NOT_YET, 1)
+    assert [(w.ticker, w.fiscal_quarter, w.release_of) for w in card.waiting_for_release] == [
         (calls[0].ticker, "2027Q1", "2026Q4")
     ]
     assert card.increment.flagged == 19

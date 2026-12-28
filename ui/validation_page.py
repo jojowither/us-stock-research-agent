@@ -143,10 +143,8 @@ class SignalCard:
     due_since: str | None
     # Newly avoided calls known when the rule was confirmed; None while it is not.
     known_at_confirmation: int | None
-    # Measured calls that do not count yet.
-    waiting_for_eps: int
-    # The calls among them, each with the quarter whose release is not read.
-    waiting: list[str]
+    # Measured calls that do not count yet, each with the quarter whose release is not read.
+    waiting_for_release: list[str]
     # Measured calls that never count.
     read_too_late: int
 
@@ -168,6 +166,7 @@ class Check:
 
     title: str
     changes: str
+    added_on: str
     calls: int
     # Those in which it used what it changes; in the others it is the main result again.
     used: int
@@ -289,10 +288,9 @@ def parse_card(body: dict[str, Any] | None) -> SignalCard | None:
         decided_by=parse_increment(body["decided_by"]),
         due_since=body["due_since"],
         known_at_confirmation=body["known_at_confirmation"],
-        waiting_for_eps=int(body["waiting_for_eps"]),
-        waiting=[
+        waiting_for_release=[
             f"{call['ticker']} {call['fiscal_quarter']} (the release of {call['release_of']})"
-            for call in body["waiting"]
+            for call in body["waiting_for_release"]
         ],
         read_too_late=int(body["read_too_late"]),
     )
@@ -318,6 +316,7 @@ def parse_check(body: dict[str, Any]) -> Check:
     return Check(
         title,
         changes,
+        str(body["added_on"]),
         int(body["calls"]),
         int(body["used"]),
         parse_improvement(body["improvement"]),
@@ -574,6 +573,7 @@ def show_checks(report: Report) -> None:
             {
                 "Check": check.title,
                 "What changes": check.changes,
+                "Added on": check.added_on,
                 "Calls": check.calls,
                 "Calls tested": check.used,
                 "Avoided only by the signals": check.improvement.newly_avoided,
@@ -592,9 +592,9 @@ def show_checks(report: Report) -> None:
         "in which that plays a part. In the others the check is the main result again, so without "
         "one it has tested nothing yet. "
         "A check that measures fewer calls than the main result differs from it in its calls too, "
-        "not only in its rule. The checks were added on "
-        "2026-12-25, after a first result had been seen, and do not replace the main result: "
-        "only calls announced after that date are an honest test of them."
+        "not only in its rule. Each check was added after results had been seen: "
+        "only calls announced after the day it was added are an honest test of it. The checks do "
+        "not replace the main result."
     )
 
 
@@ -706,7 +706,7 @@ def show_card(card: SignalCard | None) -> None:
         if card.eps_condition_fixed_on is None
         else f", its EPS condition on {card.eps_condition_fixed_on}"
     )
-    waiting = f": {', '.join(card.waiting)}" if card.waiting else ""
+    waiting = f": {', '.join(card.waiting_for_release)}" if card.waiting_for_release else ""
     lines = [
         f"**Definition fixed on:** {card.fixed_on}{confirmed}{eps_condition}. Only calls "
         f"announced after {card.counted_after} count here",
@@ -716,8 +716,8 @@ def show_card(card: SignalCard | None) -> None:
         f"**Newly avoided calls:** {newly}. The published numbers keep them and the signals flag "
         f"them. Not in time, but counted all the same: {card.increment.flagged_not_in_time}",
         f"**Overlap:** {card.increment.overlap}",
-        f"**Not counted yet:** {card.waiting_for_eps} measured calls for which an earnings "
-        f"release that the published numbers need is not read yet{waiting}",
+        f"**Not counted yet:** {len(card.waiting_for_release)} measured calls for which an "
+        f"earnings release that the published numbers need is not read yet{waiting}",
         f"**Never counted:** {card.read_too_late} measured calls that were read only after the "
         "close of their fifth trading day, when the result could be seen, or whose reading has no "
         "proven time",
@@ -928,6 +928,10 @@ def show_definitions(report: Report) -> None:
   That reaction is never counted as a result. Up to 2026-12-28 the first of the three was the
   outside source's figure below the analysts' estimate, so only calls announced after that day
   are an honest test.
+- **Earnings per share on one basis:** GAAP is the official US accounting. Non-GAAP is the
+  company's own version, which leaves out some costs, often the shares it pays its employees
+  with, and so is usually higher. Which of the two a figure is, is its basis. Only figures on
+  one basis can be compared: otherwise a difference may come from the accounting alone.
 - **Signals only:** avoids a call with a score of 2 or more. The score adds up the signals that
   are new in the call: guidance cut 3, customer delay 2, milestone delay 2, funding pressure 2,
   cautious tone 1.

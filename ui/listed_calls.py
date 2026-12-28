@@ -143,6 +143,8 @@ class ListedCall:
     release: Release
     # Whether the two figures of `published.eps` are on one basis; None without them.
     eps_pair_basis: str | None
+    # Why that is not shown; None otherwise.
+    eps_pair_not_shown: str | None
 
     @property
     def is_unread(self) -> bool:
@@ -259,6 +261,7 @@ def parse_listed_call(body: dict[str, Any]) -> ListedCall:
         published=parse_published(body["published"]),
         release=parse_release(body["release"]),
         eps_pair_basis=body.get("eps_pair_basis"),
+        eps_pair_not_shown=body.get("eps_pair_not_shown"),
     )
 
 

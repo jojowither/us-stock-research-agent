@@ -321,7 +321,7 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
         "own_eps_not_known": "result_refused",
         "source_eps_reported": "1.10",
         "source_eps_estimated": "1.00",
-        "source_eps_basis": "same",
+        "eps_pair_basis": "same",
         "release_guidance": "maintained",
         "outlook": "new_period",
         "next_quarter_change_percent": "",
@@ -355,7 +355,7 @@ def test_the_csv_has_every_column_with_plain_values(monkeypatch):
     assert (amd["later_exit_day"], amd["opening_gap_percent"], amd["cost_percent"]) == ("", "", "")
     # Not known is an empty field, not False.
     assert (amd["avoided_by_old_definition"], amd["avoided_with_new_period_outlook"]) == ("", "")
-    assert (amd["source_eps_reported"], amd["source_eps_basis"]) == ("", "")
+    assert (amd["source_eps_reported"], amd["eps_pair_basis"]) == ("", "")
     assert (amd["own_eps_reported"], amd["own_eps_not_known"]) == ("1.08", "")
 
 

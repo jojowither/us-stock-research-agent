@@ -1,14 +1,18 @@
 """The signals page: the chosen Company and the words behind its signals."""
 
+import importlib
 from datetime import date
 
 import pytest
 from streamlit.testing.v1 import AppTest
 from ui_fixtures import (
+    APP,
     SIGNALS,
     open_page,
     words,
 )
+
+from earnings_signals.eps_basis import NotShown
 
 TRICKY = "Costs of $5 to $6, *maybe* [more](http://x.test) :smile: <b>later</b>."
 
@@ -86,6 +90,7 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
             "eps_basis": "neither",
         },
         "eps_pair_basis": "same",
+        "eps_pair_not_shown": None,
         **changes,
     }
 
@@ -182,6 +187,21 @@ def test_two_figures_that_are_not_on_one_basis_are_never_compared(api, reported,
     assert f"**Earnings per share:** {reported}; the estimate is 1.00. {why}" in shown
     for word in ("above the est", "below the est", "as estimated"):
         assert word not in shown
+
+
+def test_every_reason_a_basis_is_not_shown_has_words(monkeypatch):
+    monkeypatch.syspath_prepend(APP.parent)
+    assert {*importlib.import_module("signals_page").WHY_NOT_SHOWN} == {*NotShown}
+
+
+def test_a_basis_that_is_not_shown_has_its_reason_beside_it(api):
+    changes = {"eps_pair_basis": "not_shown", "eps_pair_not_shown": "before_not_read"}
+
+    shown = words(show_own(api, **changes))
+
+    assert (
+        "so they are not compared: the release of the quarter before has no current reading"
+    ) in shown
 
 
 def test_published_numbers_that_are_missing_are_not_known(api):

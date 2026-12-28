@@ -207,6 +207,9 @@ class Improvement(BaseModel):
 
 class CheckResult(BaseModel):
     check: Check
+    added_on: date = Field(
+        description="Only calls announced after this day are an honest test of the Check."
+    )
     # Calls the check can measure.
     calls: int
     used: int = Field(
@@ -294,13 +297,10 @@ class SignalCard(BaseModel):
     )
     announced: int = Field(description="Calls of the Validation Group.")
     in_time: int = Field(description="Those of them with a reading that counts and was In Time.")
-    waiting_for_eps: int = Field(
-        default=0,
+    waiting_for_release: list[WaitingCall] = Field(
         description="Measured calls that do not count yet: a release that their EPS condition "
-        "needs is not read. It could still show that the published numbers avoid them. `waiting` "
-        "names them.",
+        "needs is not read. It could still show that the published numbers avoid them."
     )
-    waiting: list[WaitingCall] = Field(default=[], description="The calls of `waiting_for_eps`.")
     read_too_late: int = Field(
         default=0,
         description="Measured calls that never count: they were read after the close of their "
@@ -341,6 +341,13 @@ class Coverage(BaseModel):
     in_time: int
 
 
+class EpsBasisRule(BaseModel):
+    """The rule that says whether the source's EPS and estimate are on one basis."""
+
+    number: int
+    fixed_on: date
+
+
 class ValidationReport(BaseModel):
     created_at: AwareDatetime
     announced_from: date
@@ -364,7 +371,12 @@ class ValidationReport(BaseModel):
     # What a reader must know to weigh the numbers, one plain sentence each: calls missing at 20
     # days, missing EPS estimates, and what the intervals do not correct for.
     notes: list[str]
-    # The three below are missing from a report stored before they existed.
+    # The four below are missing from a report stored before they existed.
+    eps_basis_rule: EpsBasisRule | None = Field(
+        default=None,
+        description="The rule behind every `eps_pair_basis` here. Null: the report does not have "
+        "it.",
+    )
     increment: Increment | None = Field(
         default=None, description="Of every measured call. Null: the report does not have it."
     )

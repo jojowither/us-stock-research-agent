@@ -49,6 +49,7 @@ from earnings_signals.validation_report import (
     Check,
     Coverage,
     Decision,
+    EpsBasisRule,
     Improvement,
     Rule,
     RuleResult,
@@ -792,8 +793,8 @@ def test_a_call_waits_off_the_card_while_a_release_it_needs_is_not_read(
 
     report = latest_report(conn)
     found = card(report)
-    assert (found.decision, found.waiting_for_eps) == (Decision.NOT_YET, 10)
-    assert {(w.ticker, w.fiscal_quarter, w.release_of) for w in found.waiting} == {
+    assert (found.decision, len(found.waiting_for_release)) == (Decision.NOT_YET, 10)
+    assert {(w.ticker, w.fiscal_quarter, w.release_of) for w in found.waiting_for_release} == {
         (ticker, "2026Q1", "2025Q4") for ticker in late
     }
     assert found.increment.flagged == 10
@@ -810,15 +811,17 @@ def test_a_call_waits_off_the_card_while_a_release_it_needs_is_not_read(
     assert validation.main([]) == 0
     # Now that there is an outlook, their own releases are needed too.
     found = card(latest_report(conn))
-    assert {(w.fiscal_quarter, w.release_of) for w in found.waiting} == {("2026Q1", "2026Q1")}
-    assert len(found.waiting) == 10
+    assert {(w.fiscal_quarter, w.release_of) for w in found.waiting_for_release} == {
+        ("2026Q1", "2026Q1")
+    }
+    assert len(found.waiting_for_release) == 10
 
     for ticker in late:
         market.read_release(ticker, own_eps(non_gaap="0.90") | arrived, "2026Q1")
     assert validation.main([]) == 0
 
     found = card(latest_report(conn))
-    assert (found.decision, found.waiting_for_eps, found.waiting) == (Decision.NOT_YET, 0, [])
+    assert (found.decision, found.waiting_for_release) == (Decision.NOT_YET, [])
     assert (found.increment.flagged, found.increment.overlap) == (10, 10)
 
 
@@ -1009,7 +1012,7 @@ def test_a_condition_that_a_replaced_release_changed_is_named(conn, capsys, run_
     )
     # Until it is read the call waits; after that it counts from the day of the new reading.
     assert validation.main([]) == 0
-    assert [w.ticker for w in card(latest_report(conn)).waiting] == ["NVDA"]
+    assert [w.ticker for w in card(latest_report(conn)).waiting_for_release] == ["NVDA"]
     read = {"read_at": after(30), "release_accession": corrected}
     market.read_release("NVDA", expecting_eps("0.80", quarter="2026Q1") | read, "2025Q4")
     for _ in range(2):  # Not only in the first report after it.
@@ -1035,7 +1038,7 @@ def test_a_call_read_after_its_fifth_day_is_in_the_main_result_and_not_on_the_ca
     report = latest_report(conn)
     found = card(report)
     assert improvement(report).newly_avoided == 22
-    assert (found.increment.flagged, found.read_too_late, found.waiting_for_eps) == (21, 1, 0)
+    assert (found.increment.flagged, found.read_too_late, found.waiting_for_release) == (21, 1, [])
     assert (
         "- Measured but never counted, since they were read only after the close of their fifth "
         "Trading Day, or the time of the reading is not proven: 1."
@@ -1859,7 +1862,9 @@ def test_the_notes_count_each_reason_and_name_the_calls(conn, capsys):
 
     assert validation.main([]) == 0
 
-    notes = latest_report(conn).notes
+    report = latest_report(conn)
+    assert report.eps_basis_rule == EpsBasisRule(number=1, fixed_on=date(2026, 12, 28))
+    notes = report.notes
     assert (
         "The EPS condition of the published numbers: the Company's own EPS below the low end of "
         "the outlook it gave one quarter before. It warned for 1 of 5 (NVDA 2026Q2); compared as "
@@ -1878,7 +1883,7 @@ def test_the_notes_count_each_reason_and_name_the_calls(conn, capsys):
     ) in notes
     [check] = [note for note in notes if note.startswith("Check Analysts' estimate: ")]
     assert "1 of its 5 calls used the source's EPS and estimate" in check
-    assert "The rule was fixed on 2026-12-28." in check
+    assert "The rule for this is number 1, fixed on 2026-12-28." in check
     assert "EPS from the release" not in check
     assert all(note in capsys.readouterr().out for note in (check,))
 
@@ -1986,7 +1991,9 @@ def test_a_check_that_used_nothing_says_it_has_tested_nothing(conn, capsys):
     # It has an interval, but it is the main result's own.
     assert outlook.improvement.low is not None
     lines = capsys.readouterr().out.splitlines()
-    start = lines.index("- New-period outlook (20 calls, none used what the Check changes)")
+    start = lines.index(
+        "- New-period outlook (added on 2026-12-25; 20 calls, none used what the Check changes)"
+    )
     assert lines[start + 1] == (
         "  This Check has tested nothing yet: in each of its calls it is the same as the main "
         "result."
@@ -2125,17 +2132,17 @@ def test_the_summary_shows_the_checks_after_the_main_answer(conn, capsys):
 
     lines = capsys.readouterr().out.splitlines()
     start = lines.index(
-        "Checks: the same question with one thing changed. Added on 2026-12-25, the one with the "
-        "analysts' estimate on 2026-12-28, after results had been seen: only calls announced after "
-        "that date are an honest test of them, and none replaces the answer above."
+        "Checks: the same question with one thing changed. Each was added after results had been "
+        "seen, so only calls announced after the day it was added are an honest test of it, and "
+        "none replaces the answer above."
     )
     assert start == 9
     # No share moved up to its entry day's close in the first week, but later calls react to
     # what the week before did to their Peers.
-    assert lines[start + 1].startswith("- Reaction-only baseline (20 calls, ")
+    assert lines[start + 1].startswith("- Reaction-only baseline (added on 2026-12-25; 20 calls, ")
     assert lines[start + 3].startswith(
-        "- Without announcing Peers (20 calls, 10 avoided by the signals alone): the signals "
-        "change the spread by +"
+        "- Without announcing Peers (added on 2026-12-25; 20 calls, 10 avoided by the signals "
+        "alone): the signals change the spread by +"
     )
     assert lines[start + 4] == (
         "  In this sample the signals improved on the published numbers alone; an early "
@@ -2143,10 +2150,10 @@ def test_the_summary_shows_the_checks_after_the_main_answer(conn, capsys):
     )
     # No average under the minimum sample.
     assert lines[start + 5 : start + 7] == [
-        "- Adjusted for Beta (0 calls)",
+        "- Adjusted for Beta (added on 2026-12-25; 0 calls)",
         "  This Check has tested nothing yet: it can measure no call.",
     ]
-    assert lines[start + 9].startswith("- Analysts' estimate (20 calls, ")
+    assert lines[start + 9].startswith("- Analysts' estimate (added on 2026-12-28; 20 calls, ")
 
 
 def test_a_check_under_the_minimum_shows_its_counts_and_no_change(conn, capsys):
@@ -2160,7 +2167,9 @@ def test_a_check_under_the_minimum_shows_its_counts_and_no_change(conn, capsys):
     without = latest_report(conn).checks[1]
     assert without.improvement.spread_change is not None
     lines = capsys.readouterr().out.splitlines()
-    start = lines.index("- Without announcing Peers (10 calls, 1 avoided by the signals alone)")
+    start = lines.index(
+        "- Without announcing Peers (added on 2026-12-25; 10 calls, 1 avoided by the signals alone)"
+    )
     assert lines[start + 1] == f"  {validation.TOO_FEW_NEW}"
 
 

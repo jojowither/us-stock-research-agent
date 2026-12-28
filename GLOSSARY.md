@@ -125,8 +125,12 @@ What a Company reported for a Fiscal Quarter against the outlook it gave one qua
 _Avoid_: Beat, miss, surprise (those are against analysts' estimates)
 
 **Published Numbers**:
-The baseline the Call Signals must improve on. It avoids a call when two of three warn: the Company's own EPS is below the low end of the outlook it gave one quarter before, the release lowers an outlook, or the share did worse than its Peers right after the announcement. A figure that is not known does not warn.
+The baseline the Call Signals must improve on. It avoids a call when two of three warn: the Company's own EPS is below the low end of the outlook it gave one quarter before, the release lowers an outlook, or the share did worse than its Peers right after the announcement. A figure that is not known does not warn. In the code and the API, `published` holds more: every number around a call that anyone can look up, and its `eps` is the EPS Pair, which this baseline no longer uses.
 _Avoid_: Fundamentals, consensus miss
+
+**EPS Condition**:
+The first of the three warnings of the Published Numbers: the Company's own EPS is below the low end of the outlook it gave one quarter before, both from its own releases and on one basis. When the two cannot be compared it is not known, with a reason, and does not warn.
+_Avoid_: EPS miss, earnings surprise
 
 **EPS Pair**:
 The reported EPS and the analysts' estimate that the outside source gives for one quarter, without saying on which basis each is.

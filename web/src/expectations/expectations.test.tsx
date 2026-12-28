@@ -242,6 +242,15 @@ test("what came never calls the EPS above or below an estimate on another basis"
   expect(story.textContent).not.toMatch(/(above|below) the estimate/);
 });
 
+test("what came says why the basis of the EPS is not shown", async () => {
+  const unknown = { eps_pair_basis: "not_shown", eps_pair_not_shown: "before_not_read" } as const;
+  await open([past({ call: { ...came, ...unknown } })], []);
+  const story = await screen.findByRole("article", { name: `${KESTREL}, 2026Q4` });
+  expect(cells(story)[0]?.[2]).toContain(
+    "not compared: the release of the quarter before has no current reading.",
+  );
+});
+
 test("a call that left the page without a release keeps its entries in view", async () => {
   await open([past({ call: null, entries: [entry({ standing: "late" })] })], []);
   const story = await screen.findByRole("article", { name: `${KESTREL}, 2026Q4` });

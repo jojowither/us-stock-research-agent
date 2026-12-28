@@ -178,7 +178,8 @@
         "figures": [],
         "not_compared": "no_release_before"
       },
-      "eps_pair_basis": "same"
+      "eps_pair_basis": "same",
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "BBB",
@@ -246,7 +247,8 @@
         "figures": [],
         "not_compared": "no_release_before"
       },
-      "eps_pair_basis": "not_shown"
+      "eps_pair_basis": "not_shown",
+      "eps_pair_not_shown": "before_not_read"
     },
     {
       "ticker": "CCC",
@@ -304,7 +306,8 @@
         "figures": [],
         "not_compared": "no_release_before"
       },
-      "eps_pair_basis": null
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "DDD",
@@ -360,7 +363,8 @@
         "figures": [],
         "not_compared": "no_release_before"
       },
-      "eps_pair_basis": null
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "FFF",
@@ -421,7 +425,8 @@
         "figures": [],
         "not_compared": "no_release_before"
       },
-      "eps_pair_basis": null
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "GGG",
@@ -477,7 +482,8 @@
         "figures": [],
         "not_compared": "no_release_before"
       },
-      "eps_pair_basis": null
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     },
     {
       "ticker": "EEE",
@@ -548,7 +554,8 @@
         "refused": []
       },
       "outlook_result": null,
-      "eps_pair_basis": null
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null
     }
   ]
 }

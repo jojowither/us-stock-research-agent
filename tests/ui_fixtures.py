@@ -116,6 +116,7 @@ def measured(ticker="NVDA", **changes) -> dict:
         },
         "eps": {"reported": "1.10", "estimated": "1.00"},
         "eps_pair_basis": "same",
+        "eps_pair_not_shown": None,
         "release_guidance": "maintained",
         "outlook": "maintained",
         "next_quarter_change": None,

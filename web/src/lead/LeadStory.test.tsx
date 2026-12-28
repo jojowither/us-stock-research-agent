@@ -74,6 +74,7 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
     release: nothingReleased,
     outlook_result: nothingBefore,
     eps_pair_basis: null,
+    eps_pair_not_shown: null,
     ...changes,
   };
 }

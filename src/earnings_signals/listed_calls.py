@@ -23,7 +23,7 @@ from earnings_signals.calls import (
     next_quarter,
     previous_quarter,
 )
-from earnings_signals.eps_basis import PairBasis, pair_basis
+from earnings_signals.eps_basis import EpsPair, NotShown, PairBasis, judge_pair
 from earnings_signals.groups import Group, group_of, industry_of
 from earnings_signals.held_transcript import WHAT, WHY, Doubt, HoldReason
 from earnings_signals.outlook_result import OutlookResult, outlook_result
@@ -67,6 +67,16 @@ EPS_PAIR_BASIS = (
     "`different`: one is and the other is not. `not_shown`: anything else, also when neither is. "
     "Only with `same` may the reported EPS be called above or below the estimate. Null without "
     "`published.eps`."
+)
+
+EPS_PAIR_NOT_SHOWN = (
+    "The first reason why `eps_pair_basis` is `not_shown`; null otherwise. `release_not_read` and "
+    "`before_not_read`: no reading of the release of this quarter, or of the one before, counts. "
+    "`no_non_gaap_eps` and `no_outlook`: no non-GAAP EPS is known from this release, or no "
+    "non-GAAP EPS outlook from the one before. `may_be_split`: the shares were split in between, "
+    "or the stored prices do not tell. `reported_not_settled`: the release does not tell which of "
+    "its figures the reported one is. `estimate_away`: the estimate is too far from the outlook to "
+    "tell. `neither`: neither figure is on the Company's non-GAAP basis."
 )
 
 
@@ -160,6 +170,7 @@ class CompanyCall(ReadCall):
     release: ReleaseNumbers
     outlook_result: OutlookResult | None = Field(description=OUTLOOK_RESULT)
     eps_pair_basis: PairBasis | None = Field(description=EPS_PAIR_BASIS)
+    eps_pair_not_shown: NotShown | None = Field(description=EPS_PAIR_NOT_SHOWN)
 
 
 class ListedCall(BaseModel):
@@ -219,6 +230,7 @@ class ListedCall(BaseModel):
     release: ReleaseNumbers
     outlook_result: OutlookResult | None = Field(description=OUTLOOK_RESULT)
     eps_pair_basis: PairBasis | None = Field(description=EPS_PAIR_BASIS)
+    eps_pair_not_shown: NotShown | None = Field(description=EPS_PAIR_NOT_SHOWN)
 
 
 @dataclass(frozen=True)
@@ -334,6 +346,7 @@ def listed_calls(
         previous = read.get((ticker, previous_quarter(quarter)))
         following = read.get((ticker, next_quarter(quarter)))
         published = numbers.get((ticker, quarter), PublishedNumbers())
+        pair = company.eps_pair(quarter, published.eps)
         listed.append(
             ListedCall(
                 ticker=ticker,
@@ -365,7 +378,8 @@ def listed_calls(
                     quarter, None if chosen is None else chosen.reading, published
                 ),
                 outlook_result=company.outlook_result(quarter),
-                eps_pair_basis=company.eps_pair_basis(quarter, published.eps),
+                eps_pair_basis=pair.basis,
+                eps_pair_not_shown=pair.why_not_shown,
             )
         )
     return sorted(listed, key=_rank)
@@ -445,13 +459,11 @@ class StoredCompany:
             now_is_outdated=self._is_outdated(quarter),
         )
 
-    def eps_pair_basis(
-        self, quarter: FiscalQuarter, eps: EpsAgainstEstimate | None
-    ) -> PairBasis | None:
-        """Whether the source's two figures for the quarter are on one basis; None without them."""
+    def eps_pair(self, quarter: FiscalQuarter, eps: EpsAgainstEstimate | None) -> EpsPair:
+        """Whether the source's two figures for the quarter are on one basis."""
         if eps is None:
-            return None
-        return pair_basis(
+            return EpsPair()
+        return judge_pair(
             eps.reported,
             eps.estimated,
             self._release_reading(quarter),

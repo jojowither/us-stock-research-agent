@@ -242,7 +242,7 @@ def csv_row(call: MeasuredCall) -> dict[str, object]:
         "own_eps_not_known": own.not_known,
         "source_eps_reported": call.eps and plain_number(call.eps.reported),
         "source_eps_estimated": call.eps and plain_number(call.eps.estimated),
-        "source_eps_basis": call.eps_pair_basis,
+        "eps_pair_basis": call.eps_pair_basis,
         "release_guidance": call.release_guidance,
         "outlook": call.outlook,
         "next_quarter_change_percent": call.next_quarter_change,

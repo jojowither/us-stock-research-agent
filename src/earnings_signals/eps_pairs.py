@@ -1,5 +1,5 @@
-"""How many of the outside source's newest EPS pairs are not shown to be on one basis: the first
-sign that the source changed what it sends."""
+"""How many of the outside source's newest EPS pairs are on different bases, and of how many the
+basis is not shown: the first sign that the source changed what it sends."""
 
 from datetime import datetime, timedelta
 
@@ -13,15 +13,13 @@ from earnings_signals.published import stored_eps_results
 
 # A quarter and a little more, so that each Company has its newest pair in it.
 RECENT_DAYS = 100
-IN_WORDS = {PairBasis.DIFFERENT: "different bases", PairBasis.NOT_SHOWN: "basis not shown"}
 
 
 def describe_recent(conn: psycopg.Connection, now: datetime) -> list[str]:
     """One line on the pairs of the Validation Group, the only one with EPS results, whose release
     was announced in the last RECENT_DAYS; none without such a pair. Raises Failure."""
     since = eastern_date(now) - timedelta(days=RECENT_DAYS)
-    pairs = 0
-    others = []
+    found: dict[PairBasis, list[str]] = {basis: [] for basis in PairBasis}
     for ticker in companies(Group.VALIDATION):
         results = stored_eps_results(conn, ticker)
         if not results:
@@ -34,17 +32,24 @@ def describe_recent(conn: psycopg.Connection, now: datetime) -> list[str]:
                 continue
             reported, estimated = result.numbers
             quarter = announcement.fiscal_quarter
-            basis = company.eps_pair_basis(
+            pair = company.eps_pair(
                 quarter, EpsAgainstEstimate(reported=reported, estimated=estimated)
             )
-            pairs += 1
-            if basis is not None and basis is not PairBasis.SAME:
-                others.append(f"{ticker} {quarter} ({IN_WORDS[basis]})")
+            if pair.basis is not None:
+                found[pair.basis].append(f"{ticker} {quarter}")
+    pairs = sum(map(len, found.values()))
     if not pairs:
         return []
-    found = (
-        f"{len(others)} of {pairs} not shown to be on the same basis: {', '.join(others)}"
-        if others
-        else f"all {pairs} on the same basis"
+    same = len(found[PairBasis.SAME])
+    line = (
+        f"all {pairs} on the same basis"
+        if same == pairs
+        else f"{same} of {pairs} on the same basis; "
+        f"{_named(found[PairBasis.DIFFERENT], 'on different bases')}; "
+        f"{_named(found[PairBasis.NOT_SHOWN], 'with a basis not shown')}"
     )
-    return [f"Reported EPS and estimate of the last {RECENT_DAYS} days: {found}."]
+    return [f"Reported EPS and estimate of the last {RECENT_DAYS} days: {line}."]
+
+
+def _named(calls: list[str], what: str) -> str:
+    return f"{len(calls)} {what}{f': {", ".join(calls)}' if calls else ''}"

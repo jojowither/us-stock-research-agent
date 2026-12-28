@@ -341,6 +341,12 @@ export interface components {
         /** CheckResult */
         CheckResult: {
             check: components["schemas"]["Check"];
+            /**
+             * Added On
+             * Format: date
+             * @description Only calls announced after this day are an honest test of the Check.
+             */
+            added_on: string;
             /** Calls */
             calls: number;
             /**
@@ -511,6 +517,8 @@ export interface components {
             outlook_result: components["schemas"]["OutlookResult"] | null;
             /** @description Whether the two figures of `published.eps` are on one basis, told from the Company's own releases of this quarter and the one before. `same`: both are on its non-GAAP basis. `different`: one is and the other is not. `not_shown`: anything else, also when neither is. Only with `same` may the reported EPS be called above or below the estimate. Null without `published.eps`. */
             eps_pair_basis: components["schemas"]["PairBasis"] | null;
+            /** @description The first reason why `eps_pair_basis` is `not_shown`; null otherwise. `release_not_read` and `before_not_read`: no reading of the release of this quarter, or of the one before, counts. `no_non_gaap_eps` and `no_outlook`: no non-GAAP EPS is known from this release, or no non-GAAP EPS outlook from the one before. `may_be_split`: the shares were split in between, or the stored prices do not tell. `reported_not_settled`: the release does not tell which of its figures the reported one is. `estimate_away`: the estimate is too far from the outlook to tell. `neither`: neither figure is on the Company's non-GAAP basis. */
+            eps_pair_not_shown: components["schemas"]["NotShown"] | null;
         };
         /** @enum {string} */
         ComparedFigure: "revenue" | "eps_gaap" | "eps_non_gaap";
@@ -573,6 +581,19 @@ export interface components {
          * @enum {string}
          */
         EpsBasis: "gaap" | "non_gaap" | "both" | "neither" | "not_known";
+        /**
+         * EpsBasisRule
+         * @description The rule that says whether the source's EPS and estimate are on one basis.
+         */
+        EpsBasisRule: {
+            /** Number */
+            number: number;
+            /**
+             * Fixed On
+             * Format: date
+             */
+            fixed_on: string;
+        };
         /**
          * EpsCondition
          * @description The baseline's EPS condition: it warns when the Company's own EPS is below the low end of the
@@ -1136,6 +1157,8 @@ export interface components {
             outlook_result: components["schemas"]["OutlookResult"] | null;
             /** @description Whether the two figures of `published.eps` are on one basis, told from the Company's own releases of this quarter and the one before. `same`: both are on its non-GAAP basis. `different`: one is and the other is not. `not_shown`: anything else, also when neither is. Only with `same` may the reported EPS be called above or below the estimate. Null without `published.eps`. */
             eps_pair_basis: components["schemas"]["PairBasis"] | null;
+            /** @description The first reason why `eps_pair_basis` is `not_shown`; null otherwise. `release_not_read` and `before_not_read`: no reading of the release of this quarter, or of the one before, counts. `no_non_gaap_eps` and `no_outlook`: no non-GAAP EPS is known from this release, or no non-GAAP EPS outlook from the one before. `may_be_split`: the shares were split in between, or the stored prices do not tell. `reported_not_settled`: the release does not tell which of its figures the reported one is. `estimate_away`: the estimate is too far from the outlook to tell. `neither`: neither figure is on the Company's non-GAAP basis. */
+            eps_pair_not_shown: components["schemas"]["NotShown"] | null;
         };
         /**
          * NewExpectation
@@ -1182,6 +1205,12 @@ export interface components {
          * @enum {string}
          */
         NotCompared: "scope_changed";
+        /**
+         * NotShown
+         * @description The first thing that keeps the basis of a pair from being shown.
+         * @enum {string}
+         */
+        NotShown: "release_not_read" | "before_not_read" | "no_non_gaap_eps" | "no_outlook" | "reported_not_settled" | "may_be_split" | "estimate_away" | "neither";
         /**
          * Outlook
          * @description What the release expects of one period; null for a figure it does not give, or one that
@@ -1577,17 +1606,10 @@ export interface components {
              */
             in_time: number;
             /**
-             * Waiting For Eps
-             * @description Measured calls that do not count yet: a release that their EPS condition needs is not read. It could still show that the published numbers avoid them. `waiting` names them.
-             * @default 0
+             * Waiting For Release
+             * @description Measured calls that do not count yet: a release that their EPS condition needs is not read. It could still show that the published numbers avoid them.
              */
-            waiting_for_eps: number;
-            /**
-             * Waiting
-             * @description The calls of `waiting_for_eps`.
-             * @default []
-             */
-            waiting: components["schemas"]["WaitingCall"][];
+            waiting_for_release: components["schemas"]["WaitingCall"][];
             /**
              * Read Too Late
              * @description Measured calls that never count: they were read after the close of their fifth Trading Day, when the result could be seen, or their reading was taken over from the tables before the logs. They are in the main result.
@@ -1761,6 +1783,8 @@ export interface components {
             measured: components["schemas"]["CallResult"][];
             /** Notes */
             notes: string[];
+            /** @description The rule behind every `eps_pair_basis` here. Null: the report does not have it. */
+            eps_basis_rule?: components["schemas"]["EpsBasisRule"] | null;
             /** @description Of every measured call. Null: the report does not have it. */
             increment?: components["schemas"]["Increment"] | null;
             /** @description Null: the report does not have it. */

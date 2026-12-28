@@ -191,6 +191,12 @@ test.each([
   ]);
 });
 
+test("a basis that is not shown has its reason beside it", () => {
+  expect(words(epsLines(eps, nothingReleased, "not_shown", "estimate_away"))[2]).toBe(
+    "Whether the two are on one basis is not shown, so they are not compared: the estimate is too far from the company’s own outlook to tell.",
+  );
+});
+
 test("a figure only the model gives a basis is said to be one", () => {
   const named = (names: ReleaseNumbers["eps_basis_not_stated"]) =>
     words(

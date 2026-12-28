@@ -70,11 +70,19 @@ function Row({ name, expected, came }: { name: string; expected: string; came?: 
   );
 }
 
-function inWords({ release, published, state, group, outlook_result, eps_pair_basis }: ListedCall) {
+function inWords({
+  release,
+  published,
+  state,
+  group,
+  outlook_result,
+  eps_pair_basis,
+  eps_pair_not_shown,
+}: ListedCall) {
   const { revenue, next_quarter, refused } = release;
   const { reaction, reaction_vs_peers, reaction_days, reported_earlier } = published;
   const [reported, estimate, basis] = published.eps
-    ? epsInShort(published.eps, eps_pair_basis)
+    ? epsInShort(published.eps, eps_pair_basis, eps_pair_not_shown)
     : [];
   return {
     results: [

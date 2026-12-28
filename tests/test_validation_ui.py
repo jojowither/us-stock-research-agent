@@ -44,7 +44,13 @@ FIRST_CHECKS = list(Check)[:3]
 
 def checks(*improvements: dict, calls: int = 40, used: int = 7) -> list[dict]:
     return [
-        {"check": check.value, "calls": calls, "used": used, "improvement": changed}
+        {
+            "check": check.value,
+            "added_on": "2026-12-25",
+            "calls": calls,
+            "used": used,
+            "improvement": changed,
+        }
         for check, changed in zip(FIRST_CHECKS, improvements, strict=True)
     ]
 
@@ -105,8 +111,7 @@ def card(**changes) -> dict:
         "decided_by": None,
         "due_since": None,
         "known_at_confirmation": None,
-        "waiting_for_eps": 0,
-        "waiting": [],
+        "waiting_for_release": [],
         "read_too_late": 0,
         **changes,
     }
@@ -239,7 +244,7 @@ def test_an_increment_is_never_claimed_for_more_than_this_sample(api):
 
 def test_calls_that_do_not_count_yet_are_named(api):
     waiting = [{"ticker": "AMD", "fiscal_quarter": "2027Q1", "release_of": "2026Q4"}]
-    shown = words(open_report(api, card=card(waiting_for_eps=1, waiting=waiting)))
+    shown = words(open_report(api, card=card(waiting_for_release=waiting)))
     assert "**Not counted yet:** 1 measured calls" in shown
     assert "is not read yet: AMD 2027Q1 (the release of 2026Q4)" in shown
     assert "**Never counted:** 3 measured calls that were read only after" in words(
@@ -280,7 +285,9 @@ def test_an_older_report_says_that_it_has_none_of_them(api):
 
 
 def test_the_checks_stand_below_the_main_answer(api):
-    page = open_report(api, checks=checks(HELPED, HURT, SMALL))
+    given = checks(HELPED, HURT, SMALL)
+    given[2]["added_on"] = "2026-12-28"
+    page = open_report(api, checks=given)
 
     assert page.markdown[0].value == "**No difference shown: the 95% interval includes zero.**"
     # The change of the main result stays the only large figure.
@@ -306,14 +313,22 @@ def test_the_checks_stand_below_the_main_answer(api):
     assert list(table["Change in spread"]) == ["+0.60", "-0.70", "–"]
     assert list(table["95% interval"]) == ["+0.10 to +1.50", "-1.50 to +0.20", "Too few calls"]
     shown = words(page)
-    assert "added on 2026-12-25, after a first result had been seen" in shown
+    assert list(table["Added on"]) == ["2026-12-25", "2026-12-25", "2026-12-28"]
+    assert "Each check was added after results had been seen" in shown
     assert "do not replace the main result" in shown
-    assert "only calls announced after that date are an honest test of them" in shown
+    assert "only calls announced after the day it was added are an honest test of it" in shown
 
 
 def test_every_check_has_a_name_on_the_page(api):
     every = [
-        {"check": check.value, "calls": 0, "used": 0, "improvement": UNMEASURED} for check in Check
+        {
+            "check": check.value,
+            "added_on": "2026-12-25",
+            "calls": 0,
+            "used": 0,
+            "improvement": UNMEASURED,
+        }
+        for check in Check
     ]
 
     (table,) = (element.value for element in open_report(api, checks=every).table)
@@ -566,6 +581,8 @@ def test_the_definitions_say_how_to_work_the_decisions_out(api):
     assert "only calls announced after that day are an honest test" in text
     assert "below the revenue just reported, which can be the season alone" in text
     assert "show both to be on its non-GAAP basis; otherwise it is no warning" in text
+    assert "GAAP is the official US accounting" in text
+    assert "non-GAAP" in text and "its basis" in text
     assert (
         "Without announcing peers leaves out those that announced from the announcement to the "
         "exit day" in text

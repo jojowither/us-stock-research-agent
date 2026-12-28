@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from earnings_signals.eps_basis import PairBasis, pair_basis
+from earnings_signals.eps_basis import NotShown, PairBasis, judge_pair
 from earnings_signals.release_reading import (
     Amount,
     FigureName,
@@ -61,7 +61,7 @@ def outlook(low: str, high: str, *, name: str = "eps_non_gaap") -> ReleaseReadin
 def test_a_pair_is_compared_with_the_companys_own_figures(
     eps: str, estimate: str, expected: PairBasis
 ):
-    found = pair_basis(
+    found = judge_pair(
         Decimal(eps),
         Decimal(estimate),
         reported("1.20", "2.00"),
@@ -69,7 +69,7 @@ def test_a_pair_is_compared_with_the_companys_own_figures(
         may_be_split=False,
     )
 
-    assert found is expected
+    assert found.basis is expected
 
 
 @pytest.mark.parametrize(
@@ -77,7 +77,7 @@ def test_a_pair_is_compared_with_the_companys_own_figures(
     [("0.12", PairBasis.SAME), ("0.13", PairBasis.NOT_SHOWN), ("0.07", PairBasis.DIFFERENT)],
 )
 def test_a_small_eps_has_a_tolerance_of_two_cents(estimate: str, expected: PairBasis):
-    found = pair_basis(
+    found = judge_pair(
         Decimal("0.11"),
         Decimal(estimate),
         reported("-0.09", "0.11"),
@@ -85,52 +85,79 @@ def test_a_small_eps_has_a_tolerance_of_two_cents(estimate: str, expected: PairB
         may_be_split=False,
     )
 
-    assert found is expected
+    assert found.basis is expected
 
 
 def test_the_tolerance_of_a_loss_grows_with_its_size():
     now, before = reported("-3.00", "-2.00"), outlook("-2.00", "-2.00")
 
     assert (
-        pair_basis(Decimal(-2), Decimal("-2.10"), now, before, may_be_split=False) is PairBasis.SAME
+        judge_pair(Decimal(-2), Decimal("-2.10"), now, before, may_be_split=False).basis
+        is PairBasis.SAME
     )
 
 
 @pytest.mark.parametrize(
-    ("now", "before", "may_be_split"),
+    ("now", "before", "may_be_split", "why"),
     [
-        pytest.param(None, outlook("2.00", "2.00"), False, id="release not read"),
-        pytest.param(reported("1.20", "2.00"), None, False, id="release before not read"),
-        pytest.param(reported("2.00", None), outlook("2.00", "2.00"), False, id="only GAAP"),
+        pytest.param(
+            None, outlook("2.00", "2.00"), False, NotShown.RELEASE_NOT_READ, id="release not read"
+        ),
+        pytest.param(
+            reported("1.20", "2.00"),
+            None,
+            False,
+            NotShown.BEFORE_NOT_READ,
+            id="release before not read",
+        ),
+        pytest.param(
+            reported("2.00", None),
+            outlook("2.00", "2.00"),
+            False,
+            NotShown.NO_NON_GAAP_EPS,
+            id="only GAAP",
+        ),
         pytest.param(
             reported("1.20", None, refused=[FigureName.EPS_NON_GAAP]),
             outlook("2.00", "2.00"),
             False,
+            NotShown.NO_NON_GAAP_EPS,
             id="reported figure refused",
         ),
         pytest.param(
             reported("1.20", "2.00"),
             outlook("2.00", "2.00", name="eps_gaap"),
             False,
+            NotShown.NO_OUTLOOK,
             id="outlook on GAAP alone",
         ),
         pytest.param(
-            reported("1.20", "2.00"), release("2027Q2", gives_outlook=False), False, id="no outlook"
+            reported("1.20", "2.00"),
+            release("2027Q2", gives_outlook=False),
+            False,
+            NotShown.NO_OUTLOOK,
+            id="no outlook",
         ),
-        pytest.param(reported("1.20", "2.00"), outlook("2.00", "2.00"), True, id="may be split"),
+        pytest.param(
+            reported("1.20", "2.00"),
+            outlook("2.00", "2.00"),
+            True,
+            NotShown.MAY_BE_SPLIT,
+            id="may be split",
+        ),
     ],
 )
 def test_without_a_figure_of_the_company_nothing_is_shown(
-    now: ReleaseReading | None, before: ReleaseReading | None, may_be_split: bool
+    now: ReleaseReading | None, before: ReleaseReading | None, may_be_split: bool, why: NotShown
 ):
-    found = pair_basis(Decimal("2.00"), Decimal("2.00"), now, before, may_be_split=may_be_split)
+    found = judge_pair(Decimal("2.00"), Decimal("2.00"), now, before, may_be_split=may_be_split)
 
-    assert found is PairBasis.NOT_SHOWN
+    assert (found.basis, found.why_not_shown) == (PairBasis.NOT_SHOWN, why)
 
 
 def test_releases_that_do_not_follow_each_other_are_refused():
     with pytest.raises(ValueError, match="is not the quarter before"):
-        pair_basis(
+        judge_pair(
             Decimal(1), Decimal(1), reported("1", "1"), release("2027Q1"), may_be_split=False
         )
 
@@ -138,8 +165,40 @@ def test_releases_that_do_not_follow_each_other_are_refused():
 def test_a_reading_made_under_the_companys_old_ticker_still_shows_the_basis():
     before = outlook("2.00", "2.00").model_copy(update={"ticker": "OLD"})
 
-    found = pair_basis(
+    found = judge_pair(
         Decimal("2.00"), Decimal("2.00"), reported("1.20", "2.00"), before, may_be_split=False
     )
 
-    assert found is PairBasis.SAME
+    assert found.basis is PairBasis.SAME
+
+
+@pytest.mark.parametrize(
+    ("eps", "estimate", "why"),
+    [
+        pytest.param("2.00", "2.11", NotShown.ESTIMATE_AWAY, id="analysts expect more"),
+        pytest.param("1.60", "2.11", NotShown.ESTIMATE_AWAY, id="the reported one is on another"),
+        pytest.param("1.60", "1.55", NotShown.NEITHER, id="both on a third basis"),
+        pytest.param("2.00", "1.95", None, id="same"),
+        pytest.param("2.00", "1.50", None, id="different"),
+    ],
+)
+def test_a_pair_says_why_its_basis_is_not_shown(eps: str, estimate: str, why: NotShown | None):
+    found = judge_pair(
+        Decimal(eps),
+        Decimal(estimate),
+        reported("1.20", "2.00"),
+        outlook("2.00", "2.00"),
+        may_be_split=False,
+    )
+
+    assert found.why_not_shown is why
+
+
+def test_a_figure_as_near_to_gaap_as_to_non_gaap_is_not_settled():
+    now = reported("1.990", "2.000")
+
+    found = judge_pair(
+        Decimal("1.995"), Decimal("2.00"), now, outlook("2.00", "2.00"), may_be_split=False
+    )
+
+    assert found.why_not_shown is NotShown.REPORTED_NOT_SETTLED
