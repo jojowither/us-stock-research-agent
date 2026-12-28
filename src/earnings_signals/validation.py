@@ -7,7 +7,6 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
 
 import psycopg
 from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
@@ -16,6 +15,7 @@ from earnings_signals import macro_events, stopping_rule, store, trading_calenda
 from earnings_signals.calls import (
     EPS_MATCH_DAYS,
     Announcement,
+    EpsAgainstEstimate,
     EpsResult,
     eastern_date,
     matching_result,
@@ -24,7 +24,7 @@ from earnings_signals.calls import (
 )
 from earnings_signals.checks import check_results, improvement_between, increment_of
 from earnings_signals.eps_basis import RULE_SINCE as ESTIMATE_CHECK_SINCE
-from earnings_signals.eps_basis import PairBasis, pair_basis
+from earnings_signals.eps_basis import PairBasis
 from earnings_signals.groups import VALIDATION_GROUP
 from earnings_signals.held_transcript import Doubt, HoldReason, in_words
 from earnings_signals.listed_calls import StoredCompany
@@ -67,7 +67,6 @@ from earnings_signals.returns import (
     spread_interval,
     trading_days_of,
 )
-from earnings_signals.share_split import was_split
 from earnings_signals.signals import (
     VALIDATED_FROM,
     CallReading,
@@ -558,8 +557,9 @@ def _measure_call(
     baseline = baseline_avoids(own_eps.warns, lowered, fell)
 
     pair = None if eps_result is None else eps_result.numbers
-    basis = None if pair is None else _pair_basis(company, announcement, release, pair)
-    missed_the_estimate = pair is not None and pair[0] < pair[1]
+    eps = None if pair is None else EpsAgainstEstimate(reported=pair[0], estimated=pair[1])
+    basis = company.eps_pair_basis(announcement.fiscal_quarter, eps)
+    missed_the_estimate = eps is not None and eps.reported < eps.estimated
 
     outlook = outlook_state(reading.release_guidance, release)
     outlook_warns = new_period_outlook_warns(outlook, release)
@@ -601,7 +601,7 @@ def _measure_call(
             for signal in reading.signals
         ],
         eps_condition=own_eps,
-        eps=None if pair is None else StoredEps(reported=pair[0], estimated=pair[1]),
+        eps=None if eps is None else StoredEps(reported=eps.reported, estimated=eps.estimated),
         eps_pair_basis=basis,
         release_guidance=reading.release_guidance,
         outlook=outlook,
@@ -751,29 +751,6 @@ def _gives_next_quarter_revenue(release: ReleaseReading) -> bool:
     """Whether the model found an outlook for it, also one that was refused."""
     name = FigureName.NEXT_QUARTER_REVENUE
     return name in release.refused or release.figure(name) is not None
-
-
-def _pair_basis(
-    company: StoredCompany,
-    announcement: Announcement,
-    release: ReleaseReading | None,
-    pair: tuple[Decimal, Decimal],
-) -> PairBasis:
-    earlier = company.announcement(previous_quarter(announcement.fiscal_quarter))
-    if earlier is None:
-        return PairBasis.NOT_SHOWN
-    chosen = company.release_readings.get((company.ticker, earlier.fiscal_quarter))
-    split = was_split(
-        company.prices,
-        eastern_date(earlier.announced_at),
-        eastern_date(announcement.announced_at),
-    )
-    return pair_basis(
-        *pair,
-        release,
-        chosen.reading if chosen is not None and chosen.counts else None,
-        may_be_split=split is not False,
-    )
 
 
 def _secondary_return(
@@ -1042,8 +1019,8 @@ def _notes(calls: list[MeasuredCall]) -> list[str]:
         f"Measured at {MAIN_HORIZON} days but not at {SECONDARY_HORIZON}: "
         f"{_counts(not_at_secondary)}.",
         *_eps_condition_notes(calls),
-        "Uncertain EPS: the release does not say whether a figure of its own is GAAP or non-GAAP, "
-        "so that is the model's word alone: "
+        "The release does not say whether an EPS figure of its own is GAAP or non-GAAP, so that is "
+        "the model's word alone: "
         f"{_known_calls_with(calls, lambda call: call.has_unstated_eps)}.",
         "The source changed its EPS result after the call was read. The Check with the analysts' "
         "estimate uses the new one, and so does the start of the reaction: "
@@ -1381,9 +1358,7 @@ def _check_notes(checks: Sequence[CheckResult], measured: Sequence[CallResult]) 
                 f"Check {name}: {found.used} of its {found.calls} calls used the source's EPS and "
                 "estimate; in the others the two are not shown to be on the Company's non-GAAP "
                 "basis, so the EPS condition is not known and does not warn. The rule was fixed on "
-                f"{ESTIMATE_CHECK_SINCE}. It replaces the Check with the EPS from the release, "
-                "which was withdrawn: that set the Company's non-GAAP figure against an estimate "
-                "that may be on another basis."
+                f"{ESTIMATE_CHECK_SINCE}."
             )
     return notes
 

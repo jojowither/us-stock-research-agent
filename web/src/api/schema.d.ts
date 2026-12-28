@@ -214,8 +214,12 @@ export interface components {
             relative_beta_adjusted: number | null;
             /** Signals */
             signals: components["schemas"]["SignalSeen"][];
-            /** @description Null when no estimate is stored. */
+            /** @description The first of the published numbers: the Company's own EPS against the outlook it gave one quarter before. */
+            eps_condition: components["schemas"]["EpsCondition"];
+            /** @description For the Check with the analysts' estimate alone; null unless both are stored. */
             eps: components["schemas"]["StoredEps"] | null;
+            /** @description Whether the two of `eps` are on one basis, as the Company's own releases show it. The Check uses them only when `same`; null without `eps`. */
+            eps_pair_basis: components["schemas"]["PairBasis"] | null;
             release_guidance: components["schemas"]["Guidance"];
             /** @description `release_guidance`, with a New-Period Outlook told from none at all. */
             outlook: components["schemas"]["OutlookState"];
@@ -227,13 +231,6 @@ export interface components {
             /** @description Why the two are not compared although both are known. */
             next_quarter_not_compared?: components["schemas"]["NotCompared"] | null;
             /**
-             * Release Eps
-             * @description The Company's own EPS, non-GAAP or else GAAP; null when not known.
-             */
-            release_eps: string | null;
-            /** @description Which of the two `release_eps` is: `gaap` or `non_gaap`. */
-            release_eps_basis?: components["schemas"]["EpsBasis"] | null;
-            /**
              * Reaction
              * @description The share's Price Change from the last close before the announcement to the entry day's close, in percent.
              */
@@ -244,10 +241,15 @@ export interface components {
             caution_score: number;
             /** Avoided By */
             avoided_by: components["schemas"]["Rule"][];
+            /**
+             * Avoided By Old Definition
+             * @description Whether the published numbers avoided the call by their definition up to 2026-12-28, with the source's EPS below its estimate as the EPS condition. Null for a call announced after that day.
+             */
+            avoided_by_old_definition: boolean | null;
             /** Avoided With New Period Outlook */
             avoided_with_new_period_outlook: boolean | null;
-            /** Avoided With Release Eps */
-            avoided_with_release_eps: boolean | null;
+            /** Avoided With Analysts Estimate */
+            avoided_with_analysts_estimate: boolean;
             /**
              * Read At
              * Format: date-time
@@ -335,7 +337,7 @@ export interface components {
          *     after a first result had been seen (ADR 0008), so none of them replaces the main result.
          * @enum {string}
          */
-        Check: "reaction_only" | "without_announcing_peers" | "beta_adjusted" | "new_period_outlook" | "release_eps";
+        Check: "reaction_only" | "without_announcing_peers" | "beta_adjusted" | "new_period_outlook" | "analysts_estimate";
         /** CheckResult */
         CheckResult: {
             check: components["schemas"]["Check"];
@@ -505,7 +507,7 @@ export interface components {
             in_time: boolean | null;
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
-            /** @description What the Company reported against the outlook it gave one quarter before, for the reader only. Null when the call's announcement is not stored. */
+            /** @description What the Company reported against the outlook it gave one quarter before. It never enters the Caution Score; the published numbers of the validation use its EPS. Null when the call's announcement is not stored. */
             outlook_result: components["schemas"]["OutlookResult"] | null;
             /** @description Whether the two figures of `published.eps` are on one basis, told from the Company's own releases of this quarter and the one before. `same`: both are on its non-GAAP basis. `different`: one is and the other is not. `not_shown`: anything else, also when neither is. Only with `same` may the reported EPS be called above or below the estimate. Null without `published.eps`. */
             eps_pair_basis: components["schemas"]["PairBasis"] | null;
@@ -571,6 +573,39 @@ export interface components {
          * @enum {string}
          */
         EpsBasis: "gaap" | "non_gaap" | "both" | "neither" | "not_known";
+        /**
+         * EpsCondition
+         * @description The baseline's EPS condition: it warns when the Company's own EPS is below the low end of the
+         *     outlook it gave for the quarter, both from its own releases and on one basis.
+         */
+        EpsCondition: {
+            /** @description `non_gaap`, or `gaap` when the outlook gave no non-GAAP EPS; null without an EPS outlook. */
+            basis: components["schemas"]["EpsBasis"] | null;
+            /**
+             * Low
+             * @description The low end of the outlook, or its one figure.
+             */
+            low: string | null;
+            /** High */
+            high: string | null;
+            /**
+             * Reported
+             * @description On the same basis, from the quarter's release.
+             */
+            reported: string | null;
+            /** @description Only `below` warns; exactly on the low end is `within`. */
+            against: components["schemas"]["ResultAgainst"] | null;
+            /**
+             * Not Known
+             * @description Why the two are not compared, so that the condition does not warn; the reasons are those of the Outlook Result. `no_outlook`: no EPS outlook was found.
+             */
+            not_known: components["schemas"]["NoResult"] | components["schemas"]["NoResults"] | null;
+            /**
+             * Waits For
+             * @description The quarter whose release is stored and has no reading that counts yet, although the condition needs it.
+             */
+            waits_for: string | null;
+        };
         /** EstimatedCompany */
         EstimatedCompany: {
             /** Ticker */
@@ -1097,7 +1132,7 @@ export interface components {
             transcript_requests: components["schemas"]["TranscriptRequests"];
             published: components["schemas"]["PublishedNumbers"];
             release: components["schemas"]["ReleaseNumbers"];
-            /** @description What the Company reported against the outlook it gave one quarter before, for the reader only. Null when the call's announcement is not stored. */
+            /** @description What the Company reported against the outlook it gave one quarter before. It never enters the Caution Score; the published numbers of the validation use its EPS. Null when the call's announcement is not stored. */
             outlook_result: components["schemas"]["OutlookResult"] | null;
             /** @description Whether the two figures of `published.eps` are on one basis, told from the Company's own releases of this quarter and the one before. `same`: both are on its non-GAAP basis. `different`: one is and the other is not. `not_shown`: anything else, also when neither is. Only with `same` may the reported EPS be called above or below the estimate. Null without `published.eps`. */
             eps_pair_basis: components["schemas"]["PairBasis"] | null;
@@ -1170,8 +1205,8 @@ export interface components {
         OutlookItem: "revenue" | "margin" | "earnings" | "cash_flow" | "other";
         /**
          * OutlookResult
-         * @description What the Company reported against the outlook it gave one quarter before. It enters neither
-         *     the Caution Score nor the baseline.
+         * @description What the Company reported against the outlook it gave one quarter before. It never enters the
+         *     Caution Score; the validation's published numbers use its EPS.
          */
         OutlookResult: {
             /**
@@ -1538,10 +1573,16 @@ export interface components {
             in_time: number;
             /**
              * Waiting For Eps
-             * @description Measured calls that do not count yet: their EPS is not known, nor given up. A miss could still show that the published numbers avoid them.
+             * @description Measured calls that do not count yet: a release that their EPS condition needs is not read. It could still show that the published numbers avoid them. `waiting` names them.
              * @default 0
              */
             waiting_for_eps: number;
+            /**
+             * Waiting
+             * @description The calls of `waiting_for_eps`.
+             * @default []
+             */
+            waiting: components["schemas"]["WaitingCall"][];
             /**
              * Read Too Late
              * @description Measured calls that never count: they were read after the close of their fifth Trading Day, when the result could be seen, or their reading was taken over from the tables before the logs. They are in the main result.
@@ -1606,14 +1647,11 @@ export interface components {
         Standing: "counts" | "older_format" | "other_model" | "other_instructions" | "release_replaced" | "missed_a_text" | "held_transcript" | "held_previous_transcript";
         /**
          * StoredEps
-         * @description The outside source's figures for one quarter.
+         * @description The outside source's figures for one quarter. It does not say on which basis they are.
          */
         StoredEps: {
-            /**
-             * Reported
-             * @description Null when the source gives only the estimate: the baseline then has no EPS.
-             */
-            reported: string | null;
+            /** Reported */
+            reported: string;
             /** Estimated */
             estimated: string;
         };
@@ -1727,6 +1765,21 @@ export interface components {
              * @description Of the Validation Group, by week, then industry; only weeks with an announcement. Null: the report does not have it.
              */
             coverage?: components["schemas"]["Coverage"][] | null;
+        };
+        /**
+         * WaitingCall
+         * @description A measured call that the stopping rule cannot use yet.
+         */
+        WaitingCall: {
+            /** Ticker */
+            ticker: string;
+            /** Fiscal Quarter */
+            fiscal_quarter: string;
+            /**
+             * Release Of
+             * @description The quarter whose stored Earnings Release has no reading that counts yet.
+             */
+            release_of: string;
         };
         /**
          * Weeks

@@ -1876,7 +1876,7 @@ def test_the_notes_count_each_reason_and_name_the_calls(conn, capsys):
     [check] = [note for note in notes if note.startswith("Check Analysts' estimate: ")]
     assert "1 of its 5 calls used the source's EPS and estimate" in check
     assert "The rule was fixed on 2026-12-28." in check
-    assert "the EPS from the release, which was withdrawn" in check
+    assert "EPS from the release" not in check
     assert all(note in capsys.readouterr().out for note in (check,))
 
 
@@ -1914,7 +1914,10 @@ def test_the_notes_say_how_much_the_new_period_check_tested(conn):
     ) in report.notes
 
 
-def test_the_notes_name_the_calls_whose_eps_is_uncertain(conn):
+UNSTATED_BASIS = "The release does not say whether an EPS figure of its own is GAAP or non-GAAP"
+
+
+def test_the_notes_name_the_calls_whose_release_does_not_state_its_eps_basis(conn):
     market = Market(conn, last=date(2026, 5, 12))
     for ticker in ("NVDA", "AMD", "TXN", "INTC"):
         market.announce(ticker, MONDAYS[0], eps=None)
@@ -1932,7 +1935,7 @@ def test_the_notes_name_the_calls_whose_eps_is_uncertain(conn):
 
     assert validation.main([]) == 0
 
-    [not_stated] = [note for note in latest_report(conn).notes if note.startswith("Uncertain EPS")]
+    [not_stated] = [note for note in latest_report(conn).notes if note.startswith(UNSTATED_BASIS)]
     # NVDA's and AMD's releases never say non-GAAP, yet a non-GAAP figure was read in them.
     assert not_stated.endswith(": 3 of 4 (AMD 2026Q2, INTC 2026Q2, NVDA 2026Q2).")
 
@@ -2539,7 +2542,7 @@ def test_a_trading_cost_is_not_known_with_a_doubtful_price_among_its_days(conn):
     assert costs["NVDA"] is not None
 
 
-def test_uncertain_eps_is_not_known_without_a_release_reading(conn):
+def test_an_unstated_eps_basis_is_not_known_without_a_release_reading(conn):
     market = Market(conn, last=date(2026, 5, 12))
     for ticker in ("NVDA", "AMD"):
         market.announce(ticker, MONDAYS[0], eps=None)
@@ -2547,14 +2550,14 @@ def test_uncertain_eps_is_not_known_without_a_release_reading(conn):
 
     assert validation.main([]) == 0
 
-    [uncertain] = [n for n in latest_report(conn).notes if n.startswith("Uncertain EPS: ")]
-    assert uncertain.endswith(": not known, as no call has a current Release Reading.")
+    [not_stated] = [n for n in latest_report(conn).notes if n.startswith(UNSTATED_BASIS)]
+    assert not_stated.endswith(": not known, as no call has a current Release Reading.")
 
     market.read_release("NVDA", own_eps("0.70", "1.20"))
     assert validation.main([]) == 0
 
-    [uncertain] = [n for n in latest_report(conn).notes if n.startswith("Uncertain EPS: ")]
-    assert uncertain.endswith(
+    [not_stated] = [n for n in latest_report(conn).notes if n.startswith(UNSTATED_BASIS)]
+    assert not_stated.endswith(
         ": 1 of 1 (NVDA 2026Q2), and not known for 1 without a current Release Reading."
     )
 

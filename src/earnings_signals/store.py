@@ -667,19 +667,6 @@ def eps_complete_since(conn: psycopg.Connection, ticker: str) -> dict[date, date
     return {period_end: since for period_end, since in rows if since is not None}
 
 
-def eps_answers(conn: psycopg.Connection, ticker: str) -> list[datetime]:
-    """When the source answered a request for the Company's EPS results, "it has none" included;
-    oldest first."""
-    rows = conn.execute(
-        """
-        SELECT s.asked_at FROM earnings.source_requests s JOIN companies c USING (cik)
-        WHERE c.ticker = %s AND s.item = %s AND s.answered ORDER BY s.asked_at
-        """,
-        (ticker, EPS_ITEM),
-    ).fetchall()
-    return [asked_at for (asked_at,) in rows]
-
-
 def save_reading(
     conn: psycopg.Connection, cik: int, reading: CallReading, read_at: datetime
 ) -> None:

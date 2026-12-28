@@ -129,8 +129,12 @@ The baseline the Call Signals must improve on. It avoids a call when two of thre
 _Avoid_: Fundamentals, consensus miss
 
 **EPS Pair**:
-The reported EPS and the analysts' estimate that the outside source gives for one quarter, without saying on which basis each is. They are on one basis only when the Company's own two releases show both to be on its non-GAAP one; otherwise neither a beat nor a miss can be told from them.
+The reported EPS and the analysts' estimate that the outside source gives for one quarter, without saying on which basis each is.
 _Avoid_: Surprise, beat, miss
+
+**EPS Pair Basis**:
+Whether the reported EPS and its estimate are shown, by the Company's own releases of the quarter and the one before, to be on its non-GAAP basis: same, different (one is, the other is not) or not shown. Only with same can the EPS be called above or below the estimate.
+_Avoid_: Uncertain, wrong EPS
 
 **Caution Score**:
 The fixed sum of weights of a Call Reading's signals that are New in the Call. A Company is Flagged when it reaches the threshold.
@@ -203,10 +207,6 @@ _Avoid_: Overnight return, jump, slippage
 **Trading Cost**:
 The estimated cost, in percent, of buying and later selling one share position, from the share's volatility and trading volume. An assumption, not a measurement.
 _Avoid_: Commission, fee, slippage (each is only a part)
-
-**Uncertain EPS**:
-A reported EPS from the outside source that is neither the GAAP nor the non-GAAP figure of the Company's own Earnings Release, or a figure of that release that only the model calls GAAP or non-GAAP. It is marked where it is shown, and the second kind is counted in the Validation Report; no result changes.
-_Avoid_: Wrong EPS
 
 **Validation Report**:
 The stored result of one validation: whether avoiding Flagged calls improved on the published numbers alone, with what was left out and what was not corrected for.

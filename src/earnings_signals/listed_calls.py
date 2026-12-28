@@ -56,8 +56,9 @@ READ_AT = (
 )
 
 OUTLOOK_RESULT = (
-    "What the Company reported against the outlook it gave one quarter before, for the reader "
-    "only. Null when the call's announcement is not stored."
+    "What the Company reported against the outlook it gave one quarter before. It never "
+    "enters the Caution Score; the published numbers of the validation use its EPS. Null when "
+    "the call's announcement is not stored."
 )
 
 EPS_PAIR_BASIS = (
