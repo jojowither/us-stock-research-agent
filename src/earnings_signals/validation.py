@@ -836,6 +836,7 @@ def build_report(
             announced=len(judged),
             in_time=sum(call.in_time for call in judged),
             comparisons=comparisons,
+            eps_condition_fixed_on=EPS_CONDITION_SINCE,
             today=eastern_date(created_at),
             made=made,
         )
@@ -1500,10 +1501,15 @@ def _card_lines(card: SignalCard | None) -> list[str]:
         if card.decision in (Decision.NOT_YET, Decision.DUE)
         else "it decides nothing now"
     )
+    eps_condition = (
+        ""
+        if card.eps_condition_fixed_on is None
+        else f", its EPS condition on {card.eps_condition_fixed_on}"
+    )
     return [
         *lines,
-        f"- Definition fixed on {card.fixed_on}. Comparisons in this report: {card.comparisons} "
-        "intervals.",
+        f"- Definition fixed on {card.fixed_on}{eps_condition}. Comparisons in this report: "
+        f"{card.comparisons} intervals.",
         f"- In Time: {card.in_time} of {card.announced} announced calls.",
         f"- Newly avoided: {increment.flagged} of the {card.needed} calls needed. Not In Time "
         f"among them, and counted all the same: {increment.flagged_not_in_time}. Overlap: "

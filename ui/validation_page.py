@@ -124,6 +124,8 @@ class SignalCard:
     """When the score is judged, and how far that is."""
 
     fixed_on: str
+    # None in a report made before the EPS condition was changed.
+    eps_condition_fixed_on: str | None
     # None while the rule is a proposal.
     confirmed_on: str | None
     counted_after: str
@@ -272,6 +274,7 @@ def parse_card(body: dict[str, Any] | None) -> SignalCard | None:
         raise ValueError("a signal card without its increment")
     return SignalCard(
         fixed_on=str(body["fixed_on"]),
+        eps_condition_fixed_on=body.get("eps_condition_fixed_on"),
         confirmed_on=body["confirmed_on"],
         counted_after=str(body["counted_after"]),
         comparisons=int(body["comparisons"]),
@@ -698,10 +701,15 @@ def show_card(card: SignalCard | None) -> None:
     if card.known_at_confirmation is not None:
         weaker = ", which weakens the test" if card.known_at_confirmation else ""
         confirmed += f" (newly avoided calls known by then: {card.known_at_confirmation}{weaker})"
+    eps_condition = (
+        ""
+        if card.eps_condition_fixed_on is None
+        else f", its EPS condition on {card.eps_condition_fixed_on}"
+    )
     waiting = f": {', '.join(card.waiting)}" if card.waiting else ""
     lines = [
-        f"**Definition fixed on:** {card.fixed_on}{confirmed}. Only calls announced after "
-        f"{card.counted_after} count here",
+        f"**Definition fixed on:** {card.fixed_on}{confirmed}{eps_condition}. Only calls "
+        f"announced after {card.counted_after} count here",
         f"**Comparisons in this report:** {card.comparisons} intervals. The more there are, the "
         "more likely one of them leaves out zero by chance",
         f"**Read in time:** {card.in_time} of {card.announced} announced calls",

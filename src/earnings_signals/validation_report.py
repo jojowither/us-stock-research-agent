@@ -274,6 +274,11 @@ class SignalCard(BaseModel):
     after `counted_after` are in any figure here."""
 
     fixed_on: date = Field(description="When the increment and the rule were written down.")
+    eps_condition_fixed_on: date | None = Field(
+        default=None,
+        description="When the EPS condition of the published numbers got its present definition. "
+        "Null in a report made before it was changed.",
+    )
     confirmed_on: date | None = Field(
         description="When the developer confirmed the rule. Null: it is still a proposal."
     )

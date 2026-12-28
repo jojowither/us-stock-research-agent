@@ -1098,6 +1098,9 @@ def test_the_calls_seen_before_the_rule_are_in_the_increment_and_not_on_the_card
         "- All measured calls: +4.17, 95% interval +4.17 to +4.17 (10 flagged (weeks: 5), 5 not "
         "flagged, overlap 0)"
     ) in printed
+    assert (
+        "- Definition fixed on 2026-12-25, its EPS condition on 2026-12-28. Comparisons in"
+    ) in printed
     assert "- Newly avoided: 0 of the 20 calls needed. Not In Time among them" in printed
     assert "- Increment (interim, no decision): 0 flagged" in printed
     assert "Not passing means no evidence, not proof of no effect" in printed

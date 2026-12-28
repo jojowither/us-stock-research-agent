@@ -83,6 +83,7 @@ def signal_card(
     announced: int,
     in_time: int,
     comparisons: int,
+    eps_condition_fixed_on: date,
     today: date,
     made: DecisionMade | None,
 ) -> SignalCard:
@@ -114,6 +115,7 @@ def signal_card(
         decision, due_since = Decision.NOT_YET, None
     return SignalCard(
         fixed_on=FIXED_ON,
+        eps_condition_fixed_on=eps_condition_fixed_on,
         confirmed_on=CONFIRMED_ON,
         known_at_confirmation=known_at_confirmation,
         counted_after=COUNTED_AFTER,

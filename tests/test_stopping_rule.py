@@ -266,6 +266,7 @@ def card_of(
         announced=100,
         in_time=50,
         comparisons=9,
+        eps_condition_fixed_on=date(2026, 12, 28),
         today=today,
         made=made,
     )

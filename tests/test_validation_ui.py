@@ -90,6 +90,7 @@ def increment(value=None, low=None, high=None, **changes) -> dict:
 def card(**changes) -> dict:
     return {
         "fixed_on": "2026-12-25",
+        "eps_condition_fixed_on": "2026-12-28",
         "confirmed_on": None,
         "counted_after": "2026-12-25",
         "comparisons": 27,
@@ -136,6 +137,9 @@ def test_the_increment_and_the_signal_card_are_on_the_page(api):
     assert "Announced after 2026-12-25: in this sample the signals found laggards" in shown
     assert "No decision yet: 12 of the 20 calls it needs." in shown
     assert "Not in time, but counted all the same: 3" in shown
+    assert (
+        "**Definition fixed on:** 2026-12-25, its EPS condition on 2026-12-28. Only calls"
+    ) in shown
     assert "**Comparisons in this report:** 27 intervals" in shown
     assert "**Read in time:** 9 of 40 announced calls" in shown
     assert "**Overlap:** 2" in shown

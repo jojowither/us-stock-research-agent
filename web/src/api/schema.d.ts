@@ -1542,6 +1542,11 @@ export interface components {
              */
             fixed_on: string;
             /**
+             * Eps Condition Fixed On
+             * @description When the EPS condition of the published numbers got its present definition. Null in a report made before it was changed.
+             */
+            eps_condition_fixed_on?: string | null;
+            /**
              * Confirmed On
              * @description When the developer confirmed the rule. Null: it is still a proposal.
              */
