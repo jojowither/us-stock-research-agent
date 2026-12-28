@@ -647,8 +647,9 @@ def _fetch(conn: psycopg.Connection, source: _AlphaVantage, item: _Item, now: da
             if held is not None:
                 return _Outcome.HELD
             return _Outcome.TRANSCRIPT if transcript.turns else _Outcome.NO_TRANSCRIPT
-        results = source.eps_results(ticker)
+        results, answer = source.eps_results(ticker)
         with _storing(), conn.transaction():
+            store.keep_eps_answer(conn, cik, answer, now)
             # An answer without any must not erase the stored ones.
             if results:
                 store.save_eps_results(conn, cik, results, now)
@@ -729,12 +730,13 @@ class _AlphaVantage:
         ]
         return Transcript(ticker=ticker, fiscal_quarter=quarter, turns=turns)
 
-    def eps_results(self, ticker: str) -> list[EpsResult]:
-        """The Company's EPS results; empty when the source has none."""
+    def eps_results(self, ticker: str) -> tuple[list[EpsResult], object]:
+        """The Company's EPS results, empty when the source has none, and its whole answer without
+        the key, should it ever repeat it."""
         body = self._get(function="EARNINGS", symbol=ticker)
         # An unknown symbol's answer is an empty object.
         if body == {}:
-            return []
+            return [], body
         try:
             answer = _SourceEarnings.model_validate(body)
             results = [
@@ -754,7 +756,7 @@ class _AlphaVantage:
             raise Failure("Alpha Vantage sent EPS results Ingestion cannot read") from None
         if answer.symbol != ticker:
             raise Failure("Alpha Vantage answered with another Company's EPS results")
-        return results
+        return results, json.loads(json.dumps(body).replace(self.key, "***"))
 
     def _get(self, **params: str) -> object:
         if self.last is not None:

@@ -140,7 +140,8 @@ CREATE TABLE IF NOT EXISTS earnings.blind_answers (
 
 -- Every value a source ever gave for a transcript, an announcement or an EPS result: one that
 -- changed adds a row, the same one again adds nothing. Filled by triggers, so that nothing that
--- writes to the three tables can forget it.
+-- writes to the three tables can forget it. Under 'eps_answers' stand the EPS source's whole answers
+-- besides: they have no table, and store.keep_eps_answer adds them by the same rule.
 CREATE TABLE IF NOT EXISTS earnings.source_history (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source text NOT NULL,

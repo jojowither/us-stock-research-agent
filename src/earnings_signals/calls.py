@@ -1,9 +1,10 @@
 """An Earnings Call and the published numbers around it: what Ingestion stores and the
 reading and the validation use."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -91,6 +92,28 @@ class EpsResult(BaseModel):
 class EpsAgainstEstimate(BaseModel):
     reported: Decimal
     estimated: Decimal
+
+
+# Longer than two quarters, so one report the source lacks is no gap. Set on 2026-12-28: S was
+# Sprint's ticker until 2020 and is SentinelOne's now.
+MAX_DAYS_BETWEEN_REPORTS = 200
+
+
+def present_company_since(reported: Iterable[date]) -> date | None:
+    """The first of a ticker's report days that is the present Company's: the one after the last
+    gap of more than MAX_DAYS_BETWEEN_REPORTS. A source files the results of a Company that had the
+    ticker before under it too. None without any."""
+    days = sorted(reported)
+    after_gaps = [
+        day for before, day in pairwise(days) if (day - before).days > MAX_DAYS_BETWEEN_REPORTS
+    ]
+    return after_gaps[-1] if after_gaps else min(days, default=None)
+
+
+def of_present_company(results: Sequence[EpsResult]) -> list[EpsResult]:
+    """One ticker's results without those of a Company that had it before."""
+    since = present_company_since(result.reported_on for result in results)
+    return [result for result in results if since is not None and result.reported_on >= since]
 
 
 # A source dates a report by its own clock, so it can be a day or two off the SEC's.

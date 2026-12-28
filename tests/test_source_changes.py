@@ -131,3 +131,15 @@ def test_a_listing_waits_for_a_change_about_to_be_committed(two_results):
         slow.commit()
 
         assert periods(listing.result(timeout=10)) == ["NVDA quarter to 2026-03-30"]
+
+
+def test_results_of_an_earlier_company_that_are_no_longer_stored_are_no_change(two_results):
+    with psycopg.connect(two_results) as conn:
+        conn.execute(
+            "INSERT INTO earnings.eps_results (cik, period_end, reported_on, reported_eps)"
+            " VALUES (1, '2019-12-31', '2020-01-30', 5)"
+        )
+        store.save_listed_changes(conn, store.history_end(conn))
+        conn.execute("DELETE FROM earnings.eps_results WHERE period_end <> '2026-03-30'")
+
+    assert periods(list_changes(two_results)) == ["NVDA quarter to 2026-03-31"]

@@ -618,6 +618,23 @@ def test_eps_that_got_no_answer_is_asked_for_on_the_next_run(nvidia, run, source
     assert source.asked == ["NVDA EPS"]
 
 
+def test_the_whole_eps_answer_is_kept_without_the_key(nvidia, run, source):
+    quarter = quarter_ended("2026-10-31", "2026-11-17", eps="None")
+    answers = [
+        {"symbol": "NVDA", "note": f"apikey={KEY}", "quarterlyEarnings": [quarter]},
+        {},
+    ]
+    for week, answer in enumerate(answers):
+        source.answers["NVDA EPS"] = httpx.Response(200, json=answer)
+        assert run("NVDA", now=NEWEST + timedelta(days=7 * week, hours=1)) == 0
+
+    with psycopg.connect(nvidia) as conn:
+        rows = conn.execute(
+            "SELECT value FROM earnings.source_history WHERE source = 'eps_answers' ORDER BY id"
+        ).fetchall()
+    assert [value for (value,) in rows] == [answers[0] | {"note": "apikey=***"}, {}]
+
+
 @pytest.mark.parametrize("body", [{}, {"symbol": "NVDA", "quarterlyEarnings": []}])
 def test_no_eps_results_in_the_source_is_a_note_that_keeps_the_stored_ones(
     nvidia, run, source, capsys, eps_result, body

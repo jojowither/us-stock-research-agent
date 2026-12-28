@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from earnings_signals.calls import eastern_date, matching_result
+from earnings_signals.calls import eastern_date, matching_result, of_present_company
 
 
 def test_a_moments_date_is_the_one_in_new_york():
@@ -55,3 +55,25 @@ def test_a_module_can_be_imported_first(module):
     """Other tests import `store` before them, which would hide a circular import."""
     command = [sys.executable, "-c", f"import earnings_signals.{module}"]
     assert subprocess.run(command, capture_output=True, text=True).stderr == ""
+
+
+def reported_on(eps_result, *days: date) -> list:
+    return [eps_result.model_copy(update={"period_end": d, "reported_on": d}) for d in days]
+
+
+@pytest.mark.parametrize(("days", "kept"), [(200, 3), (201, 2)])
+def test_results_before_a_gap_of_more_than_200_days_are_another_companys(eps_result, days, kept):
+    first = date(2020, 4, 30)
+    after = first + timedelta(days=days)
+    results = reported_on(eps_result, first, after, after + timedelta(days=91))
+
+    assert of_present_company(results) == results[-kept:]
+
+
+def test_only_what_follows_the_last_gap_counts_whatever_the_order(eps_result):
+    results = reported_on(
+        eps_result, date(2026, 5, 1), date(2018, 5, 1), date(2026, 2, 1), date(2022, 5, 1)
+    )
+
+    assert of_present_company(results) == [results[0], results[2]]
+    assert of_present_company([]) == []
