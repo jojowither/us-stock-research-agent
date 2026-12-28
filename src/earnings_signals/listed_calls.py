@@ -63,8 +63,9 @@ OUTLOOK_RESULT = (
 EPS_PAIR_BASIS = (
     "Whether the two figures of `published.eps` are on one basis, told from the Company's own "
     "releases of this quarter and the one before. `same`: both are on its non-GAAP basis. "
-    "`different`: one is and the other is not. `not_shown`: neither can be shown. Only with `same` "
-    "may the reported EPS be called above or below the estimate. Null without `published.eps`."
+    "`different`: one is and the other is not. `not_shown`: anything else, also when neither is. "
+    "Only with `same` may the reported EPS be called above or below the estimate. Null without "
+    "`published.eps`."
 )
 
 
