@@ -362,3 +362,13 @@ def test_a_filter_without_results_keeps_the_chosen_company(api):
     page.date_input[0].set_value(None).run()
 
     assert page.selectbox[1].value == "NVDA"
+
+
+def test_an_unread_calls_figures_on_different_bases_are_not_compared(api):
+    api.serve("/signals/calls", listing(unread(eps_pair_basis="different")))
+    api.serve("/signals/calls/AMD", [])
+
+    shown = words(open_page(SIGNALS))
+
+    assert "1.10; the estimate is 1.00. The two are on different bases" in shown
+    assert "above the estimate" not in shown
