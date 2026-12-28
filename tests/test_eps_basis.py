@@ -128,11 +128,18 @@ def test_without_a_figure_of_the_company_nothing_is_shown(
     assert found is PairBasis.NOT_SHOWN
 
 
-@pytest.mark.parametrize(
-    "before",
-    [release("2027Q1"), release("2027Q2", ticker="AMD")],
-    ids=["another quarter", "another Company"],
-)
-def test_releases_that_do_not_follow_each_other_are_refused(before: ReleaseReading):
+def test_releases_that_do_not_follow_each_other_are_refused():
     with pytest.raises(ValueError, match="is not the quarter before"):
-        pair_basis(Decimal(1), Decimal(1), reported("1", "1"), before, may_be_split=False)
+        pair_basis(
+            Decimal(1), Decimal(1), reported("1", "1"), release("2027Q1"), may_be_split=False
+        )
+
+
+def test_a_reading_made_under_the_companys_old_ticker_still_shows_the_basis():
+    before = outlook("2.00", "2.00").model_copy(update={"ticker": "OLD"})
+
+    found = pair_basis(
+        Decimal("2.00"), Decimal("2.00"), reported("1.20", "2.00"), before, may_be_split=False
+    )
+
+    assert found is PairBasis.SAME

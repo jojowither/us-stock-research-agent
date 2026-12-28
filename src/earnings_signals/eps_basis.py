@@ -43,13 +43,11 @@ def pair_basis(
     before, which gives the outlook. `may_be_split` is true when the shares were split between the
     two, and when that is not known. Raises ValueError for readings that do not follow each other.
     """
-    if release and earlier:
-        follows = earlier.fiscal_quarter == previous_quarter(release.fiscal_quarter)
-        if earlier.ticker != release.ticker or not follows:
-            raise ValueError(
-                f"{earlier.ticker} {earlier.fiscal_quarter} is not the quarter before "
-                f"{release.ticker} {release.fiscal_quarter}"
-            )
+    # Not the tickers: a reading keeps the one its Company had then.
+    if release and earlier and earlier.fiscal_quarter != previous_quarter(release.fiscal_quarter):
+        raise ValueError(
+            f"{earlier.fiscal_quarter} is not the quarter before {release.fiscal_quarter}"
+        )
     reported_is = _reported_is_non_gaap(reported, release)
     outlook = earlier.next_quarter.eps_non_gaap if earlier and earlier.next_quarter else None
     estimated_is = (
