@@ -17,11 +17,13 @@ from earnings_signals.call_state import (
 )
 from earnings_signals.calls import (
     Announcement,
+    EpsAgainstEstimate,
     FiscalQuarter,
     eastern_date,
     next_quarter,
     previous_quarter,
 )
+from earnings_signals.eps_basis import PairBasis, pair_basis
 from earnings_signals.groups import Group, group_of, industry_of
 from earnings_signals.held_transcript import WHAT, WHY, Doubt, HoldReason
 from earnings_signals.outlook_result import OutlookResult, outlook_result
@@ -56,6 +58,13 @@ READ_AT = (
 OUTLOOK_RESULT = (
     "What the Company reported against the outlook it gave one quarter before, for the reader "
     "only. Null when the call's announcement is not stored."
+)
+
+EPS_PAIR_BASIS = (
+    "Whether the two figures of `published.eps` are on one basis, told from the Company's own "
+    "releases of this quarter and the one before. `same`: both are on its non-GAAP basis. "
+    "`different`: one is and the other is not. `not_shown`: neither can be shown. Only with `same` "
+    "may the reported EPS be called above or below the estimate. Null without `published.eps`."
 )
 
 
@@ -148,6 +157,7 @@ class CompanyCall(ReadCall):
     published: PublishedNumbers
     release: ReleaseNumbers
     outlook_result: OutlookResult | None = Field(description=OUTLOOK_RESULT)
+    eps_pair_basis: PairBasis | None = Field(description=EPS_PAIR_BASIS)
 
 
 class ListedCall(BaseModel):
@@ -206,6 +216,7 @@ class ListedCall(BaseModel):
     published: PublishedNumbers
     release: ReleaseNumbers
     outlook_result: OutlookResult | None = Field(description=OUTLOOK_RESULT)
+    eps_pair_basis: PairBasis | None = Field(description=EPS_PAIR_BASIS)
 
 
 @dataclass(frozen=True)
@@ -352,6 +363,7 @@ def listed_calls(
                     quarter, None if chosen is None else chosen.reading, published
                 ),
                 outlook_result=company.outlook_result(quarter),
+                eps_pair_basis=company.eps_pair_basis(quarter, published.eps),
             )
         )
     return sorted(listed, key=_rank)
@@ -426,15 +438,34 @@ class StoredCompany:
             # A quarter dated by its 10-Q or 10-K is stored with an empty release.
             before_is_stored=announced_before is not None
             and bool(announced_before.release_text.strip()),
-            was_split=None
-            if announced_before is None
-            else was_split(
-                self.prices,
-                eastern_date(announced_before.announced_at),
-                eastern_date(announced.announced_at),
-            ),
+            was_split=self._was_split_before(quarter),
             before_is_outdated=self._is_outdated(before),
             now_is_outdated=self._is_outdated(quarter),
+        )
+
+    def eps_pair_basis(
+        self, quarter: FiscalQuarter, eps: EpsAgainstEstimate | None
+    ) -> PairBasis | None:
+        """Whether the source's two figures for the quarter are on one basis; None without them."""
+        if eps is None:
+            return None
+        return pair_basis(
+            eps.reported,
+            eps.estimated,
+            self._release_reading(quarter),
+            self._release_reading(previous_quarter(quarter)),
+            may_be_split=self._was_split_before(quarter) is not False,
+        )
+
+    def _was_split_before(self, quarter: FiscalQuarter) -> bool | None:
+        """Whether the shares were split since the announcement of the quarter before; None when
+        that is not known."""
+        announced = self.announcement(quarter)
+        before = self.announcement(previous_quarter(quarter))
+        if announced is None or before is None:
+            return None
+        return was_split(
+            self.prices, eastern_date(before.announced_at), eastern_date(announced.announced_at)
         )
 
     def _release_reading(self, quarter: FiscalQuarter) -> ReleaseReading | None:

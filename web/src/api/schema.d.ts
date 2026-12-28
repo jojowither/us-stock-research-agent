@@ -507,6 +507,8 @@ export interface components {
             release: components["schemas"]["ReleaseNumbers"];
             /** @description What the Company reported against the outlook it gave one quarter before, for the reader only. Null when the call's announcement is not stored. */
             outlook_result: components["schemas"]["OutlookResult"] | null;
+            /** @description Whether the two figures of `published.eps` are on one basis, told from the Company's own releases of this quarter and the one before. `same`: both are on its non-GAAP basis. `different`: one is and the other is not. `not_shown`: neither can be shown. Only with `same` may the reported EPS be called above or below the estimate. Null without `published.eps`. */
+            eps_pair_basis: components["schemas"]["PairBasis"] | null;
         };
         /** @enum {string} */
         ComparedFigure: "revenue" | "eps_gaap" | "eps_non_gaap";
@@ -1097,6 +1099,8 @@ export interface components {
             release: components["schemas"]["ReleaseNumbers"];
             /** @description What the Company reported against the outlook it gave one quarter before, for the reader only. Null when the call's announcement is not stored. */
             outlook_result: components["schemas"]["OutlookResult"] | null;
+            /** @description Whether the two figures of `published.eps` are on one basis, told from the Company's own releases of this quarter and the one before. `same`: both are on its non-GAAP basis. `different`: one is and the other is not. `not_shown`: neither can be shown. Only with `same` may the reported EPS be called above or below the estimate. Null without `published.eps`. */
+            eps_pair_basis: components["schemas"]["PairBasis"] | null;
         };
         /**
          * NewExpectation
@@ -1189,6 +1193,12 @@ export interface components {
          * @enum {string}
          */
         OutlookState: "raised" | "maintained" | "lowered" | "new_period" | "none" | "not_known";
+        /**
+         * PairBasis
+         * @description What the Company's releases show about a reported EPS and its estimate.
+         * @enum {string}
+         */
+        PairBasis: "same" | "different" | "not_shown";
         /**
          * PastReaction
          * @description How the share moved on one earlier announcement.

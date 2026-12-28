@@ -183,6 +183,7 @@ test("without the log the page still stands and says what is missing", async () 
 });
 
 const came: ListedCall = listedCall({
+  eps_pair_basis: "same",
   published: {
     reported_earlier: false,
     eps: { reported: "0.12", estimated: "0.10" },
@@ -217,7 +218,7 @@ test("after the call the entry that counts stands beside what came, without a ve
     [
       "Results",
       "Above its outlook",
-      "Against its own outlook: Revenue above, GAAP EPS withinRevenue USD 43 millionEPS 0.12, above the estimate of 0.10, both from Alpha Vantage",
+      "Against its own outlook: Revenue above, GAAP EPS withinRevenue USD 43 millionEPS 0.12, above the estimate of 0.10, both from Alpha VantageBoth are on the company’s non-GAAP basis.",
     ],
     [
       "New outlook",
@@ -230,6 +231,15 @@ test("after the call the entry that counts stands beside what came, without a ve
   expect(within(story).getByText("1 entry that does not count")).toBeTruthy();
   expect(story.textContent).not.toMatch(/\b(right|wrong|correct|hit|buy|sell)\b/i);
   expect(within(story).getByRole("link").getAttribute("href")).toContain("quarter=2026Q4");
+});
+
+test("what came never calls the EPS above or below an estimate on another basis", async () => {
+  await open([past({ call: { ...came, eps_pair_basis: "different" } })], []);
+  const story = await screen.findByRole("article", { name: `${KESTREL}, 2026Q4` });
+  expect(cells(story)[0]?.[2]).toContain(
+    "EPS 0.12, the estimate is 0.10, both from Alpha VantageThe two are on different bases, so they are not compared.",
+  );
+  expect(story.textContent).not.toMatch(/(above|below) the estimate/);
 });
 
 test("a call that left the page without a release keeps its entries in view", async () => {

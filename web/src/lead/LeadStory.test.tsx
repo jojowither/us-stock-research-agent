@@ -73,11 +73,13 @@ function companyCall(changes: Partial<CompanyCall> = {}): CompanyCall {
     published: nothingPublished,
     release: nothingReleased,
     outlook_result: nothingBefore,
+    eps_pair_basis: null,
     ...changes,
   };
 }
 
 const SOURCE = "Alpha Vantage";
+const ONE_BASIS = "Both are on the company’s non-GAAP basis.";
 const OWN_UNREAD = "The company’s own figures: not known, without a reading of its release";
 
 const slice = { height: 0.5, long_speech: false, new_warning: false };
@@ -290,7 +292,7 @@ test("an unread call says what it waits for, has no score and keeps its numbers"
   expect(text()).not.toContain("Caution score.");
   expect(number("Previous score")).toBe("1");
   expect(number("Earnings per share")).toBe(
-    `-0.12below the estimate of -0.10, both from ${SOURCE}${OWN_UNREAD}`,
+    `-0.12the estimate is -0.10, both from ${SOURCE}Whether the two are on one basis is not shown, so they are not compared.${OWN_UNREAD}`,
   );
   expect(number("Outlook in the release")).toBe(
     "not knownThere is no reading of a release for this call.",
@@ -341,13 +343,13 @@ test.each<[string, Partial<PublishedNumbers>, string, string]>([
     "as estimated",
     { eps: { reported: "0.10", estimated: "0.1" } },
     "Earnings per share",
-    `0.10as estimated, both from ${SOURCE}${OWN_UNREAD}`,
+    `0.10as estimated, both from ${SOURCE}${ONE_BASIS}${OWN_UNREAD}`,
   ],
   [
     "above",
     { eps: { reported: "0.2", estimated: "0.1" } },
     "Earnings per share",
-    `0.2above the estimate of 0.1, both from ${SOURCE}${OWN_UNREAD}`,
+    `0.2above the estimate of 0.1, both from ${SOURCE}${ONE_BASIS}${OWN_UNREAD}`,
   ],
   [
     "no close yet",
@@ -368,7 +370,7 @@ test.each<[string, Partial<PublishedNumbers>, string, string]>([
     "+2.00%not known against its peers, fewer than 5 peers with pricesOpening gap: none known for this releaseFrom the close of Tue 26 Jan 2027 to the close of Wed 27 Jan 2027The results were reported on an earlier day than the SEC accepted the release, so this may miss the first move.",
   ],
 ])("a number: %s", (_, changes, label, words) => {
-  show(listedCall({ published: { ...published, ...changes } }));
+  show(listedCall({ published: { ...published, ...changes }, eps_pair_basis: "same" }));
   expect(number(label)).toBe(words);
 });
 

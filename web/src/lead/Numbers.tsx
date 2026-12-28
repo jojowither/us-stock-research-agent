@@ -8,7 +8,13 @@ import { shorten } from "./Signals";
 export interface NumbersProps {
   call: Pick<
     ListedCall,
-    "announced_at" | "group" | "published" | "release" | "fiscal_quarter" | "outlook_result"
+    | "announced_at"
+    | "group"
+    | "published"
+    | "release"
+    | "fiscal_quarter"
+    | "outlook_result"
+    | "eps_pair_basis"
   >;
   isCallRead: boolean;
   /** The position the trading cost is for. */
@@ -27,7 +33,10 @@ export function Numbers({ call, isCallRead, positionUsd, previousScore }: Number
       <dl className="numbers">
         <Entry label="Outlook in the release" lines={outlookLines(release, { isCallRead })} />
         <Entry label="Result against the last outlook" lines={resultLines(call)} />
-        <Entry label="Earnings per share" lines={epsLines(published.eps, release)} />
+        <Entry
+          label="Earnings per share"
+          lines={epsLines(published.eps, release, call.eps_pair_basis)}
+        />
         <Entry label="Share’s reaction" lines={reaction(published, group)} />
         <Entry label="Deadline to be read in time" lines={deadline(published, now)} />
         <Entry

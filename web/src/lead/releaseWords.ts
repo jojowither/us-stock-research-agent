@@ -1,7 +1,7 @@
 /** What a Release Reading says, as lines for the reader. */
 
 import { epsRange, usd, usdRange } from "../amounts";
-import type { EpsAgainstEstimate, ReleaseNumbers } from "../api/api";
+import type { EpsAgainstEstimate, EpsPairBasis, ReleaseNumbers } from "../api/api";
 import { change, upperFirst } from "../words";
 
 /** A line that the reader should not pass over. */
@@ -191,13 +191,18 @@ export function outlookLines(
   ];
 }
 
+/** Whether the source's two figures are on one basis. As in ui/signals_page.py. */
+const PAIR: Record<EpsPairBasis, string> = {
+  same: "Both are on the company’s non-GAAP basis.",
+  different: "The two are on different bases, so they are not compared.",
+  not_shown: "Whether the two are on one basis is not shown, so they are not compared.",
+};
+
 const BASIS: Record<ReleaseNumbers["eps_basis"], Line> = {
   gaap: `${SOURCE}’s figure is the GAAP one.`,
   non_gaap: `${SOURCE}’s figure is the non-GAAP one.`,
   both: `${SOURCE}’s figure is the same as both.`,
-  neither: {
-    stressed: `${SOURCE}’s figure is not one of these, so it may not compare with the estimate.`,
-  },
+  neither: `${SOURCE}’s figure is not one of these.`,
   not_known: `Which of them ${SOURCE} gives is not known.`,
 };
 
@@ -212,14 +217,16 @@ function notStated({ eps_basis_not_stated: names }: ReleaseNumbers): Stressed[] 
   ];
 }
 
-/** The source's figure against its estimate, and the Company's own two beside it. */
+/** The source's figure beside its estimate, whether the two can be compared, and the Company's own
+ * two. */
 export function epsLines(
   eps: EpsAgainstEstimate | null | undefined,
   release: ReleaseNumbers,
+  pairBasis: EpsPairBasis | null | undefined,
 ): Line[] {
   const { eps_gaap, eps_non_gaap, eps_basis, refused, read_at, is_outdated } = release;
   const lines: Line[] = eps
-    ? againstEstimate(eps)
+    ? pairLines(eps, pairBasis)
     : [NOT_KNOWN, "No reported figure with an estimate is known for this announcement."];
   if (read_at == null) {
     const why = is_outdated ? outdatedReading("its release") : "without a reading of its release";
@@ -235,7 +242,25 @@ export function epsLines(
   ];
 }
 
-function againstEstimate({ reported, estimated }: EpsAgainstEstimate): Line[] {
+function pairLines(...given: Parameters<typeof epsInShort>): Line[] {
+  const [figure, estimate, basis] = epsInShort(...given);
+  return [figure, estimate, given[1] === "different" ? { stressed: basis } : basis];
+}
+
+/** The reported figure, what the estimate says of it, and whether the two can be compared. */
+export function epsInShort(
+  eps: EpsAgainstEstimate,
+  pairBasis: EpsPairBasis | null | undefined,
+): [string, string, string] {
+  return [...besideEstimate(eps, pairBasis), PAIR[pairBasis ?? "not_shown"]];
+}
+
+/** Above or below only when both are shown to be on one basis. */
+function besideEstimate(
+  { reported, estimated }: EpsAgainstEstimate,
+  pairBasis: EpsPairBasis | null | undefined,
+): [string, string] {
+  if (pairBasis !== "same") return [reported, `the estimate is ${estimated}, both from ${SOURCE}`];
   // Texts, so that no digit is lost; as numbers only to compare them.
   const surprise = Number(reported) - Number(estimated);
   const words =

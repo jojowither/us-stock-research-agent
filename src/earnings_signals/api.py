@@ -231,6 +231,7 @@ def signals_router(database_url: str) -> APIRouter:
                         published,
                     ),
                     outlook_result=company.outlook_result(call.fiscal_quarter),
+                    eps_pair_basis=company.eps_pair_basis(call.fiscal_quarter, published.eps),
                 )
             )
         return calls

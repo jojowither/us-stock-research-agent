@@ -248,7 +248,13 @@ def test_the_csv_has_plain_values_and_empty_cells(monkeypatch):
     calls = [
         call(signals=[signal(), signal("cautious_tone", False)], name="Chipco, Inc."),
         call("TXN", score=0, signals=[], previous_score=1),
-        unread(announced_at=None, previous_score=None, published=nothing, release=unknown),
+        unread(
+            announced_at=None,
+            previous_score=None,
+            published=nothing,
+            release=unknown,
+            eps_pair_basis=None,
+        ),
     ]
 
     text = listed_calls.as_csv([listed_calls.parse_listed_call(c) for c in calls], 1_000_000)
@@ -288,6 +294,7 @@ def test_the_csv_has_plain_values_and_empty_cells(monkeypatch):
         "next_quarter_change_percent": "-4.25",
         "next_quarter_not_compared": "",
         "eps_basis": "neither",
+        "eps_pair_basis": "same",
         "read_with_previous_call": "True",
         "read_with_release": "True",
         "reading_standing": "counts",

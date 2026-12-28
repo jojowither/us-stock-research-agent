@@ -9,6 +9,7 @@ export type ListedCall = Schemas["ListedCall"];
 export type CompanyCall = Schemas["CompanyCall"];
 export type CallSignal = Schemas["CallSignal"];
 export type EpsAgainstEstimate = Schemas["EpsAgainstEstimate"];
+export type EpsPairBasis = Schemas["PairBasis"];
 export type PublishedNumbers = Schemas["PublishedNumbers"];
 export type ReleaseNumbers = Schemas["ReleaseNumbers"];
 export type OutlookResult = Schemas["OutlookResult"];

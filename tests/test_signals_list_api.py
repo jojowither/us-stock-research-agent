@@ -10,6 +10,7 @@ from signals_api_fixtures import READ_AT, get
 from signals_fixtures import as_before_the_logs, change_log
 
 from earnings_signals import store
+from earnings_signals.eps_pairs import describe_recent
 from earnings_signals.hand_check import HandCheck
 from earnings_signals.readings import instructions_hash
 from earnings_signals.release_instructions import release_instructions_hash
@@ -229,6 +230,111 @@ def test_a_release_reading_shows_a_new_period_outlook_and_the_companys_eps(
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         store.save_reading(conn, 1, alone, READ_AT + timedelta(hours=2))
     assert [call["release"]["outlook"] for call in both()] == ["not_known"] * 2
+
+
+def own_figures(reading: ReleaseReading, quarter: str, **changes) -> ReleaseReading:
+    """The reading as that of `quarter`'s release, with the figures given."""
+    return ReleaseReading.model_validate(
+        reading.model_dump() | {"fiscal_quarter": quarter, "answer": None} | changes
+    )
+
+
+@pytest.fixture
+def pair(stored_call, announcement, eps_result, release_reading):
+    """Store the made-up pair, 1.10 against 1.00, with both releases and what was read in them:
+    a non-GAAP EPS, and the outlook for it one quarter before."""
+
+    def run(own: str, outlook: str | None, *, split: bool = False) -> None:
+        amount = {"value": own, "quote": "Made up."}
+        gaap = {"value": "0.40", "quote": "Made up."}
+        eps = {"low": outlook, "high": outlook, "quote": "Made up."}
+        now = own_figures(release_reading, "2027Q3", eps_non_gaap=amount, eps_gaap=gaap)
+        given = {"gives_outlook": True, "next_quarter": {"period": "2027Q3", "eps_non_gaap": eps}}
+        before = own_figures(release_reading, "2027Q2", **(given if outlook else {}))
+        announced = announcement.announced_at - timedelta(days=91)
+        earlier = announcement.model_copy(
+            update={"fiscal_quarter": "2027Q2", "announced_at": announced}
+        )
+        days = [announced.date() + timedelta(days=n) for n in range(100)]
+        prices = [
+            DailyPrice(
+                trading_day=day,
+                share_price=Decimal(400 if split and day < days[50] else 100),
+                adjusted_close=Decimal(100),
+            )
+            for day in days
+        ]
+        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+            store.save_announcement(conn, 1, earlier)
+            store.save_eps_results(conn, 1, [eps_result], READ_AT)
+            store.save_release_reading(conn, 1, now)
+            store.save_release_reading(conn, 1, before)
+            save_share_prices(conn, 1, prices)
+
+    return run
+
+
+def bases() -> list[str | None]:
+    return [call["eps_pair_basis"] for call in both() if call["fiscal_quarter"] == "2027Q3"]
+
+
+@pytest.mark.parametrize(
+    ("own", "outlook", "basis"),
+    [
+        ("1.10", "1.01", "same"),
+        ("1.10", "1.50", "different"),
+        ("1.60", "1.01", "different"),
+        ("1.10", None, "not_shown"),
+    ],
+)
+def test_a_pair_of_reported_and_estimate_says_whether_both_are_on_one_basis(
+    pair, own, outlook, basis
+):
+    pair(own, outlook)
+
+    assert bases() == [basis] * 2
+
+
+def test_the_basis_of_a_pair_is_not_shown_across_a_split(pair):
+    pair("1.10", "1.01", split=True)
+
+    assert bases() == ["not_shown"] * 2
+
+
+def test_the_basis_of_a_pair_is_not_shown_while_prices_do_not_tell_of_a_split(pair):
+    pair("1.10", "1.01")
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("DELETE FROM share_prices")
+
+    assert bases() == ["not_shown"] * 2
+
+
+@pytest.mark.parametrize(
+    ("own", "outlook", "line"),
+    [
+        ("1.10", "1.01", "all 1 on the same basis."),
+        (
+            "1.10",
+            "1.50",
+            "1 of 1 not shown to be on the same basis: NVDA 2027Q3 (different bases).",
+        ),
+        ("1.10", None, "1 of 1 not shown to be on the same basis: NVDA 2027Q3 (basis not shown)."),
+    ],
+)
+def test_the_recent_pairs_that_are_not_on_one_basis_are_counted_and_named(
+    pair, announcement, own, outlook, line
+):
+    pair(own, outlook)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        now = announcement.announced_at + timedelta(days=100)
+        assert describe_recent(conn, now) == [
+            f"Reported EPS and estimate of the last 100 days: {line}"
+        ]
+        assert describe_recent(conn, now + timedelta(days=1)) == []
+
+
+def test_without_a_pair_there_is_no_basis(stored_call):
+    assert bases() == [None] * 2
 
 
 def test_a_corrected_release_puts_its_release_reading_out_of_date(

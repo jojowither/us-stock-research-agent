@@ -55,6 +55,7 @@ const columnsFor = (positionUsd: number): Column<ListedCall>[] => [
   ["next_quarter_change_percent", (call) => floatOrNull(call.release.next_quarter_change)],
   ["next_quarter_not_compared", (call) => notCompared(call.release)],
   ["eps_basis", (call) => known(call.release.eps_basis)],
+  ["eps_pair_basis", (call) => call.eps_pair_basis],
   ["read_with_previous_call", (call) => truthOrNull(call.had_previous_call)],
   ["read_with_release", (call) => truthOrNull(call.had_release)],
   ["reading_standing", ({ record }) => record?.standing],

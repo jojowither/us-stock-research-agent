@@ -13,7 +13,7 @@ import httpx
 import psycopg
 from pydantic import ValidationError
 
-from earnings_signals import call_ingestion, store
+from earnings_signals import call_ingestion, eps_pairs, store
 from earnings_signals.announcement_ingestion import ingest_announcements
 from earnings_signals.call_ingestion import (
     UNREACHED,
@@ -180,12 +180,14 @@ def main(
 def _print_new_calls(
     settings: UpdateSettings, started: datetime, now: datetime, *, dry_run: bool
 ) -> int:
-    """How old the stored data is now, what the sources changed since the run before, a line for
+    """How old the stored data is now, which EPS pairs are not on one basis, what the sources
+    changed since the run before, a line for
     each transcript this run found after its deadline and one for each New Call, the first deadline
     first. Returns the exit code."""
     try:
         with db.connect(settings.database_url) as conn:
             fresh = describe(find_freshness(conn, now))
+            pairs = eps_pairs.describe_recent(conn, now)
             changed, listed_until = changes_to_list(conn, will_save=not dry_run)
             late = _found_late(conn, started)
             lines = _new_calls(conn, started, now)
@@ -198,7 +200,7 @@ def _print_new_calls(
         _complain(f"the database could not list the new calls ({first_line(error)})")
         return 1
     lines = lines or ["No new calls: none that was announced can still be read in time."]
-    print("\n".join([*fresh, *changed, *late, *lines]))
+    print("\n".join([*fresh, *pairs, *changed, *late, *lines]))
     return 0
 
 

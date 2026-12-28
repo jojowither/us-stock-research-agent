@@ -85,6 +85,7 @@ def call(ticker="NVDA", quarter="2027Q3", score=2, signals=None, **changes) -> d
             "next_quarter_change": -4.25,
             "eps_basis": "neither",
         },
+        "eps_pair_basis": "same",
         **changes,
     }
 
@@ -142,7 +143,9 @@ def show_own(api, **changes) -> AppTest:
 def test_a_call_is_shown_with_its_published_numbers(api):
     shown = words(show_own(api))
 
-    assert "**Earnings per share:** 1.10, above the estimate of 1.00" in shown
+    assert (
+        "**Earnings per share:** 1.10, above the estimate of 1.00, both on the company's" in shown
+    )
     assert "**Outlook in the release:** maintained" in shown
     assert (
         "**Share's reaction:** -10.00%, -12.00% against its peers (close of 2026-11-17 to close "
@@ -160,6 +163,25 @@ def test_earnings_per_share_are_compared_with_the_estimate(api, reported, expect
     eps = {"reported": reported, "estimated": "1.00"}
 
     assert expected in words(show_own(api, published=published(eps=eps)))
+
+
+@pytest.mark.parametrize(
+    ("basis", "why"),
+    [
+        ("different", "The two are on different bases, so they are not compared"),
+        ("not_shown", "Whether the two are on one basis is not shown, so they are not compared"),
+        (None, "Whether the two are on one basis is not shown, so they are not compared"),
+    ],
+)
+@pytest.mark.parametrize("reported", ["1.10", "1.00", "0.90"])
+def test_two_figures_that_are_not_on_one_basis_are_never_compared(api, reported, basis, why):
+    eps = {"reported": reported, "estimated": "1.00"}
+
+    shown = words(show_own(api, published=published(eps=eps), eps_pair_basis=basis))
+
+    assert f"**Earnings per share:** {reported}; the estimate is 1.00. {why}" in shown
+    for word in ("above the est", "below the est", "as estimated"):
+        assert word not in shown
 
 
 def test_published_numbers_that_are_missing_are_not_known(api):
