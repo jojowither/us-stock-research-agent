@@ -1802,6 +1802,76 @@ def test_a_dry_run_says_how_many_releases_are_of_expected_companies(read_before,
     assert "Would read 1 release, 1 of a Company expected" in capfd.readouterr().out
 
 
+@pytest.fixture
+def validated_calls(earnings_database) -> str:
+    """Two read calls with their own releases read, 2026Q2 and 2027Q1, each a quarter after one
+    that no reading was made of: 2026Q1, from before the validation, and 2026Q4."""
+    with psycopg.connect(earnings_database) as conn:
+        for month, quarter in ((2, "2026Q1"), (5, "2026Q2"), (8, "2026Q4"), (11, "2027Q1")):
+            store.save_announcement(conn, 1, announced(quarter, datetime(2026, month, 1, 21)))
+        for quarter in ("2026Q2", "2027Q1"):
+            store.save_transcript(conn, 1, call(quarter, "A call."), NOW)
+            store.save_reading(conn, 1, made_reading(quarter), NOW)
+            store.save_release_reading(conn, 1, made_release_reading(quarter))
+    return earnings_database
+
+
+def test_the_release_before_each_validated_call_is_read_once(validated_calls):
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, concurrency=1) == 0
+
+    # The one of the newest call first; no call is read for it.
+    assert (gemini.requests, quarters_asked(releases)) == ([], ["2026Q4", "2026Q1"])
+
+    releases.requests.clear()
+    assert read_with_releases(gemini, releases) == 0
+    assert releases.requests == []
+
+
+def test_the_releases_before_validated_calls_share_the_limit_and_those_left_are_said(
+    validated_calls, capfd
+):
+    gemini, releases = FakeGemini(found()), FakeGemini(figures())
+
+    assert read_with_releases(gemini, releases, limit=1, dry_run=True) == 0
+
+    out = capfd.readouterr().out
+    assert "Would read 1 release, 1 of the quarter before a validated call.\n" in out
+    assert (
+        "1 more release, 1 of the quarter before a validated call, waits for a later run, as "
+        "--limit is 1: about USD 0.00 "
+    ) in out
+
+    assert read_with_releases(gemini, releases, limit=1) == 0
+    assert quarters_asked(releases) == ["2026Q4"]
+    assert "waits for a later run" in capfd.readouterr().out
+    assert read_with_releases(gemini, releases, limit=1) == 0
+    assert quarters_asked(releases) == ["2026Q4", "2026Q1"]
+    assert "for a later run" not in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("lacks", ["group", "transcript", "date"])
+def test_no_release_is_read_before_a_call_the_validation_cannot_count(
+    earnings_database, monkeypatch, lacks
+):
+    if lacks == "group":
+        monkeypatch.setattr("earnings_signals.reading.group_of", lambda _: Group.WATCH)
+    day = datetime(2026, 3, 31, 21) if lacks == "date" else datetime(2026, 4, 1, 21)
+    with psycopg.connect(earnings_database) as conn:
+        store.save_announcement(conn, 1, announced("2026Q4", day - timedelta(days=90)))
+        store.save_announcement(conn, 1, announced("2027Q1", day))
+        if lacks != "transcript":
+            store.save_transcript(conn, 1, call("2027Q1", "A call."), NOW)
+            store.save_reading(conn, 1, made_reading("2027Q1"), NOW)
+        store.save_release_reading(conn, 1, made_release_reading("2027Q1"))
+    releases = FakeGemini(figures())
+
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    assert releases.requests == []
+
+
 def test_an_expected_companys_release_that_failed_twice_is_left_alone(earnings_database, capfd):
     announce_a_year(earnings_database, "AMD", 2, 1)
     releases = FakeGemini(CUT_OFF)

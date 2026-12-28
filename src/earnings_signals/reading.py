@@ -1,7 +1,8 @@
 """`signals-read`: Gemini reads each stored Earnings Call, and its Call Reading is stored once
 every quote has been found in the text it is said to come from (ADR 0008). `signals-update` has
 the Earnings Releases of those calls read as well, each into a Release Reading, and the newest one
-of each Company expected to announce soon."""
+of each Company expected to announce soon, and the one a quarter before each call that the
+validation can measure."""
 
 import argparse
 import asyncio
@@ -574,12 +575,15 @@ def read_stored_calls(
             releases_failed = False
             if with_releases:
                 read_before = _newest_first([call for call in known if call.has_reading])
+                validated = _newest_first([call for call in known if _is_validated(call)])
                 try:
                     if not dry_run:
                         # Fails before a reading is paid for that could not be stored.
                         conn.execute("SELECT FROM earnings.release_reading_log LIMIT 0")
                         conn.execute("SELECT FROM earnings.release_failures LIMIT 0")
-                    plan = _plan(conn, ready, read_before, settings.signals_model, limit, clock())
+                    plan = _plan(
+                        conn, ready, read_before, validated, settings.signals_model, limit, clock()
+                    )
                 except (Failure, psycopg.Error) as error:
                     # The calls are read all the same.
                     _complain(command, f"the releases could not be listed ({first_line(error)})")
@@ -626,9 +630,12 @@ def read_stored_calls(
             print(_estimate(calls, settings.signals_model, today, "Would read"))
             if with_releases:
                 print(_estimate_releases(plan, calls, settings.signals_model, today, "Would read"))
+                _say_what_is_left(plan, limit, settings.signals_model, today)
             return 1 if missing or releases_failed else 0
         if not calls:
             print("No calls to read.")
+        if with_releases:
+            _say_what_is_left(plan, limit, settings.signals_model, today)
         if with_releases and not releases:
             print("No releases to read.")
         if not calls and not releases:
@@ -838,6 +845,11 @@ class _Plan:
     of_expected: int = 0
     # How many are the one a quarter before that.
     of_quarter_before: int = 0
+    # How many are read only as the one a quarter before a validated call.
+    of_validated: int = 0
+    # Those the limit leaves for a later run, and how many of them only for that reason.
+    left: list[ReleaseToRead] = field(default_factory=list)
+    left_of_validated: int = 0
     # The names of the releases that failed too often to be tried again.
     given_up: list[str] = field(default_factory=list)
 
@@ -846,15 +858,17 @@ def _plan(
     conn: psycopg.Connection,
     ready: Sequence[StoredCall],
     read_before: Sequence[StoredCall],
+    validated: Sequence[StoredCall],
     model_name: str,
     limit: int | None,
     now: datetime,
 ) -> _Plan:
     """Which of the `ready` calls to read, and which releases: those of these calls, then the newest
     of each Company expected soon, then the one a quarter before each, whose outlook the newest is
-    compared with, then those of calls `read_before`, each without a Release Reading
-    that counts for this model. The calls leave up to one in EXPECTED_SHARE of the `limit` to the
-    expected Companies, except calls that can still be read in time. Raises Failure."""
+    compared with, then those of calls `read_before`, then the one a quarter before each of the
+    `validated` calls, whose outlook the baseline compares its EPS with; each without a Release
+    Reading that counts for this model. The calls leave up to one in EXPECTED_SHARE of the `limit`
+    to the expected Companies, except calls that can still be read in time. Raises Failure."""
     counting = {
         key for key, c in chosen_release_readings(conn, model=model_name).items() if c.counts
     }
@@ -897,10 +911,15 @@ def _plan(
     releases = {key: release for call in calls if (release := unread(key := _key(call)))}
     room = None if limit is None else limit - len(calls)
     called = {_key(call) for call in calls}
-    for key in dict.fromkeys([*expected, *before, *map(_key, read_before)]):
-        if room is not None and room <= 0:
-            break
+    before_validated = [(call.ticker, previous_quarter(call.fiscal_quarter)) for call in validated]
+    only_for_validated = set(before_validated) - {*expected, *before, *called}
+    only_for_validated -= {_key(call) for call in read_before}
+    left: dict[_Key, ReleaseToRead] = {}
+    for key in dict.fromkeys([*expected, *before, *map(_key, read_before), *before_validated]):
         if key in called or (release := unread(key)) is None:
+            continue
+        if room is not None and room <= 0:
+            left[key] = release
             continue
         releases[key] = release
         if room is not None:
@@ -910,8 +929,17 @@ def _plan(
         list(releases.values()),
         of_expected=len(releases.keys() & expected.keys()),
         of_quarter_before=len(releases.keys() & before.keys()),
+        of_validated=len(releases.keys() & only_for_validated),
+        left=list(left.values()),
+        left_of_validated=len(left.keys() & only_for_validated),
         given_up=given_up,
     )
+
+
+def _is_validated(call: StoredCall) -> bool:
+    """Whether the validation can measure the call, read yet or not."""
+    in_group = group_of(call.ticker) is Group.VALIDATION
+    return in_group and call.has_transcript and can_be_validated(call)
 
 
 def _expected_soon(conn: psycopg.Connection, now: datetime) -> list[_Key]:
@@ -966,9 +994,8 @@ def _estimate_releases(
             f", {plan.of_quarter_before} of the quarter before the newest of "
             f"{'such a Company' if plan.of_quarter_before == 1 else 'such Companies'}"
         )
-    characters = sum(len(release_instructions()) + len(each.prompt()) for each in releases)
-    input_tokens = characters // CHARACTERS_PER_TOKEN
-    output_tokens = OUTPUT_TOKENS_PER_RELEASE * len(releases)
+    expected += _of_validated(plan.of_validated)
+    input_tokens, output_tokens = _release_tokens(releases)
     lines = (
         f"{verb} {_count(len(releases), 'release')}{expected}.\n"
         f"About {input_tokens:,} input tokens and {output_tokens:,} output tokens "
@@ -980,6 +1007,30 @@ def _estimate_releases(
         total = _cost(model_name, input_tokens + call_input, output_tokens + call_output, today)
         lines += f"\nCalls and releases together: {total}."
     return lines
+
+
+def _of_validated(number: int) -> str:
+    if not number:
+        return ""
+    return f", {number} of the quarter before a validated call"
+
+
+def _release_tokens(releases: Sequence[ReleaseToRead]) -> tuple[int, int]:
+    characters = sum(len(release_instructions()) + len(each.prompt()) for each in releases)
+    return characters // CHARACTERS_PER_TOKEN, OUTPUT_TOKENS_PER_RELEASE * len(releases)
+
+
+def _say_what_is_left(plan: _Plan, limit: int | None, model_name: str, today: date) -> None:
+    """The releases beyond the limit, and what they will cost."""
+    if not plan.left:
+        return
+    number, of_validated = len(plan.left), _of_validated(plan.left_of_validated)
+    cost = _cost(model_name, *_release_tokens(plan.left), today)
+    print(
+        f"{number} more {'release' if number == 1 else 'releases'}{of_validated}"
+        f"{',' if of_validated else ''} {'waits' if number == 1 else 'wait'} for a later run, as "
+        f"--limit is {limit}: {cost}."
+    )
 
 
 def _summary(run: CallRun | ReleaseRun, chosen: int, today: date) -> str:

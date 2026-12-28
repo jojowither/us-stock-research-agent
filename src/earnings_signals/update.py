@@ -78,7 +78,8 @@ def main(
         "newest release of a Company expected to announce within "
         f"{EXPECTED_DAYS_AHEAD} days is read even when its call is not: it holds the outlook for "
         "the coming quarter. So is the release one quarter before it, whose outlook its results "
-        "are compared with. "
+        "are compared with. Last comes the release one quarter before each call the validation can "
+        "measure, whose outlook the baseline compares its EPS with. "
         "Prices have a command of their own, stock-ingest-prices.",
     )
     parser.add_argument(
@@ -87,7 +88,8 @@ def main(
         default=DEFAULT_READINGS,
         metavar="N",
         help="read at most N calls, each with its release, which costs money. A release read "
-        "alone counts as one too. Up to a third of N is kept for the releases of Companies "
+        "alone counts as one too; the output says how many the limit leaves for a later run. "
+        "Up to a third of N is kept for the releases of Companies "
         "expected soon, the first ones first; only calls that can still be read in time go "
         "before them (default: %(default)s)",
     )
