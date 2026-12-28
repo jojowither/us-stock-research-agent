@@ -263,6 +263,13 @@ def test_an_outlook_for_another_scope_is_not_compared_nor_is_its_eps(low, is_com
     assert all(f.expected for f in figures)
 
 
+def test_a_known_split_is_the_reason_even_before_the_release_is_read():
+    result = of(expecting_eps("5.00", "5.20", "eps_gaap"), None, True)
+
+    assert only(result, "eps_gaap").not_compared is NoResult.SHARE_SPLIT
+    assert only(result, "revenue").not_compared is NoResult.RESULT_NOT_READ
+
+
 def test_a_release_not_read_yet_leaves_the_outlook_to_be_seen():
     figure = only(of(expecting(), None))
 
@@ -466,6 +473,16 @@ def test_the_eps_condition_does_not_warn_across_a_split(known, why):
         ),
         # Whatever its own release says then changes nothing.
         pytest.param(expecting(), None, {}, None, id="its own not needed"),
+        pytest.param(
+            expecting_both(None, HIGH),
+            None,
+            {"was_split": True},
+            None,
+            id="split, so never compared",
+        ),
+        pytest.param(
+            expecting_both(None, HIGH), None, {"was_split": None}, "2027Q3", id="split not known"
+        ),
         pytest.param(expecting_both(None, HIGH, revenue=None), None, {}, None, id="scope"),
     ],
 )

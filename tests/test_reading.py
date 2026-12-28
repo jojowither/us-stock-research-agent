@@ -1829,6 +1829,19 @@ def test_the_release_before_each_validated_call_is_read_once(validated_calls):
     assert releases.requests == []
 
 
+def test_a_release_given_up_that_a_validated_call_needs_is_named(validated_calls, capfd):
+    for _ in range(2):
+        assert read_with_releases(FakeGemini(found()), FakeGemini(CUT_OFF)) == 1
+    capfd.readouterr()
+
+    # Also when the limit leaves no room for it, and in a run that reads nothing.
+    assert read_with_releases(FakeGemini(found()), FakeGemini(figures()), limit=0) == 0
+
+    out = capfd.readouterr().out
+    assert "2 releases not read again after 2 failures" in out
+    assert "instructions change: NVDA 2026Q4, NVDA 2026Q1\n" in out
+
+
 def test_the_releases_before_validated_calls_share_the_limit_and_those_left_are_said(
     validated_calls, capfd
 ):

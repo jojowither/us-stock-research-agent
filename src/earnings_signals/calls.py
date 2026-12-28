@@ -94,9 +94,9 @@ class EpsAgainstEstimate(BaseModel):
     estimated: Decimal
 
 
-# Longer than two quarters, so one report the source lacks is no gap. Set on 2026-12-28: S was
-# Sprint's ticker until 2020 and is SentinelOne's now.
-MAX_DAYS_BETWEEN_REPORTS = 200
+# So long that one report the source lacks before a late annual one, about 202 days, is no gap. Set
+# on 2026-12-28: S was Sprint's ticker until 2020 and is SentinelOne's now, a year apart.
+MAX_DAYS_BETWEEN_REPORTS = 270
 
 
 def present_company_since(reported: Iterable[date]) -> date | None:

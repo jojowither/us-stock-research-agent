@@ -647,9 +647,12 @@ def _fetch(conn: psycopg.Connection, source: _AlphaVantage, item: _Item, now: da
             if held is not None:
                 return _Outcome.HELD
             return _Outcome.TRANSCRIPT if transcript.turns else _Outcome.NO_TRANSCRIPT
-        results, answer = source.eps_results(ticker)
-        with _storing(), conn.transaction():
+        answer = source.eps_answer(ticker)
+        # On its own and first: an answer in a changed format must leave a trace.
+        with _storing():
             store.keep_eps_answer(conn, cik, answer, now)
+        results = _eps_results(ticker, answer)
+        with _storing(), conn.transaction():
             # An answer without any must not erase the stored ones.
             if results:
                 store.save_eps_results(conn, cik, results, now)
@@ -706,6 +709,9 @@ class _SourceEarnings(BaseModel):
     quarterlyEarnings: list[_SourceQuarter]
 
 
+UNREADABLE_EPS = "Alpha Vantage sent EPS results Ingestion cannot read"
+
+
 class _AlphaVantage:
     """Alpha Vantage's API. Its failures never show the key, which is part of every URL."""
 
@@ -730,33 +736,24 @@ class _AlphaVantage:
         ]
         return Transcript(ticker=ticker, fiscal_quarter=quarter, turns=turns)
 
-    def eps_results(self, ticker: str) -> tuple[list[EpsResult], object]:
-        """The Company's EPS results, empty when the source has none, and its whole answer without
-        the key, should it ever repeat it."""
+    def eps_answer(self, ticker: str) -> object:
+        """The whole answer to a request for the Company's EPS results, read by nobody yet, without
+        the key, should it ever repeat it. A notice in place of data is a Failure."""
         body = self._get(function="EARNINGS", symbol=ticker)
-        # An unknown symbol's answer is an empty object.
-        if body == {}:
-            return [], body
-        try:
-            answer = _SourceEarnings.model_validate(body)
-            results = [
-                EpsResult(
-                    ticker=ticker,
-                    period_end=quarter.fiscalDateEnding,
-                    reported_on=date.fromisoformat(reported_on),
-                    report_time=_report_time(quarter.reportTime),
-                    reported_eps=_number(quarter.reportedEPS),
-                    estimated_eps=_number(quarter.estimatedEPS),
-                )
-                for quarter in answer.quarterlyEarnings
-                # A quarter without a report date has not been reported.
-                if (reported_on := _present(quarter.reportedDate)) is not None
-            ]
-        except ValueError, InvalidOperation:  # pydantic's ValidationError is a ValueError.
-            raise Failure("Alpha Vantage sent EPS results Ingestion cannot read") from None
-        if answer.symbol != ticker:
-            raise Failure("Alpha Vantage answered with another Company's EPS results")
-        return results, json.loads(json.dumps(body).replace(self.key, "***"))
+        if _is_notice(body):
+            raise Failure(UNREADABLE_EPS)
+        return self._without_key(body)
+
+    def _without_key(self, value: object) -> object:
+        match value:
+            case str():
+                return re.sub(re.escape(self.key), "***", value, flags=re.IGNORECASE)
+            case list():
+                return [self._without_key(one) for one in value]
+            case dict():
+                return {self._without_key(k): self._without_key(v) for k, v in value.items()}
+            case _:
+                return value
 
     def _get(self, **params: str) -> object:
         if self.last is not None:
@@ -810,6 +807,40 @@ class _AlphaVantage:
 
     def _quote(self, text: object) -> str:
         return first_line(text).replace(self.key, "***")[:200]
+
+
+def _is_notice(body: object) -> bool:
+    """Whether an answer holds text alone, as the source's limit and error messages do under
+    whatever name; an empty object is its answer for an unknown symbol."""
+    if isinstance(body, dict):
+        return bool(body) and all(isinstance(value, str) for value in body.values())
+    return not isinstance(body, list)
+
+
+def _eps_results(ticker: str, body: object) -> list[EpsResult]:
+    """The Company's EPS results in the source's answer, empty when it has none."""
+    if body == {}:
+        return []
+    try:
+        answer = _SourceEarnings.model_validate(body)
+        results = [
+            EpsResult(
+                ticker=ticker,
+                period_end=quarter.fiscalDateEnding,
+                reported_on=date.fromisoformat(reported_on),
+                report_time=_report_time(quarter.reportTime),
+                reported_eps=_number(quarter.reportedEPS),
+                estimated_eps=_number(quarter.estimatedEPS),
+            )
+            for quarter in answer.quarterlyEarnings
+            # A quarter without a report date has not been reported.
+            if (reported_on := _present(quarter.reportedDate)) is not None
+        ]
+    except ValueError, InvalidOperation:  # pydantic's ValidationError is a ValueError.
+        raise Failure(UNREADABLE_EPS) from None
+    if answer.symbol != ticker:
+        raise Failure("Alpha Vantage answered with another Company's EPS results")
+    return results
 
 
 def _present(text: str | None) -> str | None:

@@ -1099,13 +1099,16 @@ def _eps_condition_notes(calls: Sequence[MeasuredCall]) -> list[str]:
         else "The EPS condition is known for every call.",
     ]
     pairs = [call for call in calls if call.result.eps_pair_basis is not None]
+
+    def on(basis: PairBasis) -> str:
+        return _calls_with(pairs, lambda call: call.result.eps_pair_basis is basis, name_all=True)
+
     notes.append(
-        "The outside source does not say on which basis its EPS figures are. Reported and "
-        "estimated are not on the same basis: "
-        f"{_calls_with(pairs, lambda c: c.result.eps_pair_basis is PairBasis.DIFFERENT)}. Not "
-        "shown to be by the Company's own releases: "
-        f"{_calls_with(pairs, lambda c: c.result.eps_pair_basis is PairBasis.NOT_SHOWN)}. Only the "
-        "Check with the analysts' estimate uses the source's figures, and of none of these."
+        "The outside source does not say on which basis its EPS figures are. Of the measured calls "
+        "with both figures, the Company's own releases show reported and estimated to be on "
+        f"different bases for {on(PairBasis.DIFFERENT)}, and do not show their basis for "
+        f"{on(PairBasis.NOT_SHOWN)}. Only the Check with the analysts' estimate uses the "
+        "source's figures, and of none of these."
     )
     if known_then := [c.result for c in calls if c.result.avoided_by_old_definition is not None]:
 
@@ -1296,10 +1299,19 @@ def _was_read_within_the_days(call: MeasuredCall) -> bool:
 NAMED_CALLS = 10
 
 
-def _calls_with(calls: Sequence[MeasuredCall], holds: Callable[[MeasuredCall], bool]) -> str:
-    """ "2 of 9 (NVDA 2027Q3, AMD 2026Q4)"."""
+def _calls_with(
+    calls: Sequence[MeasuredCall],
+    holds: Callable[[MeasuredCall], bool],
+    *,
+    name_all: bool = False,
+) -> str:
+    """ "2 of 9 (NVDA 2027Q3, AMD 2026Q4)"; more than NAMED_CALLS are only counted."""
     names = [f"{call.result.ticker} {call.result.fiscal_quarter}" for call in calls if holds(call)]
-    named = f" ({', '.join(sorted(names))})" if 0 < len(names) <= NAMED_CALLS else ""
+    named = (
+        f" ({', '.join(sorted(names))})"
+        if names and (name_all or len(names) <= NAMED_CALLS)
+        else ""
+    )
     return f"{len(names)} of {len(calls)}{named}"
 
 

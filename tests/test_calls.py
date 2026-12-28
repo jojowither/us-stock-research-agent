@@ -61,8 +61,8 @@ def reported_on(eps_result, *days: date) -> list:
     return [eps_result.model_copy(update={"period_end": d, "reported_on": d}) for d in days]
 
 
-@pytest.mark.parametrize(("days", "kept"), [(200, 3), (201, 2)])
-def test_results_before_a_gap_of_more_than_200_days_are_another_companys(eps_result, days, kept):
+@pytest.mark.parametrize(("days", "kept"), [(270, 3), (271, 2)])
+def test_results_before_a_gap_of_more_than_270_days_are_another_companys(eps_result, days, kept):
     first = date(2020, 4, 30)
     after = first + timedelta(days=days)
     results = reported_on(eps_result, first, after, after + timedelta(days=91))

@@ -205,7 +205,7 @@ To check the readings by hand, `uv run signals-label export` writes a sheet of 4
 
 The source sometimes has another call under a quarter's name, such as the analysts' follow-up call. A transcript that shows signs of another call, quarter or Company, or that is too short to be the whole call, is kept but never used; the source is asked again, and the page shows the call without a score and says why. A transcript that has not been checked yet is not used either: `uv run signals-update` checks it, and until then the pages and `signals-validate` say so. Every value the sources send for transcripts, announcements and EPS results stays in `earnings.source_history`, also after it was replaced, and so does the EPS source's whole answer each time it differs from the one before.
 
-A ticker can have belonged to another Company, as S did to Sprint. EPS results before a gap of more than 200 days between two reports are neither used nor stored.
+A ticker can have belonged to another Company, as S did to Sprint. EPS results before a gap of more than 270 days between two reports are neither used nor stored.
 
 ### Test the checks of releases on the real ones
 

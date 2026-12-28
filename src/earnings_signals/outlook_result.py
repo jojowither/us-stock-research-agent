@@ -246,6 +246,9 @@ def _figure_result(
         return result(why=NoResult.SCOPE_CHANGED)
     if next_quarter_change(before) is None:
         return result(why=NoResult.SCOPE_NOT_CHECKED)
+    # Before the release is read, so that nothing waits for what can never be compared.
+    if was_split and name is not FigureName.REVENUE:
+        return result(why=NoResult.SHARE_SPLIT)
     if now is None:
         return result(why=no_reading)
     if reported is None:
@@ -261,8 +264,6 @@ def _figure_result(
         case FigureName.EPS_GAAP | FigureName.EPS_NON_GAAP:
             if was_split is None:
                 return result(why=NoResult.SPLIT_NOT_CHECKED)
-            if was_split:
-                return result(why=NoResult.SHARE_SPLIT)
             return result(against, dollars=difference)
         case _:
             assert_never(name)

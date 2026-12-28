@@ -1876,16 +1876,32 @@ def test_the_notes_count_each_reason_and_name_the_calls(conn, capsys):
         "(TXN 2026Q2)."
     ) in notes
     assert (
-        "The outside source does not say on which basis its EPS figures are. Reported and "
-        "estimated are not on the same basis: 1 of 3 (AMD 2026Q2). Not shown to be by the "
-        "Company's own releases: 1 of 3 (TXN 2026Q2). Only the Check with the analysts' estimate "
-        "uses the source's figures, and of none of these."
+        "The outside source does not say on which basis its EPS figures are. Of the measured calls "
+        "with both figures, the Company's own releases show reported and estimated to be on "
+        "different bases for 1 of 3 (AMD 2026Q2), and do not show their basis for 1 of 3 "
+        "(TXN 2026Q2). Only the Check with the analysts' estimate uses the source's figures, and "
+        "of none of these."
     ) in notes
     [check] = [note for note in notes if note.startswith("Check Analysts' estimate: ")]
     assert "1 of its 5 calls used the source's EPS and estimate" in check
     assert "The rule for this is number 1, fixed on 2026-12-28." in check
     assert "EPS from the release" not in check
     assert all(note in capsys.readouterr().out for note in (check,))
+
+
+def test_every_measured_pair_whose_basis_is_not_shown_is_named(conn):
+    market = Market(conn, last=date(2026, 5, 12))
+    tickers = CHIPS[:12]
+    for ticker in tickers:
+        market.announce(ticker, MONDAYS[0], eps=None)
+        save_source_eps(conn, "0.40", ticker=ticker)
+    market.save_prices()
+
+    assert validation.main([]) == 0
+
+    [note] = [note for note in latest_report(conn).notes if "do not show their basis" in note]
+    names = ", ".join(sorted(f"{ticker} 2026Q2" for ticker in tickers))
+    assert f"do not show their basis for 12 of 12 ({names})." in note
 
 
 def test_every_reason_an_eps_condition_is_not_known_has_words():
