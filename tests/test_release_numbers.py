@@ -15,7 +15,6 @@ from earnings_signals.release_numbers import (
     next_quarter_change,
     next_quarter_not_compared,
     outlook_state,
-    release_eps,
     release_numbers,
 )
 from earnings_signals.release_reading import (
@@ -270,17 +269,7 @@ def test_a_refused_figure_is_not_taken_for_one_the_company_does_not_give():
 
     assert eps_basis(Decimal("1.20"), refused) is EpsBasis.NOT_KNOWN
     assert eps_basis(Decimal("1.10"), refused) is EpsBasis.GAAP
-    assert release_eps(refused) is None
     assert eps_basis(Decimal("1.10"), None) is EpsBasis.NOT_KNOWN
-
-
-def test_the_releases_eps_is_non_gaap_and_gaap_only_when_there_is_none():
-    both = release(eps_gaap=amount("1.10"), eps_non_gaap=amount("1.30"))
-
-    assert release_eps(both) == Decimal("1.30")
-    assert release_eps(release(eps_gaap=amount("1.10"))) == Decimal("1.10")
-    assert release_eps(release()) is None
-    assert release_eps(None) is None
 
 
 def test_the_view_holds_the_figures_and_what_follows_from_them():

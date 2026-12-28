@@ -7,7 +7,9 @@ from enum import StrEnum
 from pydantic import AwareDatetime, BaseModel, Field
 
 from earnings_signals.calls import FiscalQuarter
-from earnings_signals.release_numbers import EpsBasis, NotCompared, OutlookState
+from earnings_signals.eps_basis import PairBasis
+from earnings_signals.outlook_result import EpsCondition
+from earnings_signals.release_numbers import NotCompared, OutlookState
 from earnings_signals.signals import Guidance, SignalKind
 from stock_agent.facts import Ticker
 
@@ -62,9 +64,9 @@ class Check(StrEnum):
     # When the release compares no outlook, the baseline's outlook condition is met if the
     # midpoint for the next quarter's revenue is below the revenue just reported.
     NEW_PERIOD_OUTLOOK = "new_period_outlook"
-    # The baseline's EPS condition uses the release's non-GAAP figure, or GAAP when there is none,
-    # against the same estimate.
-    RELEASE_EPS = "release_eps"
+    # The baseline's EPS condition is met if the source's reported EPS is below the analysts'
+    # estimate, and used only when both are shown to be on the Company's non-GAAP basis.
+    ANALYSTS_ESTIMATE = "analysts_estimate"
 
 
 class HorizonReturn(BaseModel):
@@ -96,11 +98,9 @@ class SignalSeen(BaseModel):
 
 
 class StoredEps(BaseModel):
-    """The outside source's figures for one quarter."""
+    """The outside source's figures for one quarter. It does not say on which basis they are."""
 
-    reported: Decimal | None = Field(
-        description="Null when the source gives only the estimate: the baseline then has no EPS."
-    )
+    reported: Decimal
     estimated: Decimal
 
 
@@ -130,7 +130,17 @@ class CallResult(BaseModel):
         "without a beta."
     )
     signals: list[SignalSeen]
-    eps: StoredEps | None = Field(description="Null when no estimate is stored.")
+    eps_condition: EpsCondition = Field(
+        description="The first of the published numbers: the Company's own EPS against the outlook "
+        "it gave one quarter before."
+    )
+    eps: StoredEps | None = Field(
+        description="For the Check with the analysts' estimate alone; null unless both are stored."
+    )
+    eps_pair_basis: PairBasis | None = Field(
+        description="Whether the two of `eps` are on one basis, as the Company's own releases show "
+        "it. The Check uses them only when `same`; null without `eps`."
+    )
     release_guidance: Guidance
     outlook: OutlookState = Field(
         description="`release_guidance`, with a New-Period Outlook told from none at all."
@@ -142,12 +152,6 @@ class CallResult(BaseModel):
     next_quarter_not_compared: NotCompared | None = Field(
         default=None, description="Why the two are not compared although both are known."
     )
-    release_eps: Decimal | None = Field(
-        description="The Company's own EPS, non-GAAP or else GAAP; null when not known."
-    )
-    release_eps_basis: EpsBasis | None = Field(
-        default=None, description="Which of the two `release_eps` is: `gaap` or `non_gaap`."
-    )
     reaction: float = Field(
         description="The share's Price Change from the last close before the announcement to the "
         "entry day's close, in percent."
@@ -155,10 +159,15 @@ class CallResult(BaseModel):
     reaction_vs_peers: float
     caution_score: int
     avoided_by: list[Rule]
-    # What the baseline does under each of the two Checks that rest on the Release Reading. Null
+    avoided_by_old_definition: bool | None = Field(
+        description="Whether the published numbers avoided the call by their definition up to "
+        "2026-12-28, with the source's EPS below its estimate as the EPS condition. Null for a "
+        "call announced after that day."
+    )
+    # What the baseline does under each of the two Checks that change one of its conditions. Null
     # when a figure it needs is not known: the call is then left out of that Check alone.
     avoided_with_new_period_outlook: bool | None
-    avoided_with_release_eps: bool | None
+    avoided_with_analysts_estimate: bool
     read_at: AwareDatetime
     in_time: bool = Field(
         description="Whether the reading was stored after the announcement and before the entry "
@@ -250,6 +259,16 @@ class Decision(StrEnum):
     NOT_MEASURED = "not_measured"
 
 
+class WaitingCall(BaseModel):
+    """A measured call that the stopping rule cannot use yet."""
+
+    ticker: Ticker
+    fiscal_quarter: FiscalQuarter
+    release_of: FiscalQuarter = Field(
+        description="The quarter whose stored Earnings Release has no reading that counts yet."
+    )
+
+
 class SignalCard(BaseModel):
     """What the signals are judged by, fixed before the calls that judge them. Only calls announced
     after `counted_after` are in any figure here."""
@@ -272,9 +291,11 @@ class SignalCard(BaseModel):
     in_time: int = Field(description="Those of them with a reading that counts and was In Time.")
     waiting_for_eps: int = Field(
         default=0,
-        description="Measured calls that do not count yet: their EPS is not known, nor given up. "
-        "A miss could still show that the published numbers avoid them.",
+        description="Measured calls that do not count yet: a release that their EPS condition "
+        "needs is not read. It could still show that the published numbers avoid them. `waiting` "
+        "names them.",
     )
+    waiting: list[WaitingCall] = Field(default=[], description="The calls of `waiting_for_eps`.")
     read_too_late: int = Field(
         default=0,
         description="Measured calls that never count: they were read after the close of their "

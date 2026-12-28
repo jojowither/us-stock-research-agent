@@ -121,8 +121,16 @@ The first outlook a Company gives for a period, which has no earlier one to be c
 _Avoid_: No outlook, initial guidance, forecast
 
 **Outlook Result**:
-What a Company reported for a Fiscal Quarter against the outlook it gave one quarter before: above, within or below its range, each figure on its own basis, and EPS only when the shares were not split in between. It comes from two Release Readings, is for the reader, and never enters the Caution Score or the baseline.
+What a Company reported for a Fiscal Quarter against the outlook it gave one quarter before: above, within or below its range, each figure on its own basis, and EPS only when the shares were not split in between. It comes from two Release Readings and never enters the Caution Score. An EPS below its range is one of the three warnings of the Published Numbers.
 _Avoid_: Beat, miss, surprise (those are against analysts' estimates)
+
+**Published Numbers**:
+The baseline the Call Signals must improve on. It avoids a call when two of three warn: the Company's own EPS is below the low end of the outlook it gave one quarter before, the release lowers an outlook, or the share did worse than its Peers right after the announcement. A figure that is not known does not warn.
+_Avoid_: Fundamentals, consensus miss
+
+**EPS Pair**:
+The reported EPS and the analysts' estimate that the outside source gives for one quarter, without saying on which basis each is. They are on one basis only when the Company's own two releases show both to be on its non-GAAP one; otherwise neither a beat nor a miss can be told from them.
+_Avoid_: Surprise, beat, miss
 
 **Caution Score**:
 The fixed sum of weights of a Call Reading's signals that are New in the Call. A Company is Flagged when it reaches the threshold.
@@ -197,7 +205,7 @@ The estimated cost, in percent, of buying and later selling one share position, 
 _Avoid_: Commission, fee, slippage (each is only a part)
 
 **Uncertain EPS**:
-A reported EPS from the outside source that is neither the GAAP nor the non-GAAP figure of the Company's own Earnings Release, or a figure of that release that only the model calls GAAP or non-GAAP. It is marked where it is shown and counted in the Validation Report; no result changes.
+A reported EPS from the outside source that is neither the GAAP nor the non-GAAP figure of the Company's own Earnings Release, or a figure of that release that only the model calls GAAP or non-GAAP. It is marked where it is shown, and the second kind is counted in the Validation Report; no result changes.
 _Avoid_: Wrong EPS
 
 **Validation Report**:

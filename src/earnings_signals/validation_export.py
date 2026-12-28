@@ -19,8 +19,15 @@ from psycopg import sql
 from pydantic import ValidationError
 
 from earnings_signals import store, validation_recompute
-from earnings_signals.calls import eastern_date
-from earnings_signals.readings import chosen_call_readings, require_tables, require_verdicts
+from earnings_signals.calls import eastern_date, previous_quarter
+from earnings_signals.readings import (
+    chosen_call_readings,
+    chosen_release_readings,
+    require_tables,
+    require_verdicts,
+)
+from earnings_signals.release_numbers import EpsBasis
+from earnings_signals.release_reading import Amount, FigureName, Range, ReleaseReading
 from earnings_signals.signals import caution_score
 from earnings_signals.validation import MAIN_HORIZON
 from earnings_signals.validation_report import CallResult, Increment, Rule, ValidationReport, Weeks
@@ -46,8 +53,12 @@ CALLS = {
     "own_percent": "The share's return from entry to exit, with dividends and splits.",
     "peers_mean_percent": "The mean of the Peers' returns in peer_returns.csv.",
     "relative_percent": "own_percent minus peers_mean_percent: what the result averages.",
-    "eps_reported": "EPS by the outside source; empty when it has none, which does not warn.",
-    "eps_estimated": "The estimate by the same source. Reported below it warns.",
+    "eps_basis": "'non_gaap' or 'gaap': what both EPS figures are, by the Company's releases.",
+    "eps_reported": "EPS in the release under accession_number, as the model read it.",
+    "eps_outlook_low": "The low end of the EPS the Company expected for the quarter, or its one "
+    "figure, one quarter before. Reported below it warns.",
+    "outlook_accession_number": "The SEC's number of the filing that gave that outlook.",
+    "eps_not_known": "Why the two are not compared, which does not warn. Empty when they are.",
     "release_guidance": "What the release does to the Company's outlook, as the model read it. "
     "'lowered' warns.",
     "reaction_vs_peers_percent": "The share's return minus the Peers' mean, from the last close "
@@ -122,8 +133,9 @@ hash of reading_log.csv is the one hash of the content of both reading logs, sin
 hash of each row in them.
 
 The arithmetic does not catch every change. Somebody who changes a value and renews the file's hash
-can pass it with an altered eps_reported, reaction_vs_peers_percent, entry_day or exit_day, as long
-as the call stays avoided or kept. Only an earlier copy of {HASHES} or of the export proves these.
+can pass it with an altered eps_reported, eps_outlook_low, reaction_vs_peers_percent, entry_day or
+exit_day, as long as the call stays avoided or kept. Only an earlier copy of {HASHES} or of the
+export proves these.
 
 They prove nothing about the time before the export, and nothing if this directory is all you
 have. Whoever holds the database can rewrite rows and hashes together, remove the trigger that
@@ -134,11 +146,12 @@ being made can look slipped in.
 
 The returns cannot be checked from these files: they hold no price, so compare a few of them with a
 price source of your own. The signals cannot be judged either: the files hold no word of a call.
-The release is at the SEC under its accession number. The 20-day results, the other Checks, the
-costs and the decision of the stopping rule are in the report and not here.
+Both releases, with the EPS and its outlook, are at the SEC under their accession numbers. The
+20-day results, the other Checks, the costs and the decision of the stopping rule are in the report
+and not here.
 
-The returns and the EPS come from sources whose plans are for the developer's own use. Ask what
-their terms allow before you pass these files on or publish them.
+The returns come from a source whose plan is for the developer's own use. Ask what its terms allow
+before you pass these files on or publish them.
 """
 
 
@@ -189,8 +202,8 @@ def main(argv: list[str] | None = None) -> int:
         f"Wrote {len(contents) + 1} files to {folder}. {DESCRIPTION} explains them.\n"
         f"SHA-256 of the content of the reading logs: {_sha256(contents['reading_log.csv'])}\n"
         "Keep a copy where you cannot change it: only an earlier export shows a later change.\n"
-        "The returns and the EPS come from sources for your own use: ask what their terms allow "
-        "before you pass the files on."
+        "The returns come from a source for your own use: ask what its terms allow before you pass "
+        "the files on."
     )
     return 0
 
@@ -287,9 +300,32 @@ def _newest_report(conn: psycopg.Connection) -> tuple[ValidationReport, Incremen
 
 
 def _require_same_readings(conn: psycopg.Connection, measured: Iterable[CallResult]) -> None:
-    """Raises Failure when a call's reading that counts now is not the one the report measured: a
-    transcript can be held, or the call read again, after the report."""
+    """Raises Failure when a call's readings that count now are not the ones the report measured: a
+    transcript can be held, or the call or a release read again, after the report."""
     chosen = chosen_call_readings(conn)
+    releases = chosen_release_readings(conn)
+
+    def release(ticker: str, quarter: str) -> ReleaseReading | None:
+        found = releases.get((ticker, quarter))
+        return found.reading if found is not None and found.counts else None
+
+    def is_same_eps(call: CallResult) -> bool:
+        """Of a condition that was compared; one that waited for a reading stays as it was."""
+        eps = call.eps_condition
+        if eps.not_known is not None:
+            return True
+        before = release(call.ticker, previous_quarter(call.fiscal_quarter))
+        since = release(call.ticker, call.fiscal_quarter)
+        if before is None or since is None:
+            return False
+        name = FigureName.EPS_GAAP if eps.basis is EpsBasis.GAAP else FigureName.EPS_NON_GAAP
+        outlook = before.figure(FigureName(f"next_quarter_{name}"))
+        reported = since.figure(name)
+        return (
+            isinstance(outlook, Range)
+            and isinstance(reported, Amount)
+            and (outlook.low, reported.value) == (eps.low, eps.reported)
+        )
 
     def is_same(call: CallResult) -> bool:
         now = chosen.get((call.ticker, call.fiscal_quarter))
@@ -299,6 +335,7 @@ def _require_same_readings(conn: psycopg.Connection, measured: Iterable[CallResu
             and now.reading is not None
             and (now.read_at, now.reading.release_guidance, caution_score(now.reading))
             == (call.read_at, call.release_guidance, call.caution_score)
+            and is_same_eps(call)
         )
 
     if other := sorted(f"{c.ticker} {c.fiscal_quarter}" for c in measured if not is_same(c)):
@@ -342,7 +379,10 @@ def _call_rows(
                 f"the announcement of {call.ticker} {call.fiscal_quarter} changed after the "
                 "newest Validation Report; run `uv run signals-validate` first"
             )
-        eps = call.eps
+        eps = call.eps_condition
+        _, outlook_accession = announcements.get(
+            (cik, previous_quarter(call.fiscal_quarter)), (None, None)
+        )
         calls.append(
             {
                 "ticker": call.ticker,
@@ -356,8 +396,11 @@ def _call_rows(
                 "own_percent": call.main.own,
                 "peers_mean_percent": call.main.peers_mean,
                 "relative_percent": call.main.relative,
-                "eps_reported": None if eps is None else eps.reported,
-                "eps_estimated": None if eps is None else eps.estimated,
+                "eps_basis": eps.basis,
+                "eps_reported": eps.reported,
+                "eps_outlook_low": eps.low,
+                "outlook_accession_number": None if eps.low is None else outlook_accession,
+                "eps_not_known": eps.not_known,
                 "release_guidance": call.release_guidance,
                 "reaction_vs_peers_percent": call.reaction_vs_peers,
                 "baseline_avoids": _yes(Rule.BASELINE in call.avoided_by),

@@ -105,6 +105,7 @@ def card(**changes) -> dict:
         "due_since": None,
         "known_at_confirmation": None,
         "waiting_for_eps": 0,
+        "waiting": [],
         "read_too_late": 0,
         **changes,
     }
@@ -233,9 +234,10 @@ def test_an_increment_is_never_claimed_for_more_than_this_sample(api):
 
 
 def test_calls_that_do_not_count_yet_are_named(api):
-    assert "**Not counted yet:** 4 measured calls" in words(
-        open_report(api, card=card(waiting_for_eps=4))
-    )
+    waiting = [{"ticker": "AMD", "fiscal_quarter": "2027Q1", "release_of": "2026Q4"}]
+    shown = words(open_report(api, card=card(waiting_for_eps=1, waiting=waiting)))
+    assert "**Not counted yet:** 1 measured calls" in shown
+    assert "is not read yet: AMD 2027Q1 (the release of 2026Q4)" in shown
     assert "**Never counted:** 3 measured calls that were read only after" in words(
         open_report(api, card=card(read_too_late=3))
     )
@@ -312,7 +314,7 @@ def test_every_check_has_a_name_on_the_page(api):
 
     (table,) = (element.value for element in open_report(api, checks=every).table)
 
-    assert list(table["Check"])[3:] == ["New-period outlook", "Earnings per share from the release"]
+    assert list(table["Check"])[3:] == ["New-period outlook", "Analysts' estimate"]
 
 
 def test_a_check_that_used_nothing_is_not_compared_with_the_main_result(api):
@@ -338,14 +340,6 @@ def test_checks_that_all_used_nothing_are_not_compared(api):
     assert "None of the checks can be compared" in shown
     assert "tested nothing yet" in shown
     assert ZERO_CAVEAT not in shown
-
-
-def test_an_estimate_without_a_reported_figure_is_in_the_csv(measured_calls):
-    only = measured(eps={"reported": None, "estimated": "1.00"}, release_eps="0.90")
-    (row,) = rows_of(measured_calls, only | {"release_eps_basis": "non_gaap"})
-
-    assert (row["eps_reported"], row["eps_estimated"]) == ("", "1.00")
-    assert (row["eps_from_release"], row["eps_from_release_basis"]) == ("0.90", "non_gaap")
 
 
 def test_a_check_below_the_minimum_shows_its_counts_only(api):
@@ -459,8 +453,10 @@ def test_the_csv_holds_what_the_rules_decided_on(measured_calls):
         "signal_funding_pressure_new": "False",
     }
     numbers = {
-        "eps_reported": "1.10",
-        "eps_estimated": "1.00",
+        "own_eps_reported": "1.08",
+        "own_eps_outlook_low": "0.95",
+        "source_eps_reported": "1.10",
+        "source_eps_estimated": "1.00",
         "release_guidance": "maintained",
         "reaction_percent": "1.5",
         "reaction_vs_peers_percent": "0.5",
@@ -470,8 +466,8 @@ def test_the_csv_holds_what_the_rules_decided_on(measured_calls):
     }
     assert {name: nvda[name] for name in numbers} == numbers
     assert {name for name, value in amd.items() if value == ""} >= {
-        "eps_reported",
-        "eps_estimated",
+        "source_eps_reported",
+        "source_eps_estimated",
         "beta",
         "relative_without_announcing_percent",
         "relative_beta_adjusted_percent",
@@ -496,6 +492,7 @@ def test_each_rules_decision_can_be_worked_out_again_from_the_csv(measured_calls
         [("guidance_cut", False)],
         [("customer_delay", True), ("customer_delay", True)],
     ]
+    # The company's own figure and the low end of its outlook.
     eps_pairs = [None, ("0.99", "1.00"), ("1.00", "1.00"), ("-0.10", "-0.20")]
     # The share's own reaction has the other sign, so that the two cannot be mixed up.
     calls = []
@@ -504,12 +501,22 @@ def test_each_rules_decision_can_be_worked_out_again_from_the_csv(measured_calls
     ):
         flagged = signals == found[3]
         baseline = baseline_avoids(
-            None if eps is None else (Decimal(eps[0]), Decimal(eps[1])), guidance, against_peers
+            eps is not None and Decimal(eps[0]) < Decimal(eps[1]),
+            guidance is Guidance.LOWERED,
+            against_peers < 0,
         )
         calls.append(
             measured(
                 signals=[{"kind": kind, "new_in_call": new} for kind, new in signals],
-                eps=None if eps is None else {"reported": eps[0], "estimated": eps[1]},
+                eps_condition={
+                    "basis": eps and "non_gaap",
+                    "low": eps and eps[1],
+                    "high": eps and eps[1],
+                    "reported": eps and eps[0],
+                    "against": None,
+                    "not_known": None if eps else "no_outlook",
+                    "waits_for": None,
+                },
                 release_guidance=guidance.value,
                 reaction=-against_peers,
                 reaction_vs_peers=against_peers,
@@ -524,8 +531,8 @@ def test_each_rules_decision_can_be_worked_out_again_from_the_csv(measured_calls
         score = sum(w for kind, w in WEIGHTS.items() if row[f"signal_{kind}_new"] == "True")
         flagged = score >= FLAG_SCORE
         fell_behind = float(row["reaction_vs_peers_percent"]) < 0
-        missed = row["eps_reported"] != "" and (
-            float(row["eps_reported"]) < float(row["eps_estimated"])
+        missed = row["own_eps_not_known"] == "" and (
+            float(row["own_eps_reported"]) < float(row["own_eps_outlook_low"])
         )
         baseline = missed + (row["release_guidance"] == "lowered") + fell_behind >= 2
         assert row["avoided_by_baseline"] == str(baseline)
@@ -551,9 +558,10 @@ def test_the_definitions_say_how_to_work_the_decisions_out(api):
         assert f"{names[kind]} {weight}" in text
     assert "at least two of these three" in text
     assert f"{BETA_DAYS} trading days" in text
-    assert "A missing estimate is no warning" in text
+    assert "below the low end of the outlook it gave one quarter before" in text
+    assert "only calls announced after that day are an honest test" in text
     assert "below the revenue just reported, which can be the season alone" in text
-    assert "without an estimate it is no warning either" in text
+    assert "show both to be on its non-GAAP basis; otherwise it is no warning" in text
     assert (
         "Without announcing peers leaves out those that announced from the announcement to the "
         "exit day" in text
@@ -562,7 +570,7 @@ def test_the_definitions_say_how_to_work_the_decisions_out(api):
 
 @pytest.mark.parametrize(
     "missing",
-    ["checks", "signals", "relative_beta_adjusted", "outlook", "avoided_with_release_eps"],
+    ["checks", "signals", "relative_beta_adjusted", "outlook", "eps_condition"],
 )
 def test_a_report_without_the_new_fields_says_it_is_in_an_older_format(
     api,

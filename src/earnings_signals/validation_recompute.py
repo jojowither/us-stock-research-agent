@@ -165,8 +165,9 @@ def _calls(folder):
         quarter = row["fiscal_quarter"]
         peers_mean = fmean(peers[row["ticker"], quarter])
         relative = float(row["own_percent"]) - peers_mean
-        missed = row["eps_reported"] != "" and (
-            Decimal(row["eps_reported"]) < Decimal(row["eps_estimated"])
+        # The Company's own EPS below the low end of its own outlook.
+        missed = row["eps_not_known"] == "" and (
+            Decimal(row["eps_reported"]) < Decimal(row["eps_outlook_low"])
         )
         lowered = row["release_guidance"] == "lowered"
         fell = float(row["reaction_vs_peers_percent"]) < 0

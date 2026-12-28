@@ -42,10 +42,10 @@ CHECKS = {
         "When the release compares no outlook, the published numbers count it as a warning if the "
         "middle of the outlook for the next quarter's revenue is below the revenue just reported",
     ),
-    "release_eps": (
-        "Earnings per share from the release",
-        "The company's own non-GAAP figure, or its GAAP one when there is no other, is compared "
-        "with the same estimate",
+    "analysts_estimate": (
+        "Analysts' estimate",
+        "The published numbers warn when the reported earnings per share are below the analysts' "
+        "estimate, used only when both are shown to be on the company's non-GAAP basis",
     ),
 }
 
@@ -143,6 +143,8 @@ class SignalCard:
     known_at_confirmation: int | None
     # Measured calls that do not count yet.
     waiting_for_eps: int
+    # The calls among them, each with the quarter whose release is not read.
+    waiting: list[str]
     # Measured calls that never count.
     read_too_late: int
 
@@ -285,6 +287,10 @@ def parse_card(body: dict[str, Any] | None) -> SignalCard | None:
         due_since=body["due_since"],
         known_at_confirmation=body["known_at_confirmation"],
         waiting_for_eps=int(body["waiting_for_eps"]),
+        waiting=[
+            f"{call['ticker']} {call['fiscal_quarter']} (the release of {call['release_of']})"
+            for call in body["waiting"]
+        ],
         read_too_late=int(body["read_too_late"]),
     )
 
@@ -692,6 +698,7 @@ def show_card(card: SignalCard | None) -> None:
     if card.known_at_confirmation is not None:
         weaker = ", which weakens the test" if card.known_at_confirmation else ""
         confirmed += f" (newly avoided calls known by then: {card.known_at_confirmation}{weaker})"
+    waiting = f": {', '.join(card.waiting)}" if card.waiting else ""
     lines = [
         f"**Definition fixed on:** {card.fixed_on}{confirmed}. Only calls announced after "
         f"{card.counted_after} count here",
@@ -701,8 +708,8 @@ def show_card(card: SignalCard | None) -> None:
         f"**Newly avoided calls:** {newly}. The published numbers keep them and the signals flag "
         f"them. Not in time, but counted all the same: {card.increment.flagged_not_in_time}",
         f"**Overlap:** {card.increment.overlap}",
-        f"**Not counted yet:** {card.waiting_for_eps} measured calls whose earnings per share are "
-        "not settled yet",
+        f"**Not counted yet:** {card.waiting_for_eps} measured calls for which an earnings "
+        f"release that the published numbers need is not read yet{waiting}",
         f"**Never counted:** {card.read_too_late} measured calls that were read only after the "
         "close of their fifth trading day, when the result could be seen, or whose reading has no "
         "proven time",
@@ -721,9 +728,9 @@ def show_card(card: SignalCard | None) -> None:
         f"and the quotes stay. Without an interval from {card.needed} calls by {card.ends_on}, the "
         "answer is “could not be measured”, and the validation ends. Only calls known on the day "
         "that allowed the decision count, and a day is looked at a week later, so the day of the "
-        "run changes nothing. A call counts once its earnings per share are known, or given up 60 "
-        "days after the announcement. Only calls read before the close of their fifth trading day "
-        "count, so nobody can choose what to read by the finished result. Not passing means no "
+        "run changes nothing. A call counts from its fifth day on, once the releases that the "
+        "published numbers need are read. Only calls read before the close of their fifth trading "
+        "day count, so nobody can choose what to read by the finished result. Not passing means no "
         "evidence, not proof of no effect: 20 calls can only show a difference of about 5.5 points "
         "reliably. With a true effect of 3 points the score would be retired about half of "
         "the time."
@@ -906,9 +913,13 @@ def show_definitions(report: Report) -> None:
 - **Fed or inflation weeks:** calls with a Fed decision or a consumer price report between
   the announcement and the end of the main measure. The others are quiet.
 - **Published numbers** (the baseline): avoids a call when at least two of these three warn:
-  earnings per share below the estimate, an outlook lowered in the earnings release, and a share
-  that did worse than its peers from the last close before the announcement to the entry. A
-  missing estimate is no warning. That reaction is never counted as a result.
+  the company's own earnings per share below the low end of the outlook it gave one quarter
+  before, an outlook lowered in the earnings release, and a share that did worse than its peers
+  from the last close before the announcement to the entry. Earnings that cannot be compared, for
+  example because the company gave no such outlook, are no warning; the notes count each reason.
+  That reaction is never counted as a result. Up to 2026-12-28 the first of the three was the
+  outside source's figure below the analysts' estimate, so only calls announced after that day
+  are an honest test.
 - **Signals only:** avoids a call with a score of 2 or more. The score adds up the signals that
   are new in the call: guidance cut 3, customer delay 2, milestone delay 2, funding pressure 2,
   cautious tone 1.
@@ -921,16 +932,18 @@ def show_definitions(report: Report) -> None:
   quarter's revenue is below the revenue just reported, which can be the season alone. A release
   without any outlook, or without one for the next quarter's revenue, is no warning. An outlook
   more than 40% above or below the quarter just reported is not compared, since the scope has
-  probably changed, for example by a merger; the notes name the call. Earnings per
-  share from the release takes the company's own non-GAAP figure, or its GAAP one when there is
-  no other, against the same estimate; without an estimate it is no warning either. A call that a
+  probably changed, for example by a merger; the notes name the call. The analysts'
+  estimate replaces the first of the three warnings by the outside source's earnings per share
+  below its estimate, only when the company's own releases show both to be on its non-GAAP basis;
+  otherwise it is no warning. A call that a
   check cannot measure, or for which a figure it needs is not known, is left out of that check
   only.
 - **Trading cost** of buying and selling one share position: 0.05% plus twice the daily
   volatility times the square root of the position divided by the daily dollar volume, both from
   the 20 trading days before the announcement.
 - **Fixed in advance:** the score's weights and threshold were set before any result was seen.
-  The checks were not: they came after a first result.
+  The checks were not: they came after a first result, and the one with the analysts' estimate
+  on 2026-12-28.
 """
         )
 
