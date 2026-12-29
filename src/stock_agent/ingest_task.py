@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from pydantic_ai.embeddings import EmbeddingModel
 
 from earnings_signals import call_ingestion
+from earnings_signals.call_turn import ingest_calls_in_turn
 from stock_agent import db, ingestion, price_ingestion
 from stock_agent.error_text import first_line
 from stock_agent.ingestion import SEC_REQUEST_GAP
@@ -63,7 +64,7 @@ def main(
                     embedding_model=embedding_model,
                 )
             case "calls":
-                result = call_ingestion.ingest_calls(transport=transport, request_gap=calls_gap)
+                result = ingest_calls_in_turn(transport=transport, request_gap=calls_gap)
                 if result.summary:
                     print(result.summary)
                 return _report(result.failures)

@@ -76,7 +76,8 @@ async def test_at_the_hourly_limit_the_run_stops_and_the_next_one_starts_with_th
         "`uv run stock-ingest-prices` again in an hour\n"
     )
 
-    assert price_ingestion.main([], transport=_limited_to(tiingo, 2)) == 1
+    # Refused at AAPL, which has the day already that the others show to be the newest.
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 2)) == 0
 
     assert about_companies(capsys.readouterr().out) == [
         "JPM: stored the prices of 1 Trading Days",

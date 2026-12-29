@@ -47,8 +47,8 @@ WARN_FROM = LISTED_FROM
 NAMED_DAYS = 5
 ACCEPT_LOST_DAYS = "--accept-lost-days"
 
-# The free plan's limits (https://www.tiingo.com/about/pricing). The source enforces them; these
-# only say how long to wait and how near the month's limit is.
+# The free plan's limits (ADR 0007). The source enforces them; these only say how long
+# to wait and how near the month's limit is.
 HOURLY_REQUESTS = 50
 MONTHLY_BYTES = 1_000_000_000
 AN_HOUR = timedelta(hours=1)
@@ -167,15 +167,15 @@ class _LatestDay:
 
     def is_reached_by(self, stored: StoredHistory) -> bool:
         """Whether a Company with these stored prices needs no request."""
-        return (
-            self.seen >= NO_NEWER_DAY_SHOWN_BY
-            and stored.has_open_and_volume
-            and stored.newest == self.day
-        )
+        return self.seen >= NO_NEWER_DAY_SHOWN_BY and self._is_at_the_day(stored)
 
     def is_likely_reached_by(self, stored: StoredHistory) -> bool:
-        """The same after a single Company without a later day: enough for a count."""
-        return self.seen > 0 and stored.newest == self.day
+        """The same after a single Company without a later day: enough at the hourly limit, where
+        being sure would cost another hour."""
+        return self.seen > 0 and self._is_at_the_day(stored)
+
+    def _is_at_the_day(self, stored: StoredHistory) -> bool:
+        return stored.has_open_and_volume and stored.newest == self.day
 
 
 def main(
@@ -298,7 +298,7 @@ def ingest_prices(
                 left = tuple(
                     other
                     for other in tickers[index:]
-                    if other == ticker or named or not latest.is_likely_reached_by(stored[other])
+                    if named or not latest.is_likely_reached_by(stored[other])
                 )
                 break
             except PriceIngestionFailure as error:

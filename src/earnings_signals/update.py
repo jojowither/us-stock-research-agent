@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import math
 import sys
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -18,9 +19,9 @@ from earnings_signals.announcement_ingestion import ingest_announcements
 from earnings_signals.call_ingestion import (
     UNREACHED,
     count_argument,
-    ingest_calls,
     print_result,
 )
+from earnings_signals.call_turn import ingest_calls_in_turn
 from earnings_signals.calls import StoredCall, previous_quarter
 from earnings_signals.estimates import EXPECTED_DAYS_AHEAD
 from earnings_signals.freshness import clocks, describe, find_freshness
@@ -108,15 +109,40 @@ def main(
         answering.google_provider(settings)
     except ValidationError as error:
         for problem in error.errors():
-            _complain(explain(problem))
+            _complain(COMMAND, explain(problem))
         return 2
     except ValueError as error:
-        _complain(error)
+        _complain(COMMAND, error)
         return 2
+    backed_up, is_ready = prepare(settings, started, dry_run=dry_run, command=COMMAND)
+    if not is_ready:
+        return backed_up
+    done = run_steps(
+        settings,
+        started,
+        limit=args.limit,
+        dry_run=dry_run,
+        command=COMMAND,
+        sec_transport=sec_transport,
+        sec_gap=sec_gap,
+        calls_transport=calls_transport,
+        calls_gap=calls_gap,
+        sleep=sleep,
+        clock=clock,
+    )
+    # 2, a setup problem, wins over 1, a failed run.
+    return max(backed_up, done)
+
+
+def prepare(
+    settings: UpdateSettings, started: datetime, *, dry_run: bool, command: str
+) -> tuple[int, bool]:
+    """Make the daily backup and the tables. Returns the exit code so far, and whether the steps can
+    run: a dry run needs what a first run makes."""
     try:
         with db.connect(settings.database_url) as conn:
             # Before the schema: a change to it is work a backup protects from too.
-            backed_up = backup.back_up_if_due(started, dry_run=dry_run, command=COMMAND)
+            backed_up = backup.back_up_if_due(started, dry_run=dry_run, command=command)
             if not dry_run:
                 store.apply_schema(conn)
                 if store.changes_listed_until(conn) is None:
@@ -125,60 +151,89 @@ def main(
                     store.save_listed_changes(conn, until)
             elif not store.is_ready(conn):
                 print("Nothing is stored yet: a run would start with the announcements.")
-                return backed_up
+                return backed_up, False
             elif not store.are_transcripts_checked(conn):
                 print(
                     "The stored transcripts have yet to be checked for ones to hold, which a run "
                     "does first; only then is it known what it would ask for and read."
                 )
-                return backed_up
+                return backed_up, False
     except db.DatabaseUnreachable as error:
-        _complain(error)
-        return 2
+        _complain(command, error)
+        return 2, False
     except psycopg.Error as error:
-        _complain(f"the database refused the schema ({first_line(error)})")
-        return 2
+        _complain(command, f"the database refused the schema ({first_line(error)})")
+        return 2, False
+    return backed_up, True
 
-    if dry_run:
-        count = sum(len(companies(group)) for group in Group)
-        print(f"Would ask the SEC for new announcements of {count} Companies.")
-        announced = 0
-    else:
-        announced = ingest_announcements(
-            [],
-            settings,
-            command=COMMAND,
-            transport=sec_transport,
-            request_gap=sec_gap,
-            clock=clock,
-        )
-    fetched = print_result(
-        lambda: ingest_calls(
-            transport=calls_transport,
-            request_gap=calls_gap,
-            now=clock(),
-            settings=settings,
-            dry_run=dry_run,
-        ),
-        COMMAND,
+
+def run_steps(
+    settings: UpdateSettings,
+    started: datetime,
+    *,
+    limit: int,
+    dry_run: bool,
+    command: str,
+    sec_transport: httpx.BaseTransport | None,
+    sec_gap: float,
+    calls_transport: httpx.BaseTransport | None,
+    calls_gap: float,
+    sleep: Sleep,
+    clock: Clock,
+) -> int:
+    """Store the announcements, fetch transcripts, read what is ready and list the calls that were
+    New Calls at `started`, each step whatever became of the one before. Returns the exit code."""
+    alone = (
+        nullcontext(True) if dry_run else db.only_one(settings.database_url, "readings", wait=False)
     )
-    read = read_stored_calls(
-        settings,
-        limit=args.limit,
-        dry_run=dry_run,
-        estimate_first=True,
-        with_releases=True,
-        command=COMMAND,
-        sleep=sleep,
-        clock=clock,
-    )
-    # 2, a setup problem, wins over 1, a failed run.
-    listed = _print_new_calls(settings, started, clock(), dry_run=dry_run)
-    return max(backed_up, announced, fetched, read, listed)
+    try:
+        with alone as is_alone:
+            if not is_alone:
+                # Both would pay for a reading of the same calls.
+                _complain(command, "another run is reading calls now; run again when it is done")
+                return 1
+            if dry_run:
+                count = sum(len(companies(group)) for group in Group)
+                print(f"Would ask the SEC for new announcements of {count} Companies.")
+                announced = 0
+            else:
+                announced = ingest_announcements(
+                    [],
+                    settings,
+                    command=command,
+                    transport=sec_transport,
+                    request_gap=sec_gap,
+                    clock=clock,
+                )
+            fetched = print_result(
+                lambda: ingest_calls_in_turn(
+                    transport=calls_transport,
+                    request_gap=calls_gap,
+                    now=clock(),
+                    settings=settings,
+                    dry_run=dry_run,
+                ),
+                command,
+            )
+            read = read_stored_calls(
+                settings,
+                limit=limit,
+                dry_run=dry_run,
+                estimate_first=True,
+                with_releases=True,
+                command=command,
+                sleep=sleep,
+                clock=clock,
+            )
+            listed = _print_new_calls(settings, started, clock(), dry_run=dry_run, command=command)
+            return max(announced, fetched, read, listed)
+    except db.DatabaseUnreachable as error:
+        _complain(command, error)
+        return 2
 
 
 def _print_new_calls(
-    settings: UpdateSettings, started: datetime, now: datetime, *, dry_run: bool
+    settings: UpdateSettings, started: datetime, now: datetime, *, dry_run: bool, command: str
 ) -> int:
     """How old the stored data is now, which EPS pairs are not on one basis, what the sources
     changed since the run before, a line for
@@ -194,23 +249,27 @@ def _print_new_calls(
             if listed_until is not None:
                 store.save_listed_changes(conn, listed_until)
     except (db.DatabaseUnreachable, Failure) as error:
-        _complain(error)
+        _complain(command, error)
         return 1
     except psycopg.Error as error:
-        _complain(f"the database could not list the new calls ({first_line(error)})")
+        _complain(command, f"the database could not list the new calls ({first_line(error)})")
         return 1
     lines = lines or ["No new calls: none that was announced can still be read in time."]
     print("\n".join([*fresh, *pairs, *changed, *late, *lines]))
     return 0
 
 
-def _announced_calls(conn: psycopg.Connection) -> list[tuple[StoredCall, datetime]]:
-    """The groups' calls and when they were announced. Without a quarter that has no release: it is
-    dated by its 10-Q or 10-K, which can come weeks after the news. Raises Failure."""
+def announced_calls(
+    conn: psycopg.Connection, since: datetime | None = None
+) -> list[tuple[StoredCall, datetime]]:
+    """The groups' calls, or those announced `since`, and when that was. Without a quarter that has
+    no release: it is dated by its 10-Q or 10-K, which can come weeks after the news. Raises
+    Failure."""
     return [
         (call, call.announced_at)
         for call in stored_calls(conn, None)
         if call.announced_at is not None
+        and (since is None or call.announced_at >= since)
         and group_of(call.ticker) is not None
         and find_release(conn, call.ticker, call.fiscal_quarter) is not None
     ]
@@ -226,7 +285,7 @@ def _found_late(conn: psycopg.Connection, started: datetime) -> list[str]:
     without them the source would look faster than it is. Those of calls long past are only
     counted, as a Company's first backfill finds many. Raises Failure."""
     lines, long_past = [], 0
-    for call, announced_at in _announced_calls(conn):
+    for call, announced_at in announced_calls(conn):
         if not call.has_transcript or _was_new(announced_at, started):
             continue
         _, found_at = store.transcript_checks(conn, call.ticker)[call.fiscal_quarter]
@@ -246,7 +305,7 @@ def _found_late(conn: psycopg.Connection, started: datetime) -> list[str]:
 def _new_calls(conn: psycopg.Connection, started: datetime, now: datetime) -> list[str]:
     """Raises Failure."""
     new = []
-    for call, announced_at in _announced_calls(conn):
+    for call, announced_at in announced_calls(conn):
         if _was_new(announced_at, started):
             deadline = in_time_deadline(announced_at)
             line = _describe(conn, call, announced_at, deadline, now)
@@ -331,5 +390,5 @@ def _last_request(conn: psycopg.Connection, call: StoredCall) -> str:
     return "the last request failed" if asked.failures_since else "not there yet"
 
 
-def _complain(problem: object) -> None:
-    print(f"{COMMAND}: {problem}", file=sys.stderr)
+def _complain(command: str, problem: object) -> None:
+    print(f"{command}: {problem}", file=sys.stderr)

@@ -96,7 +96,7 @@ Embedding costs model requests: one per Passage, five at a time. A Company's Ite
 uv run stock-ingest-prices   # every Company stock-ingest stored
 ```
 
-Each Company prints how many Trading Days of prices it stored: one Tiingo request per Company fetches its full history, and a re-run replaces it, since a new split or dividend restates every earlier Adjusted Close. Pass tickers to ingest only some, e.g. `uv run stock-ingest-prices AAPL`; a ticker must be ingested by `stock-ingest` first. Without tickers, a Company whose newest prices lack the opening price or the volume, as those stored by an earlier version do, is fetched again even when no newer Trading Day exists. A Company Tiingo cannot serve keeps its previous prices and is reported on stderr. Tiingo publishes most US closing prices around 5:30 PM US Eastern and may correct them until 8 PM.
+Each Company prints how many Trading Days of prices it stored. The first run fetches its full history. A later one asks only for the last 15 stored Trading Days and the new ones, and adds the new ones when the others still agree. After a split, a dividend or a correction they do not, since a split or dividend restates every earlier Adjusted Close; the full history is then fetched again and replaces the stored one. It also comes again within 90 days, so that an older correction is found. Pass tickers to fetch the full history of some, e.g. `uv run stock-ingest-prices AAPL`; a ticker must be ingested by `stock-ingest` first. The output says how much Tiingo sent in the last 30 days; its free plan allows 1 GB a month and 50 requests an hour. Without tickers, a Company whose newest prices lack the opening price or the volume, as those stored by an earlier version do, is fetched again even when no newer Trading Day exists. A Company Tiingo cannot serve keeps its previous prices and is reported on stderr. Tiingo publishes most US closing prices around 5:30 PM US Eastern and may correct them until 8 PM.
 
 A history that lacks a stored Trading Day is refused: the Company keeps its previous prices and fails, without a retry in Airflow. If the loss is right, accept it with `uv run stock-ingest-prices AAPL --accept-lost-days`. A missing Trading Day since 2026-01-01 and an Adjusted Close that jumps without the Share Price, jumps by half and back the next day, or was not restated for a split that Tiingo names, are stored with a warning; so is a move of both closes by a quarter and back, which leaves nothing out, and one beyond a factor of 2. A return that needs such a doubtful price is shown as not known.
 
@@ -118,9 +118,11 @@ docker compose stop airflow-apiserver airflow-scheduler airflow-dag-processor ai
 | `ingest_sec_data` | Saturdays at 6 AM | the default Companies, one at a time |
 | `ingest_earnings_calls` | every day at 9 PM | the [earnings signals](#earnings-signals) Companies, one task for all: at most 25 requests a day |
 
+Without Airflow, [`signals-catch-up`](#everything-by-hand) does the work of the first and the last, and what follows them, in one command; `uv run stock-ingest` is the second.
+
 ![A scheduled run of ingest_share_prices in the Airflow UI: one successful task per Company](docs/images/airflow-run.png)
 
-Each Company is a task of its own, so the UI shows which one failed and why. A failure that may pass (a 429 or 5xx answer, no connection, the database starting) is retried three times, waiting 5 to 10, 10 to 20, then 20 to 40 minutes, or 65 minutes each time for prices, since Tiingo's free plan serves 50 Companies an hour; one that will not (a rejected token, an unknown ticker, a Company never ingested) fails at once. Schedules run only while Airflow is up: missed runs are not replayed, but starting Airflow runs the latest missed one of each DAG. Trigger a DAG by hand from the UI to refresh now. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
+Each Company is a task of its own, so the UI shows which one failed and why. A failure that may pass (a 429 or 5xx answer, no connection, the database starting) is retried three times, waiting 5 to 10, 10 to 20, then 20 to 40 minutes, or for prices five times after 65 minutes each, since Tiingo's free plan serves 50 Companies an hour; one that will not (a rejected token, an unknown ticker, a Company never ingested) fails at once. Schedules run only while Airflow is up: missed runs are not replayed, but starting Airflow runs the latest missed one of each DAG. Trigger a DAG by hand from the UI to refresh now. See [ADR 0007](docs/adr/0007-local-airflow-schedules-ingestion.md).
 
 Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KEY`, start it with `STOCK_AGENT_MODEL=google-cloud:<model>` and `GOOGLE_APPLICATION_CREDENTIALS=<key file>` in the shell; the key is mounted read-only and never enters the image. Measured with `docker stats`, Airflow's containers take about 1.3 GB of memory idle and about 1.7 GB after running both DAGs, most of it the scheduler. Task logs stay in `airflow/logs/`, which git ignores: run output stays off git (ADR 0006).
 
@@ -197,9 +199,22 @@ uv run signals-read                   # reads each complete call with Gemini; co
 uv run signals-validate               # after stock-ingest-prices has stored the shares' prices
 ```
 
-To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update` to find the new quarters and read them. Transcripts and prices never enter git.
+To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG, at the free plan's 25 requests a day; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update`, or `signals-catch-up` with prices and validation too, to find the new quarters and read them. Transcripts and prices never enter git.
 
 To check the readings by hand, `uv run signals-label export` writes a sheet of 40 calls and their texts into `local/`, which git ignores. It asks whether each call has each kind of signal and whether it is new there, and shows nothing of the model's answers. `uv run signals-label score` locks the finished answers in the database, prints how often you and the model agree on whether a call would be flagged, and stores the counts, without any text, for the page. It also writes `local/quotes.yaml`, where you say whether the model's quotes are right. Run `export` again later to add calls, drawn at random from those read since the last export.
+
+### Everything by hand
+
+```bash
+uv run signals-catch-up --dry-run   # what it would ask for, how long it would wait, what it would cost
+uv run signals-catch-up             # without Airflow: prices, new calls, readings, validation
+```
+
+It makes the daily backup, then fetches prices, announcements, and transcripts with EPS results, reads what is ready and validates. `--limit` bounds the readings as in `signals-update`. It goes on where the last run stopped, and a step that fails does not stop the others. When Tiingo's hourly limit is reached, it does the other steps and then says how many Companies are left and from when on to run it again, with exit code 1. With `--wait` it stays until every Company has its prices; Ctrl-C ends the wait and loses nothing.
+
+The last line says by when to run it again and why: the first close after which a call is no longer In Time, and the first after which the stopping rule can never count one, that of its fifth Trading Day. A call that is not announced yet is expected from a week before its estimated day on, so in an earnings season the line asks for a run nearly every day; the second date is the one that must not be missed. A Company can still announce earlier than that. The line also says for how many days requests are needed to fetch every transcript that is missing: 25 a day are free, and unused ones are lost. In a month on a paid plan, set `ALPHA_VANTAGE_DAILY_REQUESTS`.
+
+It can run while Airflow does: neither stores anything twice, and the hourly limit counts for both. It needs the settings of `signals-update` and `TIINGO_API_KEY`.
 
 ### A wrong transcript is held
 
