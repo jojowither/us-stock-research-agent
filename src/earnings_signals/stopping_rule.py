@@ -86,17 +86,19 @@ def signal_card(
     eps_condition_fixed_on: date,
     today: date,
     made: DecisionMade | None,
+    waits_for_prices: bool = False,
 ) -> SignalCard:
     """`waiting`, `read_too_late`, `announced` and `in_time` are only of the calls announced late
     enough to count here, and `known` has none of those read too late.
     `made` is the decision of an earlier report: it stands even when a figure it rests on was
-    corrected since."""
+    corrected since. `waits_for_prices`: a call that counts lacks prices that other shares have
+    already, so a decision without it could differ from the one a later run finds."""
     counted = [one for one in known if counts(eastern_date(one.call.announced_at))]
     current = _as_of(counted, today)
     known_at_confirmation = None
     if CONFIRMED_ON is not None:
         known_at_confirmation = sum(map(_is_newly_avoided, _as_of(counted, CONFIRMED_ON)))
-    due = _due(counted, today)
+    due = None if waits_for_prices else _due(counted, today)
     # An unconfirmed rule may still be changed, so what it says is not a decision to be kept.
     if made is None and due is not None and CONFIRMED_ON is not None:
         made = DecisionMade(

@@ -16,7 +16,7 @@ from signals_fixtures import call as made_up_call
 from earnings_signals import macro_events, stopping_rule, store, validation
 from earnings_signals.calls import EASTERN, Announcement, EpsResult, previous_quarter
 from earnings_signals.eps_basis import PairBasis
-from earnings_signals.groups import VALIDATION_GROUP
+from earnings_signals.groups import FIRST_VALIDATION_GROUP
 from earnings_signals.held_transcript import HoldReason, Verdict
 from earnings_signals.outlook_result import NoResult, NoResults
 from earnings_signals.reading import instructions_hash
@@ -60,9 +60,12 @@ from earnings_signals.validation_report import (
 from stock_agent import db
 from stock_agent.db import Company, DailyPrice
 
-CHIPS = VALIDATION_GROUP["semiconductors"]
-SOFTWARE = VALIDATION_GROUP["software"]
-HOLIDAYS = {date(2026, 4, 3), date(2026, 5, 25)}
+CHIPS = FIRST_VALIDATION_GROUP["semiconductors"]
+SOFTWARE = FIRST_VALIDATION_GROUP["software"]
+HOLIDAYS = {
+    *(date(2026, month, day) for month, day in ((4, 3), (5, 25), (6, 19), (7, 3), (9, 7))),
+    *(date(2026, 11, 26), date(2026, 12, 25), date(2027, 1, 1), date(2027, 1, 18)),
+}
 # Mondays: five weeks in a row, one chip maker and one software Company announcing in each.
 MONDAYS = [date(2026, 4, 6) + timedelta(weeks=week) for week in range(5)]
 ACCESSION = "0000000001-26-000001"
@@ -116,8 +119,15 @@ class Market:
         # Release Readings of the announced quarters, stored with the prices.
         self.unsaved_readings: dict[tuple[str, str], dict[str, object]] = {}
         self.read_releases: set[tuple[str, str]] = set()
-        for ticker, cik in CIKS.items():
-            store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
+        self.ciks: dict[str, int] = {}
+        self.add(*CIKS)
+
+    def add(self, *tickers: str) -> None:
+        for ticker in tickers:
+            self.ciks[ticker] = cik = len(self.ciks) + 1
+            store.add_company(
+                self.conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)")
+            )
 
     def step(self, ticker: str, day: date, factor: str) -> None:
         """The share closes at `factor` times the previous close on `day`."""
@@ -141,7 +151,7 @@ class Market:
         and in the Company's own releases against an outlook of 1.00, both non-GAAP. Without `eps`
         the source has none and there is no release of the quarter before. `at` is in UTC, by
         default 16:30 in New York in summer."""
-        cik, quarter = CIKS[ticker], f"2026Q{(day.month + 2) // 3}"
+        cik, quarter = self.ciks[ticker], f"2026Q{(day.month + 2) // 3}"
         store.save_announcement(
             self.conn,
             cik,
@@ -199,7 +209,7 @@ class Market:
             return
         store.save_announcement(
             self.conn,
-            CIKS[ticker],
+            self.ciks[ticker],
             Announcement(
                 ticker=ticker,
                 fiscal_quarter=previous_quarter(quarter),
@@ -226,12 +236,12 @@ class Market:
             release_accession=ACCESSION,
             read_at=datetime.now(UTC),
         ).model_copy(update=fields)
-        store.save_release_reading(self.conn, CIKS[ticker], reading)
+        store.save_release_reading(self.conn, self.ciks[ticker], reading)
 
     def save_prices(self) -> None:
         for ticker, quarter in list(self.unsaved_readings):
             self.read_release(ticker, {}, quarter)
-        for ticker, cik in CIKS.items():
+        for ticker, cik in self.ciks.items():
             close, prices = Decimal(100), []
             for day in self.days:
                 for step_day, factor in self.steps.get(ticker, []):
