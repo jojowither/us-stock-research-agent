@@ -1190,7 +1190,8 @@ def test_the_calls_seen_before_the_rule_are_in_the_increment_and_not_on_the_card
     ) in printed
     assert "- Newly avoided: 0 of the 20 calls needed. Not In Time among them" in printed
     assert "- Increment (interim, no decision): 0 flagged" in printed
-    assert "Not passing means no evidence, not proof of no effect" in printed
+    assert "no effect: 40 calls can only show a difference of about 4 points" in printed
+    assert "the 20 of the stopping rule come from fewer seasons" in printed
 
 
 def test_with_full_overlap_the_summary_says_there_is_nothing_to_measure(conn, capsys):

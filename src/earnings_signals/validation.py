@@ -1380,9 +1380,10 @@ def _peer_group_notes(stored: Stored, calls: Sequence[MeasuredCall]) -> list[str
     notes = [
         f"The Peers changed on {LARGER_GROUP_FROM}: calls announced before it are compared with "
         "the first Companies of their industry, later ones with the larger industry chosen on "
-        "2026-12-29. A result over both mixes the two. With more calls in each season, the 20 of "
-        "the stopping rule can come from one or two seasons, and so from few weeks. Compared with "
-        f"the larger industry: {larger} of {len(calls)}.",
+        "2026-12-29. A result over both mixes the two. With more calls in each season, the "
+        f"{stopping_rule.NEEDED} of the stopping rule come from fewer seasons, and so from fewer "
+        "weeks, than with the first Companies alone. Compared with the larger industry: "
+        f"{larger} of {len(calls)}.",
         "Peers left out of a call's mean, since they have no usable price on the day it starts or "
         f"ends: {', '.join(named) or 'none'}.",
     ]
