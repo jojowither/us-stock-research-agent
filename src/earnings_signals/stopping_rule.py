@@ -1,6 +1,7 @@
 """The Signal Card and the Stopping Rule: when the Caution Score is judged, once, and when the
-validation gives up. Written down on 2026-12-25, before any call it counts was announced (ADR 0008),
-so changing a value here after such a call has been seen would fit the rule to the result."""
+validation gives up. Written down on 2026-12-25 and last changed on 2026-12-29, both before any
+call it counts was announced (ADR 0008), so changing a value here after such a call has been seen
+would fit the rule to the result."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -23,10 +24,10 @@ from earnings_signals.validation_report import (
 FIXED_ON = date(2026, 12, 25)
 # When the developer confirmed the rule as it stands here. None would make it a proposal again,
 # which decides nothing.
-CONFIRMED_ON: date | None = date(2026, 12, 26)
+CONFIRMED_ON: date | None = date(2026, 12, 29)
 # Only calls announced on a later date in New York count.
 COUNTED_AFTER = date(2026, 12, 25)
-NEEDED = 20
+NEEDED = 40
 ENDS_ON = date(2028, 12, 31)
 # A day is looked at only once it is this old. Prices carry no time of arrival, so a call counts
 # from its fifth day even when that day's prices came later; and a run in the middle of a day sees

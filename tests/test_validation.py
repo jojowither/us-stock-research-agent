@@ -686,6 +686,12 @@ def run_on(monkeypatch) -> Callable[[date], None]:
     return set_day
 
 
+@pytest.fixture(autouse=True)
+def twenty_needed(monkeypatch) -> None:
+    """A shorter season than the real rule asks for, which test_stopping_rule.py holds."""
+    monkeypatch.setattr(stopping_rule, "NEEDED", 20)
+
+
 @pytest.fixture
 def confirmed(monkeypatch) -> None:
     monkeypatch.setattr(stopping_rule, "CONFIRMED_ON", date(2026, 12, 26))

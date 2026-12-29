@@ -20,6 +20,7 @@ from earnings_signals.release_numbers import EpsBasis, OutlookState
 from earnings_signals.returns import Outcome, spread_change
 from earnings_signals.signals import Guidance
 from earnings_signals.stopping_rule import (
+    CONFIRMED_ON,
     COUNTED_AFTER,
     ENDS_ON,
     NEEDED,
@@ -65,8 +66,9 @@ LONG_AFTER = ENDS_ON + timedelta(days=60)
 
 @pytest.fixture(autouse=True)
 def confirmed(monkeypatch):
-    """As if the developer had confirmed the rule in time."""
+    """As if the developer had confirmed the rule in time, and with a shorter season."""
     monkeypatch.setattr(stopping_rule, "CONFIRMED_ON", date(2027, 1, 2))
+    monkeypatch.setattr(stopping_rule, "NEEDED", 20)
 
 
 def test_an_unconfirmed_rule_makes_no_decision(monkeypatch):
@@ -309,7 +311,16 @@ def test_the_19th_newly_avoided_call_decides_nothing_and_the_20th_does():
     assert before.next_review_on == date(2027, 12, 31)
     assert (at.decision, at.decided_on, at.next_review_on) == (Decision.KEEP, TODAY, None)
     assert at.decided_by == at.increment
-    assert at.increment.flagged == NEEDED == 20
+    assert at.increment.flagged == at.needed == 20
+
+
+def test_the_rule_the_developer_confirmed_decides_at_the_40th_call(monkeypatch):
+    monkeypatch.setattr(stopping_rule, "NEEDED", NEEDED)
+    before, at = card_of(season(39)), card_of(season(40))
+
+    assert (before.decision, before.increment.flagged) == (Decision.NOT_YET, 39)
+    assert (at.decision, at.increment.flagged, at.needed) == (Decision.KEEP, 40, 40)
+    assert CONFIRMED_ON == date(2026, 12, 29)
 
 
 @pytest.mark.parametrize("extra", [-100, 100])

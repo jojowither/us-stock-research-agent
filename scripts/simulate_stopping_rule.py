@@ -39,8 +39,8 @@ INPUT, OUTPUT, FLOATS = (
 RUNS = 3_000
 SEED = 20261229
 DECIDED_AT = (20, 30, 40, 60)
-EFFECTS = (0.0, 3.0, 5.5, 8.0)  # Points by which a newly avoided call truly lags.
-SHARES = (0.08, 0.10, 0.125)  # Newly avoided, of the measured calls.
+EFFECTS = (0.0, 3.0, 4.0, 5.5, 8.0)  # Points by which a newly avoided call truly lags.
+SHARES = (0.04, 0.06, 0.08, 0.10, 0.125)  # Newly avoided, of the measured calls.
 # Assumed: about three quarters of the calls can be measured, and of these the baseline avoids 20%.
 MEASURED, BASELINE_AVOIDS = 0.75, 0.20
 # A call is known about 8 days after its announcement, once its five Trading Days are over.

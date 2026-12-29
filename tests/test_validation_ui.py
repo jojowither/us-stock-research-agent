@@ -103,7 +103,7 @@ def card(**changes) -> dict:
         "announced": 40,
         "in_time": 9,
         "increment": increment(4.0, 0.5, 7.0),
-        "needed": 20,
+        "needed": 40,
         "ends_on": "2028-12-31",
         "next_review_on": "2027-03-31",
         "decision": "not_yet",
@@ -140,7 +140,7 @@ def test_the_increment_and_the_signal_card_are_on_the_page(api):
     shown = words(page)
     assert "All measured calls: no difference shown: the 95% interval includes zero." in shown
     assert "Announced after 2026-12-25: in this sample the signals found laggards" in shown
-    assert "No decision yet: 12 of the 20 calls it needs." in shown
+    assert "No decision yet: 12 of the 40 calls it needs." in shown
     assert "Not in time, but counted all the same: 3" in shown
     assert (
         "**Definition fixed on:** 2026-12-25, its EPS condition on 2026-12-28. Only calls"
@@ -190,8 +190,8 @@ def test_the_page_says_what_an_increment_allows(api, changes, expected, cells):
 @pytest.mark.parametrize(
     ("decision", "by", "expected"),
     [
-        ("keep", increment(4.0, 0.5, 7.0, flagged=20), "the score stays as a filter"),
-        ("retire", increment(flagged=20), "the score is retired, and the quotes stay"),
+        ("keep", increment(4.0, 0.5, 7.0, flagged=40), "the score stays as a filter"),
+        ("retire", increment(flagged=40), "the score is retired, and the quotes stay"),
         ("not_measured", increment(flagged=7), "could not be measured, and the validation ends"),
     ],
 )
@@ -253,7 +253,7 @@ def test_calls_that_do_not_count_yet_are_named(api):
 
 
 def test_the_page_says_what_retiring_the_score_would_mean(api):
-    assert "With a true effect of 3 points the score would be retired about half of the time" in (
+    assert "With a true effect of 3 points the score would be retired about 3 times in 10" in (
         words(open_report(api, card=card()))
     )
 

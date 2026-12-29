@@ -791,9 +791,9 @@ def show_card(card: SignalCard | None) -> None:
         "run changes nothing. A call counts from its fifth day on, once the releases that the "
         "published numbers need are read. Only calls read before the close of their fifth trading "
         "day count, so nobody can choose what to read by the finished result. Not passing means no "
-        "evidence, not proof of no effect: 20 calls can only show a difference of about 5.5 points "
-        "reliably. With a true effect of 3 points the score would be retired about half of "
-        "the time. Both are estimates from a simulation. It assumes that the shares of the "
+        "evidence, not proof of no effect: 40 calls can only show a difference of about 4 points "
+        "reliably. With a true effect of 3 points the score would be retired about 3 times in "
+        "10. Both are estimates from a simulation. It assumes that the shares of the "
         "companies added for calls from 2027 on move about as much as those of the first 50; if "
         "they move more, a difference is missed more often."
     )
