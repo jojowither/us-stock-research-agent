@@ -10,13 +10,25 @@ from signals_fixtures import OTHER_CALL, as_before_the_logs, call
 
 from earnings_signals import store
 from earnings_signals.call_ingestion import UNREACHED
+from earnings_signals.listed_calls import find_readings, listed_calls
 from earnings_signals.signals import SignalKind
+from earnings_signals.trading_cost import POSITION_USD
 
 
 def state_of(ticker: str) -> str:
     group = "watch" if ticker == "OKLO" else "validation"
     calls = get(f"/signals/calls?group={group}").json()["calls"]
     return next(c["state"] for c in calls if c["ticker"] == ticker)
+
+
+def states_of(ticker: str) -> dict[str, str]:
+    """Of every announced call, as the Expectations show an older one."""
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        found = find_readings(conn, [ticker])
+        return {
+            call.fiscal_quarter: call.state
+            for call in listed_calls(conn, found, found.rows, POSITION_USD)
+        }
 
 
 def test_an_unread_call_waits_for_the_transcripts_it_needs(announce):
@@ -115,6 +127,34 @@ def test_an_added_companys_call_before_2027_waits_for_its_transcript_alone(annou
 
     ask_for(6, "2026Q3", found=True)
     assert state_of("MTSI") == "left_out"
+
+
+def test_a_call_that_ingestion_never_asks_for_is_left_out(announce):
+    # Of an added Company's calls before 2027 only the newest is asked for.
+    announce(
+        "MTSI",
+        6,
+        {
+            "2026Q2": datetime(2026, 8, 4, 21, tzinfo=UTC),
+            "2026Q3": datetime(2026, 11, 4, 21, tzinfo=UTC),
+        },
+    )
+    # Of the Watch Group only the newest two.
+    announce(
+        "OKLO",
+        5,
+        {f"2026Q{n}": datetime(2026, 3 * n + 2, 5, tzinfo=UTC) for n in (1, 2, 3)},
+    )
+
+    assert states_of("MTSI") == {"2026Q3": "not_asked_yet", "2026Q2": "left_out"}
+    assert states_of("OKLO") == {
+        "2026Q3": "not_asked_yet",
+        "2026Q2": "not_asked_yet",
+        "2026Q1": "left_out",
+    }
+
+    ask_for(6, "2026Q2", found=False)
+    assert states_of("MTSI")["2026Q2"] == "left_out"
 
 
 def requests_of(ticker: str) -> dict:

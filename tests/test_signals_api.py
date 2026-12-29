@@ -177,6 +177,8 @@ def test_a_companys_call_comes_with_the_published_numbers(announced_call):
         "reaction": pytest.approx(-10),
         "doubtful_price_on": None,
         "reaction_vs_peers": pytest.approx(-12),
+        "peers_with_prices": 5,
+        "peers": 24,
         "reaction_vs_watch_group": None,
         "reaction_days": 1,
         "opening_gap": None,
@@ -257,7 +259,9 @@ def test_a_peer_with_a_doubtful_price_is_left_out_of_the_mean(announced_call):
     # The error is in the close the reaction starts from.
     store_prices("AMD", 10, {MONDAY: "100", TUESDAY: "1100", WEDNESDAY: "112.2"})
 
-    assert published()["reaction_vs_peers"] == pytest.approx(-12)
+    numbers = published()
+    assert numbers["reaction_vs_peers"] == pytest.approx(-12)
+    assert (numbers["peers_with_prices"], numbers["peers"]) == (5, 24)
 
 
 def test_numbers_that_are_not_stored_yet_are_null(earnings_database, reading, announcement):
@@ -272,6 +276,8 @@ def test_numbers_that_are_not_stored_yet_are_null(earnings_database, reading, an
             "reaction",
             "doubtful_price_on",
             "reaction_vs_peers",
+            "peers_with_prices",
+            "peers",
             "reaction_vs_watch_group",
             "reaction_days",
             "opening_gap",

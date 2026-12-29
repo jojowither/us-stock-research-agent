@@ -139,7 +139,8 @@ It compares the hashes, works out each call's return, what the published numbers
 the call is flagged, checks that its Peers are of its industry in group.csv on the day it was
 announced, computes the {MAIN_HORIZON}-day result and the Increment again, and compares
 them with result.csv. Given the directory of an earlier export, it also lists every reading that
-was changed, deleted, or added with a time from before that export.
+was changed, deleted, or added with a time from before that export, and every change of the
+Companies in group.csv.
 
 What the hashes prove, and what they do not
 -------------------------------------------

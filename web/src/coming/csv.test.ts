@@ -25,6 +25,8 @@ const reaction = {
   announced_at: "2026-10-27T20:05:00Z",
   reaction: -6.254,
   reaction_vs_peers: null,
+  peers_with_prices: null,
+  peers: null,
   reaction_days: 2,
   reported_earlier: true,
 };

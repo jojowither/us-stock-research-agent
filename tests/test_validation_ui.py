@@ -609,3 +609,52 @@ def test_a_report_without_the_new_fields_says_it_is_in_an_older_format(
 
     assert not page.exception
     assert "computed in an older format; run `uv run signals-validate`" in page.error[0].value
+
+
+AWAITED = {
+    "ticker": "MTSI",
+    "last_price_on": "2027-02-03",
+    "calls": [
+        {"ticker": "AVGO", "fiscal_quarter": "2027Q1"},
+        {"ticker": "AMD", "fiscal_quarter": "2026Q4"},
+    ],
+    "holds_decision": True,
+}
+
+
+def test_the_page_starts_with_the_calls_that_wait_for_prices_and_what_to_enter(api):
+    body = report(prices_awaited=[AWAITED], card=card())
+    ValidationReport.model_validate(body)
+
+    page = open_report(api, prices_awaited=[AWAITED], card=card())
+
+    (error,) = page.error
+    assert "**Calls that wait for prices: 2.** They are not measured, and no decision can be" in (
+        error.value
+    )
+    assert (
+        "**MTSI** has no price after 2027-02-03. Waiting for it: AVGO 2027Q1, AMD 2026Q4"
+    ) in error.value
+    assert '"MTSI": date(2027, 2, 3),' in error.value
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"prices_awaited": [AWAITED | {"holds_decision": False}], "card": card()},
+        {
+            "prices_awaited": [AWAITED],
+            "card": card(decision="retire", decided_on="2027-05-07", confirmed_on="2026-12-26"),
+        },
+    ],
+    ids=["none counts", "decided already"],
+)
+def test_the_page_names_a_held_decision_only_when_there_is_one(api, changes):
+    (error,) = open_report(api, **changes).error
+
+    assert "They are not measured." in error.value
+
+
+@pytest.mark.parametrize("awaited", [[], None])
+def test_without_a_call_that_waits_the_page_says_nothing_about_it(api, awaited):
+    assert not open_report(api, prices_awaited=awaited).error

@@ -101,7 +101,8 @@ def recompute(folder):
 
 def compare(earlier, now):
     """How many readings were added since the earlier export, and the differences no honest run
-    makes: a row changed, gone, or added with a time from before that export."""
+    makes: a reading changed, gone, or added with a time from before that export, and a change of
+    the group."""
     found = [f"earlier export: {problem}" for problem in _changed_files(earlier, MAY_LACK)]
     [made_at] = [
         datetime.fromisoformat(row["value"])
@@ -115,6 +116,8 @@ def compare(earlier, now):
         elif after[key]["sha256"] != row["sha256"]:
             found.append(f"{_named(row)}: changed since the earlier export")
     added = 0
+    if (earlier / "group.csv").exists():
+        found += _group_changes(_rows(earlier, "group.csv"), _rows(now, "group.csv"))
     for key, row in after.items():
         if key in before:
             continue
@@ -127,6 +130,26 @@ def compare(earlier, now):
             "before that was made"
         )
     return added, found
+
+
+def _group_changes(earlier, now):
+    """Every Company gone, added or changed. Only a figure that was empty may be filled in: the
+    number at the SEC once it is stored, and the last Trading Day once a Company leaves."""
+    before, after = ({row["ticker"]: row for row in rows} for rows in (earlier, now))
+    found = []
+    for ticker, row in before.items():
+        if ticker not in after:
+            found.append(f"group.csv, {ticker}: in the earlier export and gone now")
+            continue
+        found += [
+            f"group.csv, {ticker}: {column} was {value or 'empty'} and is "
+            f"{after[ticker][column] or 'empty'}"
+            for column, value in row.items()
+            if after[ticker][column] != value
+            if value or column not in ("cik", "delisted_after")
+        ]
+    found += [f"group.csv, {t}: not in the earlier export" for t in after if t not in before]
+    return found
 
 
 def _rows(folder, name):

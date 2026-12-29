@@ -50,6 +50,8 @@ const warned = comingCall({
       announced_at: "2026-10-27T20:05:00Z",
       reaction: -6.254,
       reaction_vs_peers: -4.1,
+      peers_with_prices: 22,
+      peers: 24,
       reaction_days: 1,
       reported_earlier: false,
     },
@@ -58,6 +60,8 @@ const warned = comingCall({
       announced_at: "2026-07-28T12:05:00Z",
       reaction: 3.1,
       reaction_vs_peers: null,
+      peers_with_prices: null,
+      peers: null,
       reaction_days: 2,
       reported_earlier: true,
     },
@@ -298,7 +302,7 @@ test("past reactions stand one by one with their days, and without an average", 
   expect(own.queryAllByRole("listitem")).toEqual([]);
   const rows = own.getAllByRole("row").slice(1);
   expect(rows.map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([
-    ["2026Q3", "Tue 27 Oct 2026", "-6.25%", "-4.10%", "1 day"],
+    ["2026Q3", "Tue 27 Oct 2026", "-6.25%", "-4.10% (22 of 24 peers)", "1 day"],
     ["2026Q2", "Tue 28 Jul 2026", "+3.10%*", "Not known", "2 days"],
   ]);
 });

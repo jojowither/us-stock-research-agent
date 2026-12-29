@@ -6,7 +6,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from earnings_signals.call_ingestion import QUARTERS, UNREACHED, is_given_up
+from earnings_signals.call_ingestion import QUARTERS, UNREACHED, calls_asked_for, is_given_up
 from earnings_signals.calls import Announcement, FiscalQuarter, eastern_date, previous_quarter
 from earnings_signals.groups import Group, counts_from
 from earnings_signals.held_transcript import HoldReason
@@ -32,7 +32,8 @@ class CallState(StrEnum):
     NOT_CHECKED = "transcript_not_checked"
     # Read, but with a Held Transcript as the previous call: read again.
     HELD_PREVIOUS_TRANSCRIPT = "held_previous_transcript"
-    # `signals-read` reads it only when its quarter is named.
+    # No daily run asks for its transcript or reads it; `signals-read` reads it only when its
+    # quarter is named and its transcript is there.
     LEFT_OUT = "left_out"
 
 
@@ -70,7 +71,7 @@ def transcript_requests(
 
 def unread_state(
     call: Announcement,
-    announced: Sequence[FiscalQuarter],
+    announcements: Sequence[Announcement],
     transcripts: Mapping[FiscalQuarter, tuple[bool, datetime]],
     history: Mapping[str, RequestHistory],
     group: Group,
@@ -78,12 +79,19 @@ def unread_state(
     held: HoldReason | None,
 ) -> CallState:
     """What a call without a Call Reading waits for, by the rules of calls Ingestion and
-    `signals-read`. `announced` holds the Company's quarters in the order of their
-    announcements, `transcripts` what `store.transcript_checks` finds, and `history` what
+    `signals-read`. `announcements` are all of the Company's, the oldest first,
+    `transcripts` what `store.transcript_checks` finds, and `history` what
     `store.request_history` does. `held`: what `store.held_transcripts` says of the call."""
     asked = transcripts.get(call.fiscal_quarter)
+    has_transcript = asked is not None and asked[0]
+    if (
+        not has_transcript
+        # The next run gives the verdict whatever the call is.
+        and held is not HoldReason.NOT_CHECKED
+        and call not in calls_asked_for(announcements, group)
+    ):
+        return CallState.LEFT_OUT
     if asked is None:
-        # Ingestion asks for it, however old the call is.
         requests = transcript_requests(history, call.fiscal_quarter)
         return CallState.WAITS_FOR_TRANSCRIPT if requests.failed else CallState.NOT_ASKED
     found, _ = asked
@@ -96,6 +104,7 @@ def unread_state(
         return CallState.NO_TRANSCRIPT_EXPECTED if over else CallState.WAITS_FOR_TRANSCRIPT
     if eastern_date(call.announced_at) < counts_from(call.ticker):
         return CallState.LEFT_OUT
+    announced = [a.fiscal_quarter for a in announcements]
     return state_by_previous(call.fiscal_quarter, announced, transcripts, group)
 
 

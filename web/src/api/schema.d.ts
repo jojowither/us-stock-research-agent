@@ -174,6 +174,37 @@ export interface components {
             quote: string;
         };
         /**
+         * AwaitedPrices
+         * @description A share whose stored prices end while calls still need them. If it is no longer listed, they
+         *     wait until its last Trading Day is entered in `DELISTED` in groups.py.
+         */
+        AwaitedPrices: {
+            /** Ticker */
+            ticker: string;
+            /**
+             * Last Price On
+             * Format: date
+             */
+            last_price_on: string;
+            /**
+             * Calls
+             * @description Those not measured for it: its own, and those it is a Peer of.
+             */
+            calls: components["schemas"]["CallName"][];
+            /**
+             * Holds Decision
+             * @description Whether one of these calls counts for the stopping rule, which makes no decision until then.
+             */
+            holds_decision: boolean;
+        };
+        /** CallName */
+        CallName: {
+            /** Ticker */
+            ticker: string;
+            /** Fiscal Quarter */
+            fiscal_quarter: string;
+        };
+        /**
          * CallResult
          * @description One measured call: what the results are made of.
          */
@@ -1077,7 +1108,7 @@ export interface components {
              * @description When the Earnings Release was public; null when none is stored, which only a read call can lack.
              */
             announced_at: string | null;
-            /** @description Whether the call is read, and otherwise what it waits for. `older_format`: its reading must be made again. `left_out`: it is read only when its quarter is named. `held_transcript`: what the source sent is not this whole call, so it is held, and the source is asked again. `held_for_good`: it kept sending one and is not asked again. `transcript_not_checked`: `signals-update` has yet to check it. `held_previous_transcript`: the call was read, but with a held transcript as the previous call, so its score is not shown and it is read again. */
+            /** @description Whether the call is read, and otherwise what it waits for. `older_format`: its reading must be made again. `left_out`: no daily run fetches its transcript or reads it. `held_transcript`: what the source sent is not this whole call, so it is held, and the source is asked again. `held_for_good`: it kept sending one and is not asked again. `transcript_not_checked`: `signals-update` has yet to check it. `held_previous_transcript`: the call was read, but with a held transcript as the previous call, so its score is not shown and it is read again. */
             state: components["schemas"]["CallState"];
             /** @description The transcript that these last four states are about; null for the others. */
             hold: components["schemas"]["Hold"] | null;
@@ -1286,6 +1317,16 @@ export interface components {
              */
             reaction_vs_peers: number | null;
             /**
+             * Peers With Prices
+             * @description How many Peers that mean is over.
+             */
+            peers_with_prices: number | null;
+            /**
+             * Peers
+             * @description How many Peers there are.
+             */
+            peers: number | null;
+            /**
              * Reaction Days
              * @description Trading Days it covers, 1 or 2: moves over one and two days do not compare.
              */
@@ -1347,6 +1388,16 @@ export interface components {
              * @description The same minus the Peers' mean; null with too few Peers with prices.
              */
             reaction_vs_peers?: number | null;
+            /**
+             * Peers With Prices
+             * @description How many Peers that mean is over; the others lack a usable price on one of the days. Null without `reaction_vs_peers`.
+             */
+            peers_with_prices?: number | null;
+            /**
+             * Peers
+             * @description How many Peers there are. Null without `reaction_vs_peers`.
+             */
+            peers?: number | null;
             /**
              * Reaction Vs Watch Group
              * @description For a Watch Group call whose `reaction_vs_peers` is null: the reaction minus the mean of the rest of the Watch Group, whose industries differ. Never a comparison with Peers. Null when it is not known.
@@ -1783,6 +1834,11 @@ export interface components {
             measured: components["schemas"]["CallResult"][];
             /** Notes */
             notes: string[];
+            /**
+             * Prices Awaited
+             * @description The shares whose missing prices keep calls from being measured, by ticker. Null: the report does not have it.
+             */
+            prices_awaited?: components["schemas"]["AwaitedPrices"][] | null;
             /** @description The rule behind every `eps_pair_basis` here. Null: the report does not have it. */
             eps_basis_rule?: components["schemas"]["EpsBasisRule"] | null;
             /** @description Of every measured call. Null: the report does not have it. */

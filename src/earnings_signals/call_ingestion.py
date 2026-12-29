@@ -395,6 +395,13 @@ def is_asked_for(call: Announcement, announcements: Sequence[Announcement]) -> b
     return call.fiscal_quarter not in earlier or call.fiscal_quarter == max(earlier)
 
 
+def calls_asked_for(announcements: Sequence[Announcement], group: Group) -> list[Announcement]:
+    """The Company's calls whose transcripts are ever asked for, the newest first; `announcements`
+    are all of its, the oldest first."""
+    newest = announcements[::-1][: QUARTERS[group]]
+    return [call for call in newest if is_asked_for(call, announcements)]
+
+
 def _missing_from(
     conn: psycopg.Connection,
     company: Company,
@@ -407,9 +414,7 @@ def _missing_from(
     whose transcript a later run today may still have to ask for."""
     history = store.request_history(conn, company.ticker)
     checks = store.transcript_checks(conn, company.ticker)
-    newest_first = [
-        call for call in announcements[::-1][: QUARTERS[group]] if is_asked_for(call, announcements)
-    ]
+    newest_first = calls_asked_for(announcements, group)
     # Without a release, the date is that of the 10-Q or 10-K, and the deadline is not known.
     released = [call for call in newest_first if call.release_text.strip()]
     new = [call for call in released if is_new_call(call.announced_at, now)]

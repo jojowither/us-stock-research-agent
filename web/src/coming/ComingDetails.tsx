@@ -6,7 +6,7 @@ import { Signals, shorten } from "../lead/Signals";
 import { ReadingNotes } from "../ReadingNotes";
 import { Sentence } from "../Sentence";
 import { day, newYorkDate } from "../time";
-import { change, nextStep } from "../words";
+import { change, lacksPeers, nextStep } from "../words";
 import { Lines } from "./Lines";
 import { outlookAlone } from "./outlookAlone";
 import "../lead/lead.css";
@@ -101,6 +101,7 @@ function Reactions({ reactions }: { reactions: PastReaction[] }) {
               </td>
               <td>
                 {past.reaction_vs_peers === null ? "Not known" : change(past.reaction_vs_peers)}
+                {lacksPeers(past) && ` (${past.peers_with_prices} of ${past.peers} peers)`}
               </td>
               <td>{daysInWords(past.reaction_days)}</td>
             </tr>

@@ -189,6 +189,8 @@ const came: ListedCall = listedCall({
     eps: { reported: "0.12", estimated: "0.10" },
     reaction: -6.254,
     reaction_vs_peers: -4.1,
+    peers_with_prices: 48,
+    peers: 55,
     reaction_days: 2,
   },
   release: {
@@ -225,7 +227,11 @@ test("after the call the entry that counts stands beside what came, without a ve
       "Worse",
       "loweredNo revenue or EPS figure was found for the next quarter or the year.",
     ],
-    ["Reaction", "Not asked", "-6.25% over 2 days-4.10% against its peers"],
+    [
+      "Reaction",
+      "Not asked",
+      "-6.25% over 2 days-4.10% against 48 of its 55 peers, the others lack a price",
+    ],
   ]);
   expect(story.textContent).toContain("Slow orders.");
   expect(within(story).getByText("1 entry that does not count")).toBeTruthy();
