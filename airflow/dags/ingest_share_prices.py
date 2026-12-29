@@ -22,9 +22,12 @@ def ingest_share_prices():
         return run("stored-companies").split()
 
     # Tiingo allows 50 requests an hour, fewer than there are Companies. The ones it refuses
-    # wait until the hour has passed, so each round of attempts gets 50 more done.
+    # wait until the hour has passed, so each round of attempts gets 50 more done. 200 Companies
+    # take four rounds; two more are for second requests after a dividend and for a
+    # signals-catch-up that uses the same hour.
     @task(
         pool="tiingo",
+        retries=5,
         retry_delay=timedelta(minutes=65),
         retry_exponential_backoff=0,
     )

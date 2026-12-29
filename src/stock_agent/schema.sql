@@ -80,3 +80,16 @@ BEGIN
     END IF;
 END
 $$;
+
+-- Every request for prices, by whichever process made it: the source counts requests an hour and
+-- bytes a month per account. It also says when a Company's whole history was last stored.
+CREATE TABLE IF NOT EXISTS price_requests (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cik bigint NOT NULL REFERENCES companies (cik),
+    asked_at timestamptz NOT NULL,
+    -- Refused for a limit of the account, so it does not use up another request.
+    refused boolean NOT NULL,
+    bytes bigint NOT NULL,
+    -- Whether its answer took the place of the Company's stored history.
+    replaced_history boolean NOT NULL DEFAULT false
+);

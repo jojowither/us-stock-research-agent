@@ -7,7 +7,7 @@ from decimal import Decimal
 import httpx
 import psycopg
 import pytest
-from conftest import AAPL_PRICES, tiingo_day
+from conftest import AAPL_PRICES, about_companies, tiingo_day
 from fastmcp import Client
 from test_price_ingestion import share_price
 
@@ -205,7 +205,7 @@ async def test_a_person_can_accept_the_lost_days(six_days, tiingo, tiingo_prices
 
     assert price_ingestion.main(["AAPL", "--accept-lost-days"], transport=tiingo) == 0
 
-    assert capsys.readouterr().out == "AAPL: stored the prices of 5 Trading Days\n"
+    assert about_companies(capsys.readouterr().out) == ["AAPL: stored the prices of 5 Trading Days"]
     assert await share_price("AAPL", "2026-06-30") == "203.75"
 
 
@@ -239,7 +239,7 @@ async def test_a_gap_and_a_jump_are_stored_with_a_warning_each(
     assert price_ingestion.main(["AAPL"], transport=tiingo) == 0
 
     captured = capsys.readouterr()
-    assert captured.out == "AAPL: stored the prices of 5 Trading Days\n"
+    assert about_companies(captured.out) == ["AAPL: stored the prices of 5 Trading Days"]
     assert captured.err.splitlines() == [f"stock-ingest-prices: {line}" for line in warnings]
 
 

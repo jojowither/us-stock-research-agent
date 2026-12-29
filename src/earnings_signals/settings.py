@@ -10,6 +10,8 @@ class CallIngestSettings(DatabaseSettings):
     """What ingesting transcripts and EPS results needs: the database and an API key."""
 
     alpha_vantage_key: SecretStr = Field(default=SecretStr(""), validate_default=True)
+    # The free plan's; more in a month on a paid plan.
+    alpha_vantage_daily_requests: int = Field(default=25, ge=1)
 
     @field_validator("alpha_vantage_key")
     @classmethod

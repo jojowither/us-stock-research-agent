@@ -48,8 +48,7 @@ from stock_agent.settings import explain
 COMMAND = "signals-ingest-calls"
 URL = "https://www.alphavantage.co/query"
 TIMEOUT_SECONDS = 30.0
-# The free plan's limits: 25 requests a day, and one a second.
-DAILY_REQUESTS = 25
+# The free plan allows one request a second. How many a day is a setting.
 REQUEST_GAP = 1.2
 
 QUARTERS = {Group.VALIDATION: 4, Group.WATCH: 2}
@@ -145,10 +144,9 @@ def main(
     parser.add_argument(
         "--limit",
         type=count_argument,
-        default=DAILY_REQUESTS,
         metavar="N",
-        help="most requests to make today, earlier runs' included (default: %(default)s, the "
-        "free plan's daily limit)",
+        help="most requests to make today, earlier runs' included (default: "
+        "ALPHA_VANTAGE_DAILY_REQUESTS, or 25, the free plan's daily limit)",
     )
     args = parser.parse_args(argv)
     return print_result(
@@ -187,7 +185,7 @@ def count_argument(text: str) -> int:
 def ingest_calls(
     tickers: list[str] | None = None,
     *,
-    limit: int = DAILY_REQUESTS,
+    limit: int | None = None,
     transport: httpx.BaseTransport | None = None,
     request_gap: float = REQUEST_GAP,
     now: datetime | None = None,
@@ -195,9 +193,9 @@ def ingest_calls(
     dry_run: bool = False,
 ) -> CallIngestion:
     """Fetch and store missing items, the most useful first, until `limit` requests were made
-    today (US Eastern), earlier runs' included. A dry run only sums up which items those are, and
-    needs the tables to exist. Raises Failure when nothing could be tried; what fails later is in
-    the result."""
+    today (US Eastern), earlier runs' included; without a limit, the setting's. A dry run only sums
+    up which items those are, and needs the tables to exist. Raises Failure when nothing could be
+    tried; what fails later is in the result."""
     # httpx logs each request's URL, which holds the API key.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     now = now or datetime.now(UTC)
@@ -206,6 +204,7 @@ def ingest_calls(
     except ValidationError as error:
         problems = "; ".join(explain(problem) for problem in error.errors())
         raise Failure(problems, setup=True) from None
+    daily = settings.alpha_vantage_daily_requests
     try:
         conn = db.connect(settings.database_url)
     except db.DatabaseUnreachable as error:
@@ -229,7 +228,7 @@ def ingest_calls(
                 require_verdicts(conn)
             work = _plan(conn, tickers or [], now, result)
             midnight = datetime.combine(eastern_date(now), datetime.min.time(), EASTERN)
-            allowance = max(0, limit - store.requests_since(conn, midnight))
+            allowance = max(0, (limit or daily) - store.requests_since(conn, midnight))
         except psycopg.Error as error:
             raise Failure(
                 f"the database could not list the missing calls ({first_line(error)})",
@@ -243,7 +242,9 @@ def ingest_calls(
             source = _AlphaVantage(http, key, request_gap)
             # Without any usable Company there is nothing to sum up, only the failures.
             if work is not None:
-                result.summary = _work_through(conn, source, work, allowance, now, result.failures)
+                result.summary = _work_through(
+                    conn, source, work, allowance, daily, now, result.failures
+                )
                 if result.unannounced:
                     result.summary += (
                         f"; {result.unannounced} Companies have no announcement stored"
@@ -569,6 +570,7 @@ def _work_through(
     source: _AlphaVantage,
     work: _Work,
     allowance: int,
+    daily: int,
     now: datetime,
     failures: list[Failure],
 ) -> str:
@@ -613,7 +615,7 @@ def _work_through(
             reason = store.held_transcripts(conn, [ticker])[ticker, item.quarter]
             held.append(f"{ticker} {item.quarter} ({in_words(reason)})")
     remaining = len(work.items) - done.total()
-    days = math.ceil(remaining / DAILY_REQUESTS)
+    days = math.ceil(remaining / daily)
     absent_eps = (
         f"; Alpha Vantage has no EPS results for {', '.join(without_eps)}" if without_eps else ""
     )
@@ -630,7 +632,7 @@ def _work_through(
         f"{stopped}stored {done[_Outcome.TRANSCRIPT]} transcripts and the EPS results of "
         f"{done[_Outcome.EPS_RESULTS]} Companies; {done[_Outcome.NO_TRANSCRIPT]} transcripts "
         f"were not available; {remaining} requests remain, about {days} days at "
-        f"{DAILY_REQUESTS} a day{absent_eps}{held_ones}{doubted_ones}"
+        f"{daily} a day{absent_eps}{held_ones}{doubted_ones}"
     )
 
 

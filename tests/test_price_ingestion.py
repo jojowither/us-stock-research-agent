@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from conftest import AAPL_PRICES, TEST_TIINGO_TOKEN, tiingo_day
+from conftest import AAPL_PRICES, TEST_TIINGO_TOKEN, about_companies, tiingo_day
 from fastmcp import Client
 
 from earnings_signals import store
@@ -40,7 +40,7 @@ async def test_with_no_tickers_every_stored_company_is_ingested(
 
     assert ingest_prices() == 0
 
-    assert capsys.readouterr().out.splitlines() == [
+    assert about_companies(capsys.readouterr().out) == [
         "AAPL: stored the prices of 6 Trading Days",
         "WMT: stored the prices of 1 Trading Days",
     ]
@@ -70,7 +70,7 @@ async def test_at_the_hourly_limit_the_run_stops_and_the_next_one_starts_with_th
     assert price_ingestion.main([], transport=_limited_to(tiingo, 1)) == 1
 
     captured = capsys.readouterr()
-    assert captured.out == "AAPL: stored the prices of 1 Trading Days\n"
+    assert about_companies(captured.out) == ["AAPL: stored the prices of 1 Trading Days"]
     assert captured.err == (
         "stock-ingest-prices: Tiingo's hourly limit is reached with 2 Companies left; run "
         "`uv run stock-ingest-prices` again in an hour\n"
@@ -78,10 +78,23 @@ async def test_at_the_hourly_limit_the_run_stops_and_the_next_one_starts_with_th
 
     assert price_ingestion.main([], transport=_limited_to(tiingo, 2)) == 1
 
-    assert capsys.readouterr().out.splitlines() == [
+    assert about_companies(capsys.readouterr().out) == [
         "JPM: stored the prices of 1 Trading Days",
         "WMT: stored the prices of 1 Trading Days",
     ]
+
+
+def test_companies_that_have_the_newest_day_are_not_counted_as_left(four_companies, tiingo, capsys):
+    four_companies("2026-07-01")
+    assert price_ingestion.main([], transport=tiingo) == 0
+    # As after a scheduled run that was refused half-way.
+    four_companies("2026-07-02")
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 2)) == 1
+    assert "with 2 Companies left" in capsys.readouterr().err
+
+    assert price_ingestion.main([], transport=_limited_to(tiingo, 1)) == 1
+
+    assert "with 1 Companies left" in capsys.readouterr().err
 
 
 async def test_the_companies_whose_prices_are_oldest_go_first(
@@ -96,7 +109,7 @@ async def test_the_companies_whose_prices_are_oldest_go_first(
 
     assert ingest_prices() == 0
 
-    lines = capsys.readouterr().out.splitlines()
+    lines = about_companies(capsys.readouterr().out)
     assert [line.split(":")[0] for line in lines] == ["JPM", "WMT", "AAPL"]
 
 
@@ -442,7 +455,7 @@ async def test_a_company_tiingo_cannot_serve_keeps_its_previous_prices_and_fails
     assert captured.err == (
         f"stock-ingest-prices: AAPL: {reason}, so its previous prices were kept\n"
     )
-    assert captured.out == "WMT: stored the prices of 1 Trading Days\n"
+    assert about_companies(captured.out) == ["WMT: stored the prices of 1 Trading Days"]
     assert await share_price("AAPL", "2026-06-30") == "205.125"
 
 
@@ -457,7 +470,7 @@ async def test_a_ticker_never_ingested_fails_alone_with_a_hint(
     assert captured.err == (
         "stock-ingest-prices: MSFT: not ingested yet; run `uv run stock-ingest MSFT` first\n"
     )
-    assert captured.out == "WMT: stored the prices of 1 Trading Days\n"
+    assert about_companies(captured.out) == ["WMT: stored the prices of 1 Trading Days"]
 
 
 async def test_with_no_company_stored_the_hint_is_to_ingest_first(
