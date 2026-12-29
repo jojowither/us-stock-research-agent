@@ -10,7 +10,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -54,6 +54,10 @@ URL = "https://www.alphavantage.co/query"
 TIMEOUT_SECONDS = 30.0
 # The free plan allows one request a second. How many a day is a setting.
 REQUEST_GAP = 1.2
+
+# Airflow and a command that plan the same requests at once would spend the day's requests twice on
+# the same calls, so one process at a time does it.
+WORK = "transcripts"
 
 QUARTERS = {Group.VALIDATION: 4, Group.WATCH: 2}
 # A transcript can appear days after its call, and it is not coming once the source still had none
@@ -197,25 +201,46 @@ def ingest_calls(
     dry_run: bool = False,
 ) -> CallIngestion:
     """Fetch and store missing items, the most useful first, until `limit` requests were made
-    today (US Eastern), earlier runs' included; without a limit, the setting's. A dry run only sums
-    up which items those are, and needs the tables to exist. Raises Failure when nothing could be
-    tried; what fails later is in the result."""
+    today (US Eastern), earlier runs' included; without a limit, the setting's. It first waits for
+    any other process that does the same. A dry run only sums up which items those are, and needs
+    the tables to exist. Raises Failure when nothing could be tried; what fails later is in the
+    result."""
     # httpx logs each request's URL, which holds the API key.
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    now = now or datetime.now(UTC)
     try:
         settings = settings or CallIngestSettings()
     except ValidationError as error:
         problems = "; ".join(explain(problem) for problem in error.errors())
         raise Failure(problems, setup=True) from None
-    daily = settings.alpha_vantage_daily_requests
     try:
-        conn = db.connect(settings.database_url)
+        # A dry run spends nothing, so it need not wait.
+        with nullcontext() if dry_run else db.only_one(settings.database_url, WORK, wait=True):
+            return _ingest(
+                tickers or [],
+                limit=limit,
+                transport=transport,
+                request_gap=request_gap,
+                now=now or datetime.now(UTC),
+                settings=settings,
+                dry_run=dry_run,
+            )
     except db.DatabaseUnreachable as error:
         raise Failure(str(error), passing=True, setup=True) from error
 
+
+def _ingest(
+    tickers: list[str],
+    *,
+    limit: int | None,
+    transport: httpx.BaseTransport | None,
+    request_gap: float,
+    now: datetime,
+    settings: CallIngestSettings,
+    dry_run: bool,
+) -> CallIngestion:
+    daily = settings.alpha_vantage_daily_requests
     result = CallIngestion()
-    with conn:
+    with db.connect(settings.database_url) as conn:
         try:
             if not dry_run:
                 store.apply_schema(conn)
@@ -230,7 +255,7 @@ def ingest_calls(
             conn.autocommit = True
             if dry_run:
                 require_verdicts(conn)
-            work = _plan(conn, tickers or [], now, result)
+            work = _plan(conn, tickers, now, result)
             midnight = datetime.combine(eastern_date(now), datetime.min.time(), EASTERN)
             allowance = max(0, (limit or daily) - store.requests_since(conn, midnight))
         except psycopg.Error as error:
@@ -254,6 +279,13 @@ def ingest_calls(
                         f"; {result.unannounced} Companies have no announcement stored"
                     )
     return result
+
+
+def count_missing(conn: psycopg.Connection, now: datetime) -> int:
+    """How many transcripts and EPS results of both groups are due, whatever the day's limit.
+    Raises Failure and psycopg.Error."""
+    work = _plan(conn, [], now, CallIngestion())
+    return 0 if work is None else len(work.items)
 
 
 def _plan(

@@ -7,8 +7,9 @@ import pytest
 from test_stopping_rule import call
 
 from earnings_signals.calls import EASTERN, Announcement
-from earnings_signals.next_run import OpenCall, coming_call, lost_for_the_rule_at, run_again_by
+from earnings_signals.next_run import OpenCall, coming_call, run_again_by
 from earnings_signals.stopping_rule import read_before_the_result
+from earnings_signals.trading_calendar import counting_deadline
 
 
 def eastern(month: int, day: int, hour: int, minute: int = 0, year: int = 2027) -> datetime:
@@ -35,7 +36,7 @@ def test_the_rules_deadline_is_the_moment_from_which_the_rule_drops_a_call():
     # Entry on the 29th, then the 30th, 31st, and in January the 4th, 5th and 6th.
     last = eastern(1, 6, 16)
 
-    assert lost_for_the_rule_at(at) == last
+    assert counting_deadline(at) == last
 
     measured = call(date(2026, 12, 28), 0.0)
     main = measured.main.model_copy(update={"exit_day": date(2027, 1, 6)})

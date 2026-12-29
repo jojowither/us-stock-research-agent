@@ -2,6 +2,7 @@
 made up; the shapes of the answers are the API's."""
 
 import logging
+import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -15,6 +16,7 @@ from earnings_signals import call_ingestion, store
 from earnings_signals.calls import EASTERN, Announcement, EpsResult, Transcript, previous_quarter
 from earnings_signals.groups import Group, companies
 from earnings_signals.held_transcript import Doubt, HoldReason, Verdict
+from stock_agent import db
 from stock_agent.db import Company
 
 KEY = "TESTKEY123"
@@ -278,6 +280,22 @@ def test_each_item_is_committed_before_the_next_request(nvidia, source):
     assert call_ingestion.main(argv, transport=transport, request_gap=0, now=NOW) == 0
 
     assert committed == [0, 1]
+
+
+def test_it_waits_for_another_process_that_fetches_transcripts(nvidia, run, source):
+    """Beside Airflow or signals-catch-up, both would plan and pay for the same requests."""
+    codes: list[int] = []
+    command = threading.Thread(target=lambda: codes.append(run("NVDA", "--limit", "2")))
+
+    with db.only_one(nvidia, "transcripts", wait=True):
+        command.start()
+        command.join(timeout=1)
+        assert command.is_alive()
+        assert source.asked == []
+    command.join(timeout=10)
+
+    assert codes == [0]
+    assert source.asked == ["NVDA 2027Q3", "NVDA 2027Q2"]
 
 
 def test_a_limit_below_one_is_refused(capsys):

@@ -15,7 +15,7 @@ import psycopg
 from pydantic import ValidationError
 
 from earnings_signals import call_ingestion, next_run, update, validation
-from earnings_signals.call_ingestion import CallIngestion, count_argument
+from earnings_signals.call_ingestion import count_argument
 from earnings_signals.calls import EASTERN
 from earnings_signals.freshness import clocks, prices_due_until
 from earnings_signals.reading import Clock, Sleep
@@ -251,7 +251,7 @@ def _say_when_to_run_again(settings: CatchUpSettings, now: datetime) -> int:
     try:
         with db.connect(settings.database_url) as conn:
             line = next_run.run_again_by(next_run.find_open_calls(conn, now), now)
-            missing = call_ingestion._plan(conn, [], now, CallIngestion())
+            missing = call_ingestion.count_missing(conn, now)
     except (db.DatabaseUnreachable, Failure) as error:
         _complain(f"by when to run again is not known: {error}")
         return 1
@@ -262,8 +262,7 @@ def _say_when_to_run_again(settings: CatchUpSettings, now: datetime) -> int:
     return 0
 
 
-def _days_of_requests(missing: call_ingestion._Work | None, daily: int) -> str:
-    items = 0 if missing is None else len(missing.items)
+def _days_of_requests(items: int, daily: int) -> str:
     if not items:
         return "No transcript or EPS result is due now."
     days = math.ceil(items / daily)

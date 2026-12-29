@@ -19,9 +19,9 @@ from earnings_signals.announcement_ingestion import ingest_announcements
 from earnings_signals.call_ingestion import (
     UNREACHED,
     count_argument,
+    ingest_calls,
     print_result,
 )
-from earnings_signals.call_turn import ingest_calls_in_turn
 from earnings_signals.calls import StoredCall, previous_quarter
 from earnings_signals.estimates import EXPECTED_DAYS_AHEAD
 from earnings_signals.freshness import clocks, describe, find_freshness
@@ -208,7 +208,7 @@ def run_steps(
                     clock=clock,
                 )
             fetched = print_result(
-                lambda: ingest_calls_in_turn(
+                lambda: ingest_calls(
                     transport=calls_transport,
                     request_gap=calls_gap,
                     now=clock(),

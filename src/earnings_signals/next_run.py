@@ -12,18 +12,18 @@ from earnings_signals.estimates import DAYS_BETWEEN, estimate_next
 from earnings_signals.freshness import clocks
 from earnings_signals.groups import Group, companies, group_of
 from earnings_signals.readings import chosen_call_readings, find_announcements
-from earnings_signals.returns import MARKET_CLOSE, day_after_announcement
 from earnings_signals.stopping_rule import counts
-from earnings_signals.trading_calendar import in_time_deadline, is_trading_day
+from earnings_signals.trading_calendar import (
+    NEVER_COUNTED_AFTER,
+    counting_deadline,
+    in_time_deadline,
+)
 from earnings_signals.update import announced_calls
-from earnings_signals.validation import MAIN_HORIZON, _decision_made
+from earnings_signals.validation import decision_made
 
 # How much earlier than its estimated day a call is expected at most: the estimate is usually right
 # within a week.
 EARLIER_BY = timedelta(days=7)
-# Longer than six Trading Days with the weekends and holidays between them, so an older call has no
-# deadline ahead. The calendar need not reach back to it.
-NEVER_OPEN_AFTER = timedelta(days=20)
 
 
 @dataclass(frozen=True)
@@ -52,7 +52,7 @@ class OpenCall:
 
 def find_open_calls(conn: psycopg.Connection, now: datetime) -> list[OpenCall]:
     """Raises Failure and psycopg.Error."""
-    is_rule_open = _decision_made(conn) is None
+    is_rule_open = decision_made(conn) is None
     read = {key for key, chosen in chosen_call_readings(conn).items() if chosen.counts}
     found = [
         OpenCall(
@@ -61,7 +61,7 @@ def find_open_calls(conn: psycopg.Connection, now: datetime) -> list[OpenCall]:
             announced_at,
             is_rule_open and group_of(call.ticker) is Group.VALIDATION,
         )
-        for call, announced_at in announced_calls(conn, now - NEVER_OPEN_AFTER)
+        for call, announced_at in announced_calls(conn, now - NEVER_COUNTED_AFTER)
         if (call.ticker, call.fiscal_quarter) not in read
     ]
     for ticker in companies(Group.VALIDATION):
@@ -94,25 +94,13 @@ def coming_call(
     )
 
 
-def lost_for_the_rule_at(announced_at: datetime) -> datetime:
-    """The close from which the Stopping Rule no longer counts a call that was not read: that of the
-    day its measured return ends on. Raises Failure outside the listed years."""
-    day = eastern_date(announced_at)
-    days: list[date] = []
-    while (end := day_after_announcement(days, announced_at, later=MAIN_HORIZON)) is None:
-        day += timedelta(days=1)
-        if is_trading_day(day):
-            days.append(day)
-    return datetime.combine(end, MARKET_CLOSE, EASTERN)
-
-
 def run_again_by(calls: Sequence[OpenCall], now: datetime) -> str:
     """The first deadline after `now` of each kind, the earlier one first, with the calls it is of.
     Raises Failure outside the listed years."""
-    calls = [call for call in calls if now - call.announced_at < NEVER_OPEN_AFTER]
+    calls = [call for call in calls if now - call.announced_at < NEVER_COUNTED_AFTER]
     in_time = [(in_time_deadline(call.announced_at), call) for call in calls]
     for_the_rule = [
-        (lost_for_the_rule_at(call.announced_at), call)
+        (counting_deadline(call.announced_at), call)
         for call in calls
         if call.for_the_rule and counts(eastern_date(call.announced_at))
     ]

@@ -11,7 +11,7 @@ from stock_agent.passing import Failure
 
 # Longer than any weekend with holidays beside it, so an older call's deadline is certainly over.
 NEVER_NEW_AFTER = timedelta(days=10)
-# The same for the deadline five Trading Days later.
+# The same for the deadline five Trading Days later. The calendar need not reach back further.
 NEVER_COUNTED_AFTER = timedelta(days=20)
 
 

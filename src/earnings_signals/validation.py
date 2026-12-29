@@ -285,7 +285,7 @@ def _validate(conn: psycopg.Connection) -> str:
     require_verdicts(conn)
     try:
         stored = _load(conn)
-        made = _decision_made(conn)
+        made = decision_made(conn)
     except ValidationError as error:
         # Its text quotes the row, and a row can hold a call's words.
         raise Failure(
@@ -321,7 +321,7 @@ def _validate(conn: psycopg.Connection) -> str:
     return summarize(report, stored.trading_days[-1])
 
 
-def _decision_made(conn: psycopg.Connection) -> DecisionMade | None:
+def decision_made(conn: psycopg.Connection) -> DecisionMade | None:
     """The first decision any stored report holds. Read on its own, so that a report in an older
     format, or one without a card stored since, does not reopen it."""
     row = conn.execute(
@@ -1652,9 +1652,9 @@ def _card_lines(card: SignalCard | None) -> list[str]:
         "what to read by the finished result.",
         "- Not passing means no evidence, not proof of no effect: 20 calls can only show a "
         "difference of about 5.5 points reliably. With a true effect of 3 points the score would "
-        "be retired about half of the time. Both are estimates for the first 50 Companies. The "
-        "added ones are smaller and probably move more, so the same difference is then missed more "
-        "often.",
+        "be retired about half of the time. Both are estimates from a simulation. It assumes that "
+        "the shares of the Companies added for calls from 2027 on move about as much as those of "
+        "the first 50; if they move more, a difference is missed more often.",
     ]
 
 
