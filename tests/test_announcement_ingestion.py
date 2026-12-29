@@ -651,9 +651,11 @@ def test_an_amendment_with_an_unusual_heading_of_its_income_statement_is_found(
     ingest, empty_database, sec, amd
 ):
     sec.add_release(AMD, "2026-10-28", documents={}, accepted="2026-10-28 16:05:00")
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-10-30", report="2026-09-30")
+    assert ingest("AMD") == 0
+    assert chosen(empty_database) == ten_q  # Stored without a release at first.
     words = f"{THIRD}</p><p>{SUMMARY}{BALANCE_SHEETS}{LETTER}"
     amendment = add_unlabelled(sec, "2026-10-29", words, form="8-K/A", statements=False)
-    sec.add_filing(AMD, "10-Q", "2026-10-30", report="2026-09-30")
 
     assert ingest("AMD") == 0
 
