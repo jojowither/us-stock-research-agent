@@ -443,6 +443,7 @@ def test_a_two_row_table_header_does_not_make_a_date_of_two_columns():
         ("We have not completed our balance sheet or income statement", 0),
         ("Estimates.\n\nOur Balance Sheet and Income Statement may still change.", 0),
         ("Balance Sheet and Cash Flow\n\nWe expect revenue of 9.", 0),
+        ("Statements of Operations\n\nRevenue 9", 0),
     ],
 )
 def test_financial_statements_are_known_by_their_headings(text, expected):
@@ -639,6 +640,48 @@ def test_the_companys_report_of_its_results_is_known_however_it_is_laid_out(
     ingest("AMD")
 
     assert chosen(empty_database) == release
+
+
+# A Company may head its income statement "Summary of Results", which no heading tells.
+SUMMARY = "Summary of Results</p><p>September 30, 2026"
+BALANCE_SHEETS = "</p><p>Consolidated Balance Sheets as of</p><p>"
+
+
+def test_an_amendment_with_an_unusual_heading_of_its_income_statement_is_found(
+    ingest, empty_database, sec, amd
+):
+    sec.add_release(AMD, "2026-10-28", documents={}, accepted="2026-10-28 16:05:00")
+    words = f"{THIRD}</p><p>{SUMMARY}{BALANCE_SHEETS}{LETTER}"
+    amendment = add_unlabelled(sec, "2026-10-29", words, form="8-K/A", statements=False)
+    sec.add_filing(AMD, "10-Q", "2026-10-30", report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    row = stored(empty_database, "AMD")["2026Q3"]
+    assert (row.accession_number, row.announced_at) == (
+        amendment,
+        datetime(2026, 10, 28, 20, 5, tzinfo=UTC),
+    )
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        f"{THIRD}</p><p>{SUMMARY}</p><p>{LETTER}",
+        f"{THIRD}</p><p>{SUMMARY}{BALANCE_SHEETS}Our net loss narrowed.",
+    ],
+    ids=["no balance sheet", "short"],
+)
+def test_a_report_of_results_needs_a_balance_sheet_and_the_length_of_a_release(
+    ingest, empty_database, sec, amd, capsys, words
+):
+    add_unlabelled(sec, "2026-10-29", words, form="8-K/A", statements=False)
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-10-30", report="2026-09-30")
+
+    ingest("AMD")
+
+    assert chosen(empty_database) == ten_q
+    assert "Exhibit 99 holds no financial statements" in capsys.readouterr().out
 
 
 def test_a_release_under_another_item_does_not_wait_for_the_10_q(

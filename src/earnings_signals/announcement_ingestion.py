@@ -717,7 +717,7 @@ def _not_the_results(text: str, company: Company, period_end: date) -> str | Non
     """Why the text of an 8-K that does not say it reports results is not the Earnings Release
     of the quarter, or None if it is. Statements alone prove little here: those of a Company
     that was bought, or of a merger's two sides together, come in an 8-K too."""
-    if not has_statements(text):
+    if not (has_statements(text) or (_has_balance_sheet(text) and is_full_length(text))):
         return _NO_STATEMENTS
     opening = text[:OPENING_LENGTH]
     if _PRELIMINARY.search(opening) or _EXPECTED.search(opening):
@@ -849,14 +849,21 @@ _RESULT = re.compile(
 
 def has_statements(text: str) -> bool:
     """Whether the text holds the financial statements, not only words about them."""
-    headings = [
+    return _has_balance_sheet(text) and any(map(_INCOME_STATEMENT.search, _headings(text)))
+
+
+def _has_balance_sheet(text: str) -> bool:
+    """Enough for a text that is_full_length: some Companies head their income statement
+    "Summary of Results"."""
+    return any(map(_BALANCE_SHEET.search, _headings(text)))
+
+
+def _headings(text: str) -> list[str]:
+    return [
         line
         for line in text.splitlines()
         if not line.endswith((".", ",", ";", "!", "?")) and len(line.split()) <= HEADING_MAX_WORDS
     ]
-    return any(map(_BALANCE_SHEET.search, headings)) and any(
-        map(_INCOME_STATEMENT.search, headings)
-    )
 
 
 OPENING_LENGTH = 1_500
