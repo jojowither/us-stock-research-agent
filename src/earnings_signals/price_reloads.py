@@ -33,8 +33,8 @@ def not_reloaded(
     known: Sequence[KnownCall], due_since: date, priced: Collection[str], reloads: Reloads
 ) -> tuple[date, list[str]]:
     """The last day a decision of `due_since` measures, and the `priced` Companies and Peers of its
-    calls whose whole history was not stored on a later day. A delisted one need not be stored again
-    once its last day is over."""
+    calls whose whole history was not stored on a later day. A delisted one is never waited for: the
+    source may no longer serve it. `reload_note` names it."""
     used = [
         one.call
         for one in known
@@ -45,7 +45,7 @@ def not_reloaded(
 
     def is_reloaded(ticker: str) -> bool:
         day = reloads.get(ticker)
-        return day is not None and day > min(last_day, DELISTED.get(ticker, last_day))
+        return ticker in DELISTED or (day is not None and day > last_day)
 
     return last_day, sorted(t for t in peers if t in priced and not is_reloaded(t))
 
@@ -65,6 +65,16 @@ def reload_note(priced: Collection[str], reloads: Reloads, today: date) -> str:
         parts.append(
             f"Of {unknown} {'Company' if unknown == 1 else 'Companies'} it is not known when the "
             "whole history was last stored."
+        )
+    gone = sorted(
+        ticker
+        for ticker in priced
+        if ticker in DELISTED and (ticker not in known or known[ticker] <= DELISTED[ticker])
+    )
+    if gone:
+        parts.append(
+            f"The prices of {', '.join(gone)}, delisted, were not stored whole again after the "
+            "last Trading Day; no decision waits for that."
         )
     parts.append("A later correction of an older day is not in these prices.")
     return " ".join(parts)

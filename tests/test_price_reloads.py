@@ -7,7 +7,7 @@ from test_stopping_rule import call
 
 from earnings_signals import price_reloads
 from earnings_signals.groups import FIRST_VALIDATION_GROUP, VALIDATION_GROUP
-from earnings_signals.price_reloads import not_reloaded
+from earnings_signals.price_reloads import not_reloaded, reload_note
 from earnings_signals.stopping_rule import KnownCall
 
 CHIPS = VALIDATION_GROUP["semiconductors"]
@@ -47,13 +47,20 @@ def test_a_call_from_before_the_larger_group_needs_the_first_companies_alone():
     assert missing == sorted(FIRST_VALIDATION_GROUP["semiconductors"])
 
 
-@pytest.mark.parametrize(("stored_on", "is_missing"), [(3, False), (2, True)])
-def test_a_delisted_company_need_not_be_stored_again_after_its_last_day(
-    monkeypatch, stored_on, is_missing
-):
+@pytest.mark.parametrize("stored_on", [None, date(2027, 1, 4)])
+def test_a_delisted_company_is_named_but_never_waited_for(monkeypatch, stored_on):
+    """The source may no longer serve its prices, and then the decision would wait forever."""
     monkeypatch.setitem(price_reloads.DELISTED, CHIPS[1], date(2027, 2, 2))
-    reloads = {CHIPS[1]: date(2027, 2, stored_on)}
+    reloads = {CHIPS[1]: stored_on}
 
     _, missing = not_reloaded([FEBRUARY], DUE, [CHIPS[1]], reloads)
 
-    assert missing == ([CHIPS[1]] if is_missing else [])
+    assert missing == []
+    note = reload_note([CHIPS[1]], reloads, DUE)
+    assert f"The prices of {CHIPS[1]}, delisted, were not stored whole again" in note
+
+
+def test_a_delisted_company_stored_whole_after_its_last_day_is_not_named(monkeypatch):
+    monkeypatch.setitem(price_reloads.DELISTED, CHIPS[1], date(2027, 2, 2))
+
+    assert "delisted" not in reload_note([CHIPS[1]], {CHIPS[1]: date(2027, 2, 3)}, DUE)
