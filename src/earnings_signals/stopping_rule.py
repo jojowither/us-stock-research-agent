@@ -92,7 +92,8 @@ def signal_card(
     enough to count here, and `known` has none of those read too late.
     `made` is the decision of an earlier report: it stands even when a figure it rests on was
     corrected since. `waits_for_prices`: a call that counts lacks prices that other shares have
-    already, so a decision without it could differ from the one a later run finds."""
+    already, or stored ones may have been corrected since, so a later run could find another
+    decision."""
     counted = [one for one in known if counts(eastern_date(one.call.announced_at))]
     current = _as_of(counted, today)
     known_at_confirmation = None

@@ -263,6 +263,13 @@ class Market:
                         )
                     )
             db.save_share_prices(self.conn, cik, prices)
+            self.reload(ticker, self.days[-1] + timedelta(days=1))
+
+    def reload(self, ticker: str, day: date) -> None:
+        """Its whole price history was stored on `day`, at noon in New York."""
+        at = datetime.combine(day, time(12), EASTERN)
+        request = db.log_price_request(self.conn, self.ciks[ticker], at, refused=False, size=1)
+        db.mark_history_replaced(self.conn, request)
 
 
 @pytest.fixture
@@ -748,6 +755,67 @@ def test_the_one_decision_is_stored_and_printed(
     assert "on 2026-12-26. Newly avoided calls known by then: 0." in printed
     assert "PROPOSAL" not in printed
     assert "interim" not in printed
+
+
+def test_the_decision_waits_until_every_whole_history_is_newer_than_the_last_measured_day(
+    conn, capsys, run_on, confirmed
+):
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    twenty_newly_avoided(market)
+    market.save_prices()
+    conn.execute("DELETE FROM price_requests")
+    # On the last day itself its close may be missing. The chip makers are no Peers of these calls.
+    late = SOFTWARE[:2]
+    for ticker in SOFTWARE:
+        market.reload(ticker, KNOWN_ON + timedelta(days=ticker not in late))
+
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert (card(report).decision, card(report).decided_on) == (Decision.NOT_YET, None)
+    assert note_starting(report, "The stopping rule could decide now, but waits") == (
+        "The stopping rule could decide now, but waits until the whole price history of every "
+        "share it uses was stored after 2027-02-09, the last day it measures. Run `uv run "
+        f"stock-ingest-prices {' '.join(sorted(late))}`, at most 50 of them an hour, and then "
+        "`uv run signals-validate`."
+    )
+    assert "- Decision: none yet." in capsys.readouterr().out
+
+    for ticker in late:
+        market.reload(ticker, date(2027, 2, 27))
+    assert validation.main([]) == 0
+
+    report = latest_report(conn)
+    assert card(report).decision is Decision.KEEP
+    assert not [note for note in report.notes if "could decide now" in note]
+
+
+def test_the_report_says_how_old_the_oldest_whole_history_is(conn, run_on):
+    market = Market(conn, last=date(2027, 2, 12), first=date(2026, 11, 2))
+    twenty_newly_avoided(market)
+    market.save_prices()
+    conn.execute("DELETE FROM price_requests")
+    for ticker in market.ciks:
+        market.reload(ticker, date(2027, 2, 19 if ticker == "AMD" else 20))
+    market.reload("NVDA", date(2027, 2, 21))
+
+    def oldest() -> str:
+        assert validation.main([]) == 0
+        [found] = [n for n in latest_report(conn).notes if "A later correction of an older" in n]
+        return found
+
+    # The report is of 2027-03-01.
+    assert oldest() == (
+        "The oldest whole price history, of AMD, was stored on 2027-02-19, 10 days before this "
+        "report. A later correction of an older day is not in these prices."
+    )
+
+    # As for prices stored before requests were logged.
+    conn.execute("DROP TABLE price_requests")
+    assert oldest() == (
+        f"Of {len(market.ciks)} Companies it is not known when the whole history was last stored. "
+        "A later correction of an older day is not in these prices."
+    )
 
 
 def test_the_decision_survives_late_eps_and_older_reports(conn, run_on, confirmed):

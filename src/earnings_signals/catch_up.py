@@ -18,6 +18,7 @@ from earnings_signals import call_ingestion, next_run, update, validation
 from earnings_signals.call_ingestion import count_argument
 from earnings_signals.calls import EASTERN
 from earnings_signals.freshness import clocks, prices_due_until
+from earnings_signals.next_run import Capacity
 from earnings_signals.reading import Clock, Sleep
 from earnings_signals.trading_calendar import is_trading_day
 from earnings_signals.update import DEFAULT_READINGS, UpdateSettings
@@ -145,7 +146,11 @@ def main(
                 f"{len(prices.left)} Companies may still lack prices, as Tiingo's hourly limit is "
                 f"reached; run again after {clocks(prices.again_at)}, or with --wait"
             )
-    codes.append(_say_when_to_run_again(settings, clock()))
+    codes.append(
+        _say_when_to_run_again(
+            settings, clock(), limit=args.limit, looked_since=None if dry_run else started
+        )
+    )
     # 2, a setup problem, wins over 1, a failed run.
     return max(codes)
 
@@ -246,11 +251,17 @@ def _published_until(now: datetime) -> date:
     return prices_due_until(now)
 
 
-def _say_when_to_run_again(settings: CatchUpSettings, now: datetime) -> int:
+def _say_when_to_run_again(
+    settings: CatchUpSettings, now: datetime, *, limit: int, looked_since: datetime | None
+) -> int:
     """Print the last line. Returns the exit code."""
+    daily = settings.alpha_vantage_daily_requests
     try:
         with db.connect(settings.database_url) as conn:
-            line = next_run.run_again_by(next_run.find_open_calls(conn, now), now)
+            capacity = Capacity(daily, call_ingestion.requests_today(conn, now), limit)
+            parts = [next_run.run_again_by(next_run.find_open_calls(conn, now), now, capacity)]
+            if left_out := next_run.not_covered(conn, looked_since):
+                parts.append(next_run.describe_not_covered(left_out))
             missing = call_ingestion.count_missing(conn, now)
     except (db.DatabaseUnreachable, Failure) as error:
         _complain(f"by when to run again is not known: {error}")
@@ -258,7 +269,7 @@ def _say_when_to_run_again(settings: CatchUpSettings, now: datetime) -> int:
     except psycopg.Error as error:
         _complain(f"by when to run again is not known: the database failed ({first_line(error)})")
         return 1
-    print(f"{line} {_days_of_requests(missing, settings.alpha_vantage_daily_requests)}")
+    print(" ".join([*parts, _days_of_requests(missing, daily)]))
     return 0
 
 

@@ -23,6 +23,7 @@ from pydantic import (
     WrapValidator,
 )
 
+from earnings_signals.calls import eastern_date
 from earnings_signals.trading_calendar import missing_trading_days
 from stock_agent import db
 from stock_agent.db import Company, DailyPrice, StoredHistory
@@ -307,7 +308,9 @@ def ingest_prices(
         try:
             if left:
                 again_at = _served_again_at(conn, clock())
-            in_a_month = db.price_bytes_since(conn, clock() - A_MONTH)
+            a_month_ago = clock() - A_MONTH
+            in_a_month = db.price_bytes_since(conn, a_month_ago)
+            first = db.first_price_request(conn)
         except psycopg.Error as error:
             complain(f"the database could not sum up the requests ({first_line(error)})")
             failed = True
@@ -315,12 +318,18 @@ def ingest_prices(
         else:
             print(
                 f"Tiingo sent {_megabytes(tiingo.received)} MB in this run and "
-                f"{_megabytes(in_a_month)} MB in the last 30 days, of "
+                f"{_megabytes(in_a_month)} MB {_since(first, a_month_ago)}, of "
                 f"{MONTHLY_BYTES // 10**6} MB a month"
             )
         if up_to_date:
             print(f"{up_to_date} Companies already had the prices up to {latest.day}")
     return PriceRun(1 if failed or left else 0, tickers, served, left, again_at)
+
+
+def _since(first: datetime | None, a_month_ago: datetime) -> str:
+    if first is None or first <= a_month_ago:
+        return "in the last 30 days"
+    return f"since {eastern_date(first)}, when counting began"
 
 
 def _megabytes(count: int) -> str:

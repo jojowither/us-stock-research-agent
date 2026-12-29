@@ -26,11 +26,17 @@ That is about 3 MB a run for 98 Companies and 6 MB for 200. Each request is logg
 The developer will not keep Airflow running, so `signals-catch-up` does in one command what the scheduled price and transcript runs do and what follows them: backup, prices, announcements, transcripts, readings, validation. Financial Facts and Passages keep `stock-ingest`. Airflow stays as a choice, and both may run at once:
 
 - A Company's prices are compared and stored under a lock on that Company, so two runs add a day once, and none adds a day to a history the other has just restated.
-- Transcripts are fetched by one process at a time; the other waits, and then plans with what is stored. `signals-ingest-calls` does not wait yet.
+- Transcripts are fetched by one process at a time; the other waits, and then plans with what is stored.
 - Only one run reads calls at a time, since both would pay; the second one leaves that step out.
 - Tiingo decides when the hour is full. The log of all requests only tells how long to wait.
 
-It ends with the time to run it again: the first deadline of a call that is announced and unread, or that may be announced from a week before its estimated day on. It names the close after which a call is no longer In Time, and that of the fifth Trading Day, after which the Stopping Rule never counts it.
+It ends with the time to run it again, once for In Time and once for the Stopping Rule. A deadline alone is too late: up to 17 calls a day can wait for 25 requests a day and 15 readings a run. So the command plays through one run a day, in the order of work that the transcripts and readings really have, and names the last start that loses no more calls than starting now:
+
+- A coming call is taken to come as early as it can: a week before its estimated day, but not before the last look at the SEC that worked, and at most 22 on a day, the busiest day so far scaled to 190 Companies. For the Stopping Rule's date it goes before every announced one, since a New Call comes first whenever it comes.
+- EPS results do not count, as they are asked for after all of these.
+- While calls are expected, no date is more than 7 days ahead: 2 of 85 past estimates were more than a week late.
+
+In 300 invented seasons of 150 calls, following the Stopping Rule's bare deadline until half an hour before it lost calls in 95 of them, up to 19; following the date named now lost none.
 
 ## Considered Options
 

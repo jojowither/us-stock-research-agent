@@ -17,7 +17,7 @@ from test_announcement_ingestion import AMD, NVDA, sec
 from test_call_ingestion import source
 from test_update import NOW, _rows, backup_name, backups, gemini, reading_times, release_gemini
 
-from earnings_signals import catch_up, update, validation
+from earnings_signals import catch_up, next_run, store, update, validation
 from earnings_signals.checks import increment_of
 from earnings_signals.reading import reader
 from earnings_signals.release_reader import release_reader
@@ -78,9 +78,16 @@ def prices(tiingo, tiingo_prices) -> Tiingo:
 
 
 @pytest.fixture
-def run(empty_database, prices, sec, source, gemini, release_gemini, backups, clock, monkeypatch):
-    """Run the command with only NVDA and AMD in the groups."""
-    listed = {"validation": ["NVDA", "AMD"], "watch": []}
+def groups() -> dict[str, list[str]]:
+    return {"validation": ["NVDA", "AMD"], "watch": []}
+
+
+@pytest.fixture
+def run(
+    empty_database, prices, sec, source, gemini, release_gemini, backups, clock, groups, monkeypatch
+):
+    """Run the command with only the Companies of `groups`."""
+    listed = groups
     for module in ("announcement_ingestion", "call_ingestion", "freshness", "update", "next_run"):
         monkeypatch.setattr(f"earnings_signals.{module}.companies", listed.__getitem__)
     monkeypatch.setattr(validation, "_now", clock)
@@ -132,12 +139,12 @@ def a_day_later(clock: Clock, tiingo_prices: dict[str, list[dict]]) -> None:
 
 
 LAST_LINE = (
-    # AMD's last quarter is dated 5 August, so the next call can come at any moment...
+    # AMD's last quarter is dated 5 August, so the next call can come at any moment, and none is
+    # known that the Stopping Rule counts.
     "Run again by 2026-11-18 16:00 US Eastern (2026-11-19 05:00 Taiwan): then AMD 2026Q3 (not "
-    "announced yet) is no longer In Time. "
-    # ...and NVDA's 60 days after 17 November, a Saturday before a Monday without trading.
-    "By 2027-01-26 16:00 US Eastern (2027-01-27 05:00 Taiwan), NVDA 2027Q4 (not announced yet) is "
-    "lost for the Stopping Rule. "
+    "announced yet) is no longer In Time. For the Stopping Rule, run again by 2026-11-24 21:20 US "
+    "Eastern (2026-11-25 10:20 Taiwan): calls are expected, and one can come earlier than "
+    "estimated. "
 )
 
 
@@ -201,6 +208,71 @@ def test_once_the_score_is_judged_no_call_can_be_lost_for_the_rule(
     last = capsys.readouterr().out.splitlines()[-1]
     assert "In Time" in last
     assert "Stopping Rule" not in last
+
+
+def last_line(capsys) -> str:
+    return capsys.readouterr().out.splitlines()[-1]
+
+
+def test_a_coming_call_of_the_watch_group_has_the_first_date_alone(
+    run, groups, empty_database, clock, capsys
+):
+    groups |= {"validation": ["NVDA"], "watch": ["AMD"]}
+
+    assert run() == 0
+
+    said = last_line(capsys)
+    assert "2026-11-18 16:00 US Eastern" in said
+    assert "then AMD 2026Q3 (not announced yet) is no longer In Time" in said
+    with db.connect(empty_database) as conn:
+        found = {c.ticker: c.for_the_rule for c in next_run.find_open_calls(conn, clock.now)}
+    assert found == {"NVDA": True, "AMD": False}
+
+
+def test_a_company_without_an_announcement_or_a_look_that_worked_is_named(
+    run, stored, sec, clock, groups, capsys
+):
+    groups["watch"].append("OKLO")
+    assert run("--dry-run") == 0
+    assert (
+        "Not covered, for want of an announcement or of a look at the SEC that worked: OKLO."
+    ) in last_line(capsys)
+
+    clock.now += timedelta(days=1)
+    sec.serve(COMPANY_TICKERS_URL, "down", status=503)
+    assert run() == 1
+    assert "that worked: NVDA, AMD, OKLO." in last_line(capsys)
+
+
+def test_a_coming_call_counts_from_the_last_look_that_worked(run, stored, clock, capsys):
+    # The look was on Tuesday evening: a call announced since is In Time only until Wednesday.
+    clock.now = datetime(2026, 11, 18, 15, tzinfo=UTC)
+
+    assert run("--dry-run") == 0
+
+    assert "Run again by 2026-11-18 16:00 US Eastern" in last_line(capsys)
+
+
+def test_what_the_runs_can_still_do_is_taken_from_the_database_and_the_options(
+    run, monkeypatch, empty_database, clock, capsys
+):
+    passed_on = []
+    real = next_run.run_again_by
+    monkeypatch.setattr(
+        next_run, "run_again_by", lambda *given: passed_on.append(given) or real(*given)
+    )
+    monkeypatch.setenv("ALPHA_VANTAGE_DAILY_REQUESTS", "1")
+
+    assert run("--limit", "7") == 0
+
+    [(calls, now, capacity)] = passed_on
+    assert (now, capacity) == (clock.now, next_run.Capacity(daily=1, used_today=1, readings=7))
+    # The one request brought NVDA's newest transcript or the one it is read against.
+    to_fetch = {(call.ticker, call.fiscal_quarter): call.to_fetch for call in calls}
+    with db.connect(empty_database) as conn:
+        asked = set(store.transcript_checks(conn, "NVDA"))
+    assert len(asked) == 1
+    assert set(to_fetch["NVDA", "2027Q3"]) == {"2027Q2", "2027Q3"} - asked
 
 
 def test_the_days_of_requests_go_by_the_daily_limit_that_is_set(run, monkeypatch, source, capsys):

@@ -36,6 +36,12 @@ from earnings_signals.groups import (
 from earnings_signals.held_transcript import Doubt, HoldReason, in_words
 from earnings_signals.listed_calls import StoredCompany
 from earnings_signals.outlook_result import EpsCondition, NoResult, NoResults, eps_condition
+from earnings_signals.price_reloads import (
+    find_reloads,
+    not_reloaded,
+    reload_note,
+    waiting_note,
+)
 from earnings_signals.reading_log import ChosenReading, Standing
 from earnings_signals.readings import (
     chosen_call_readings,
@@ -284,6 +290,8 @@ def _validate(conn: psycopg.Connection) -> str:
     require_tables(conn)
     require_verdicts(conn)
     try:
+        # First, so that no history counts as stored again that `_load` did not see.
+        reloads = find_reloads(conn)
         stored = _load(conn)
         made = decision_made(conn)
     except ValidationError as error:
@@ -302,21 +310,35 @@ def _validate(conn: psycopg.Connection) -> str:
         )
     calls, excluded = measure(stored)
     known = known_calls(stored, calls)
-    report = build_report(
-        calls,
-        excluded,
-        _now(),
-        announced_calls(stored),
-        known,
-        made,
-        [
-            *_changed_condition_notes(conn, calls),
-            *_peer_group_notes(stored, calls),
-            *_transcript_notes(stored),
-            *_held_later_notes(conn, stored, calls),
-        ],
-        behind=[behind.announced_on for behind in _calls_behind(stored)],
-    )
+    now = _now()
+    priced = [ticker for ticker, days in stored.closes.items() if days]
+    notes = [
+        *_changed_condition_notes(conn, calls),
+        *_peer_group_notes(stored, calls),
+        *_transcript_notes(stored),
+        *_held_later_notes(conn, stored, calls),
+        reload_note(priced, reloads, eastern_date(now)),
+    ]
+
+    def build(notes: Sequence[str], *, waits_for_reload: bool = False) -> ValidationReport:
+        return build_report(
+            calls,
+            excluded,
+            now,
+            announced_calls(stored),
+            known,
+            made,
+            notes,
+            behind=[behind.announced_on for behind in _calls_behind(stored)],
+            waits_for_reload=waits_for_reload,
+        )
+
+    report = build(notes)
+    card = report.card
+    if made is None and card is not None and card.decided_on and card.due_since:
+        last_day, tickers = not_reloaded(known, card.due_since, priced, reloads)
+        if tickers:
+            report = build([waiting_note(last_day, tickers), *notes], waits_for_reload=True)
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
 
@@ -875,9 +897,12 @@ def build_report(
     made: DecisionMade | None,
     transcript_notes: Sequence[str] = (),
     behind: Collection[date] = (),
+    *,
+    waits_for_reload: bool = False,
 ) -> ValidationReport:
     """`known` says since when the stopping rule may use each call; `made` is the decision an
-    earlier report holds. `behind`: when the calls that wait for prices were announced."""
+    earlier report holds. `behind`: when the calls that wait for prices were announced.
+    `waits_for_reload`: prices the decision rests on have to be stored again first."""
     in_time = [call for call in calls if call.result.in_time]
     checks = check_results([call.result for call in calls], MAIN_HORIZON)
     results = [call.result for call in calls]
@@ -902,7 +927,7 @@ def build_report(
             eps_condition_fixed_on=EPS_CONDITION_SINCE,
             today=eastern_date(created_at),
             made=made,
-            waits_for_prices=any(stopping_rule.counts(day) for day in behind),
+            waits_for_prices=waits_for_reload or any(stopping_rule.counts(day) for day in behind),
         )
 
     report = ValidationReport(

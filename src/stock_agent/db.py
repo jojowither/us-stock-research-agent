@@ -555,6 +555,11 @@ def price_bytes_since(conn: psycopg.Connection, moment: datetime) -> int:
     return 0 if row is None else row[0]
 
 
+def first_price_request(conn: psycopg.Connection) -> datetime | None:
+    row = conn.execute("SELECT min(asked_at) FROM price_requests").fetchone()
+    return None if row is None else row[0]
+
+
 @dataclass(frozen=True)
 class WholeHistory:
     """What is known of when a Company's whole price history was last stored."""

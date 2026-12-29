@@ -256,8 +256,7 @@ def _ingest(
             if dry_run:
                 require_verdicts(conn)
             work = _plan(conn, tickers, now, result)
-            midnight = datetime.combine(eastern_date(now), datetime.min.time(), EASTERN)
-            allowance = max(0, (limit or daily) - store.requests_since(conn, midnight))
+            allowance = max(0, (limit or daily) - requests_today(conn, now))
         except psycopg.Error as error:
             raise Failure(
                 f"the database could not list the missing calls ({first_line(error)})",
@@ -279,6 +278,12 @@ def _ingest(
                         f"; {result.unannounced} Companies have no announcement stored"
                     )
     return result
+
+
+def requests_today(conn: psycopg.Connection, now: datetime) -> int:
+    """How many requests were made on this day in New York, as Alpha Vantage counts them."""
+    midnight = datetime.combine(eastern_date(now), datetime.min.time(), EASTERN)
+    return store.requests_since(conn, midnight)
 
 
 def count_missing(conn: psycopg.Connection, now: datetime) -> int:

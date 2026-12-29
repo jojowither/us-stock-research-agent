@@ -384,7 +384,7 @@ def test_a_run_that_is_killed_keeps_what_it_stored(ingest, tiingo, tiingo_prices
     assert len(stored(empty_database)) == 40
 
 
-def test_the_bytes_of_the_last_30_days_are_said_whichever_process_received_them(
+def test_the_bytes_of_the_last_30_days_and_since_when_are_said_whichever_process_received_them(
     source, tiingo, empty_database, capsys
 ):
     size = len(httpx.Response(200, json=source).content)
@@ -397,13 +397,17 @@ def test_the_bytes_of_the_last_30_days_are_said_whichever_process_received_them(
 
     capsys.readouterr()
     assert said(NOW) == (
-        f"Tiingo sent {size / 1e6:.1f} MB in this run and {(2 * size + overlap) / 1e6:.1f} MB in "
-        "the last 30 days, of 1000 MB a month"
+        f"Tiingo sent {size / 1e6:.1f} MB in this run and {(2 * size + overlap) / 1e6:.1f} MB "
+        # An evening in New York.
+        "since 2026-12-23, when counting began, of 1000 MB a month"
     )
     with db.connect(empty_database) as conn:
         assert db.price_bytes_since(conn, NOW - timedelta(days=30)) == 2 * size + overlap
         # The first request was a day earlier.
         assert db.price_bytes_since(conn, NOW - timedelta(hours=1)) == size + overlap
+    # A month after the first request the count is whole.
+    assert "MB since 2026-12-23" in said(NOW + timedelta(days=28))
+    assert "MB in the last 30 days, of" in said(NOW + timedelta(days=29))
 
 
 def test_a_run_waits_for_another_that_is_storing_the_same_company(
