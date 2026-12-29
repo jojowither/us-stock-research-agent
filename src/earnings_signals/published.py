@@ -33,6 +33,7 @@ from earnings_signals.returns import (
     Closes,
     Unmeasurable,
     close_before,
+    compare_with_peers,
     day_after_announcement,
     group_trading_days,
     last_day_before,
@@ -82,6 +83,14 @@ class PublishedNumbers(BaseModel):
     reaction_vs_peers: float | None = Field(
         default=None,
         description="The same minus the Peers' mean; null with too few Peers with prices.",
+    )
+    peers_with_prices: int | None = Field(
+        default=None,
+        description="How many Peers that mean is over; the others lack a usable price on one of "
+        "the days. Null without `reaction_vs_peers`.",
+    )
+    peers: int | None = Field(
+        default=None, description="How many Peers there are. Null without `reaction_vs_peers`."
     )
     reaction_vs_watch_group: float | None = Field(
         default=None,
@@ -245,9 +254,10 @@ def _numbers(
         stored.prices[ticker], days, announcement.announced_at, result
     )
     try:
-        numbers.reaction_vs_peers = peer_relative_return(
-            closes, ticker, peer_group(ticker, announced_on), start, entry
-        )
+        industry = peer_group(ticker, announced_on)
+        comparison = compare_with_peers(closes, ticker, industry, start, entry)
+        numbers.reaction_vs_peers = comparison.relative
+        numbers.peers_with_prices, numbers.peers = len(comparison.peers), len(industry) - 1
     except Unmeasurable:
         pass
     return numbers

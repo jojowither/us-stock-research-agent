@@ -341,6 +341,29 @@ class Coverage(BaseModel):
     in_time: int
 
 
+class CallName(BaseModel):
+    ticker: str
+    fiscal_quarter: FiscalQuarter
+
+    def __str__(self) -> str:
+        return f"{self.ticker} {self.fiscal_quarter}"
+
+
+class AwaitedPrices(BaseModel):
+    """A share whose stored prices end while calls still need them. If it is no longer listed, they
+    wait until its last Trading Day is entered in `DELISTED` in groups.py."""
+
+    ticker: str
+    last_price_on: date
+    calls: list[CallName] = Field(
+        description="Those not measured for it: its own, and those it is a Peer of."
+    )
+    holds_decision: bool = Field(
+        description="Whether one of these calls counts for the stopping rule, which makes no "
+        "decision until then."
+    )
+
+
 class EpsBasisRule(BaseModel):
     """The rule that says whether the source's EPS and estimate are on one basis."""
 
@@ -371,7 +394,12 @@ class ValidationReport(BaseModel):
     # What a reader must know to weigh the numbers, one plain sentence each: calls missing at 20
     # days, missing EPS estimates, and what the intervals do not correct for.
     notes: list[str]
-    # The four below are missing from a report stored before they existed.
+    # Those below are missing from a report stored before they existed.
+    prices_awaited: list[AwaitedPrices] | None = Field(
+        default=None,
+        description="The shares whose missing prices keep calls from being measured, by ticker. "
+        "Null: the report does not have it.",
+    )
     eps_basis_rule: EpsBasisRule | None = Field(
         default=None,
         description="The rule behind every `eps_pair_basis` here. Null: the report does not have "

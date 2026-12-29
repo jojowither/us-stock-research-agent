@@ -3,13 +3,14 @@ prices."""
 
 import csv
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 
 import psycopg
 import pytest
 from test_validation import CHIPS, Market, latest_report
 
-from earnings_signals import store, validation, validation_export
+from earnings_signals import stopping_rule, store, validation, validation_export
 from earnings_signals import validation_recompute as recompute
 from earnings_signals.published import published_numbers
 from earnings_signals.stopping_rule import COUNTED_AFTER
@@ -100,8 +101,49 @@ def test_a_call_waits_for_a_peer_whose_prices_end_too_early(market):
     # The call of 2026 does not need the added Company.
     assert [call.ticker for call in report.measured] == [OLD]
     assert report.excluded == {"no reading": 2, validation.PRICES_BEHIND: 1}
-    waiting = note(report, "Not measured yet, since the prices")
-    assert waiting.endswith(f"no decision is made: {NEW} 2026Q1 (for {ADDED}).")
+    assert report.prices_awaited is not None
+    [awaited] = report.prices_awaited
+    assert (awaited.ticker, awaited.last_price_on) == (ADDED, date(2027, 1, 7))
+    assert [str(call) for call in awaited.calls] == [f"{NEW} 2026Q1"]
+    assert awaited.holds_decision
+
+
+def test_signals_validate_ends_with_what_to_do_about_a_share_whose_prices_end(market, capsys):
+    market.missing |= {(ADDED, day) for day in market.days if day >= date(2027, 1, 8)}
+
+    validated(market)
+
+    told = capsys.readouterr().out.split("\n\n")[-1]
+    assert told == (
+        "WAITING FOR PRICES: 1 call is not measured, and no decision can be made.\n"
+        f"- {ADDED} has no price after 2027-01-07: {NEW} 2026Q1 waits for it.\n"
+        "Run `uv run stock-ingest-prices` first. A share that still has none afterwards may be no "
+        "longer listed. Then enter its last Trading Day, from its Form 25 at the SEC, in DELISTED "
+        "in src/earnings_signals/groups.py and run `uv run signals-validate` again. If that is the "
+        "day of its last price:\n"
+        f'    "{ADDED}": date(2027, 1, 7),\n'
+    )
+
+
+def test_a_decision_that_is_made_is_not_said_to_be_held_back(market):
+    market.missing |= {(ADDED, day) for day in market.days if day >= date(2027, 1, 8)}
+    report = validated(market)
+    assert report.card is not None
+    card = report.card.model_copy(update={"decided_on": date(2027, 1, 12)})
+
+    told = validation.summarize(report.model_copy(update={"card": card}), EXIT)
+
+    assert "WAITING FOR PRICES: 1 call is not measured.\n" in told
+
+
+def test_a_call_that_does_not_count_holds_no_decision_back(market, monkeypatch):
+    market.missing |= {(ADDED, day) for day in market.days if day >= date(2027, 1, 8)}
+    monkeypatch.setattr(stopping_rule, "COUNTED_AFTER", date(2027, 1, 1))
+
+    [awaited] = validated(market).prices_awaited or []
+
+    # The call that waits is announced on the last day that does not count.
+    assert not awaited.holds_decision
 
 
 def test_a_call_that_waits_for_prices_holds_the_decision_back(market, monkeypatch):
@@ -115,7 +157,7 @@ def test_a_call_that_waits_for_prices_holds_the_decision_back(market, monkeypatc
     monkeypatch.setattr(validation, "signal_card", signal_card)
     assert LAST_DAY > COUNTED_AFTER
 
-    validated(market)
+    assert validated(market).prices_awaited == []
     assert passed_on["waits_for_prices"] is False
     with psycopg.connect(market.conn.info.dsn, password="stock") as conn:
         conn.execute(
@@ -147,8 +189,11 @@ def test_the_pages_compare_a_reaction_with_the_same_peers(market):
 
     numbers = published_numbers(market.conn, announced, 10_000)
 
-    before, after = (numbers[a.ticker, a.fiscal_quarter].reaction_vs_peers for a in announced)
-    assert (before, after) == (0, pytest.approx(-1))
+    before, after = (numbers[a.ticker, a.fiscal_quarter] for a in announced)
+    assert (before.reaction_vs_peers, after.reaction_vs_peers) == (0, pytest.approx(-1))
+    # 29 of the 31 added Companies have no price.
+    assert (before.peers_with_prices, before.peers) == (24, 24)
+    assert (after.peers_with_prices, after.peers) == (26, 55)
 
 
 @pytest.fixture
@@ -215,3 +260,55 @@ def test_an_export_from_before_the_group_grew_is_still_a_witness(export, market,
     assert validation_export.main([str(second)]) == 0
 
     assert recompute.compare(export, second) == (0, [])
+
+
+def rehash(folder: Path) -> None:
+    hashes = folder / "SHA256SUMS"
+    names = [line.split("  ", 1)[1] for line in hashes.read_text().splitlines()]
+    hashes.write_text(
+        "".join(f"{sha256((folder / n).read_bytes()).hexdigest()}  {n}\n" for n in names)
+    )
+
+
+@pytest.mark.parametrize(
+    ("ticker", "old", "new", "problem"),
+    [
+        ("AMBA", None, None, "in the earlier export and gone now"),
+        ("AMBA", ",semiconductors,", ",software,", "industry was semiconductors and is software"),
+        ("AMBA", "2027-01-01", "2027-02-01", "peer_from was 2027-01-01 and is 2027-02-01"),
+        ("AMBA", "2027-01-01,", "2027-01-01,2027-01-05", None),
+        ("AMBA", "AMBA,", "AMBX,", "in the earlier export and gone now"),
+        (ADDED, None, None, "in the earlier export and gone now"),
+        (OLD, "s,,", "s,2027-01-01,", "peer_from was empty and is 2027-01-01"),
+    ],
+)
+def test_a_group_changed_and_hashed_again_does_not_pass(
+    export, tmp_path, ticker, old, new, problem
+):
+    second = tmp_path / "second"
+    assert validation_export.main([str(second)]) == 0
+    group = second / "group.csv"
+    [line] = [each for each in group.read_text().splitlines() if each.startswith(f"{ticker},")]
+    change(group, line + "\n", "" if old is None else line.replace(old, new) + "\n")
+    rehash(second)
+
+    _, found = recompute.compare(export, second)
+
+    expected = [] if problem is None else [f"group.csv, {ticker}: {problem}"]
+    if new == "AMBX,":
+        expected.append("group.csv, AMBX: not in the earlier export")
+    assert found == expected
+
+
+def test_a_last_trading_day_once_entered_cannot_change(export, tmp_path):
+    second = tmp_path / "second"
+    assert validation_export.main([str(second)]) == 0
+    for folder, day in ((export, "2027-01-05"), (second, "2027-01-06")):
+        group = folder / "group.csv"
+        [line] = [each for each in group.read_text().splitlines() if each.startswith("AMBA,")]
+        change(group, line, line + day)
+        rehash(folder)
+
+    assert recompute.compare(export, second)[1] == [
+        "group.csv, AMBA: delisted_after was 2027-01-05 and is 2027-01-06"
+    ]

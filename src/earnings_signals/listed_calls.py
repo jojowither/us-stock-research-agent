@@ -187,7 +187,8 @@ class ListedCall(BaseModel):
     )
     state: CallState = Field(
         description="Whether the call is read, and otherwise what it waits for. `older_format`: "
-        "its reading must be made again. `left_out`: it is read only when its quarter is named. "
+        "its reading must be made again. `left_out`: no daily run fetches its transcript or reads "
+        "it. "
         "`held_transcript`: what the source sent is not this whole call, so it is held, and the "
         "source is asked again. `held_for_good`: it kept sending one and is not asked again. "
         "`transcript_not_checked`: `signals-update` has yet to check it. "
@@ -334,7 +335,7 @@ def listed_calls(
         else:
             state = unread_state(
                 announcement,
-                [a.fiscal_quarter for a in company.announcements],
+                company.announcements,
                 store.transcript_checks(conn, ticker),
                 history,
                 group,

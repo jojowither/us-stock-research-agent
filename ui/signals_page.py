@@ -59,7 +59,7 @@ NEXT_STEPS = {
     "so its score is not shown. {held} `uv run signals-update` reads the call again.",
     "left_out": "It is left out of the usual reading, because it is too old for the validation or "
     "its previous call is no longer fetched. `uv run signals-read {ticker} --quarter {quarter}` "
-    "reads it.",
+    "reads it if its transcript is stored.",
     "older_format": "It was read, but the reading is stored in an older format. "
     "`uv run signals-read --redo` reads it again.",
 }
@@ -280,7 +280,7 @@ def reaction_in_words(numbers: Published) -> str:
     peers = (
         "not known against its peers, fewer than 5 peers with prices"
         if numbers.against_peers is None
-        else f"{numbers.against_peers:+.2f}% against its peers"
+        else f"{numbers.against_peers:+.2f}% against {numbers.peers_in_words}"
     )
     late = (
         ". The results were reported on an earlier day than the SEC accepted the release, so this "

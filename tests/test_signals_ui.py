@@ -406,3 +406,11 @@ def test_the_only_reading_of_a_call_has_no_history(api):
 
     assert "outdated" not in shown
     assert "overwritten" not in shown
+
+
+def test_a_comparison_says_how_many_peers_lack_a_price(api):
+    lacking = words(show_own(api, published=published(peers_with_prices=48, peers=55)))
+    assert "-12.00% against 48 of its 55 peers, the others lack a price" in lacking
+
+    complete = words(show_own(api, published=published(peers_with_prices=55, peers=55)))
+    assert "-12.00% against its peers" in complete

@@ -6,7 +6,13 @@ Companies, the number of newly avoided calls it decides at, and the effect the s
 It writes docs/validation-group/power.csv from power-inputs.json beside it, which holds summary
 figures and no price or return. It takes about 10 seconds and asks no source. The interval is that
 of the validation: the same draws of whole weeks, limits and percentiles. Every call is made up: the
-days are the Companies' real ones of 2026, 52 and 104 weeks later, and the returns are random."""
+days are the Companies' real ones of 2026, 52 and 104 weeks later, and the returns are random.
+
+The figures are only as good as these assumptions. A second review with others got a wider range for
+an effect of 5.5 points: 4 to 7 quarters and a score kept in 75 to 96% of the runs with 150
+Companies and 40 calls, and 5 to 8 quarters or no decision and 45 to 87% with 50 and 20. When only
+about 4% of the calls are newly avoided, 40 are usually not reached by the end of 2028. A useless
+score is kept in 4 to 5% of the runs, not in the nominal 2.5%."""
 
 import csv
 import json

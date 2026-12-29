@@ -665,6 +665,13 @@ test("a reaction over two trading days is marked", () => {
   expect(screen.getByText("Covers two trading days").className).toBe("stressed");
 });
 
+test("a comparison that lacks a peer says over how many it is", () => {
+  show(listedCall({ published: { ...published, peers_with_prices: 48, peers: 55 } }));
+  expect(number("Share’s reaction")).toContain(
+    "+1.50% against 48 of its 55 peers, the others lack a price",
+  );
+});
+
 test("a comparison with the Watch Group is never called one with peers", () => {
   const compared = { ...published, reaction_vs_peers: null, reaction_vs_watch_group: -2.1 };
   show(listedCall({ group: "watch", published: compared }));

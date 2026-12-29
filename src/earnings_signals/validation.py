@@ -3,7 +3,7 @@ shares that then lagged their Peers (ADR 0008). It reads Postgres only."""
 
 import argparse
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -97,6 +97,8 @@ from earnings_signals.stopping_rule import (
 )
 from earnings_signals.trading_cost import POSITION_USD, trading_cost
 from earnings_signals.validation_report import (
+    AwaitedPrices,
+    CallName,
     CallResult,
     Check,
     CheckResult,
@@ -329,7 +331,7 @@ def _validate(conn: psycopg.Connection) -> str:
             known,
             made,
             notes,
-            behind=[behind.announced_on for behind in _calls_behind(stored)],
+            awaited=awaited_prices(stored),
             waits_for_reload=waits_for_reload,
         )
 
@@ -821,19 +823,10 @@ def shares_behind(closes: Closes, tickers: Collection[str], day: date) -> list[s
     ]
 
 
-@dataclass(frozen=True)
-class _CallBehind:
-    """A call that waits for prices, and the shares whose prices are not stored far enough."""
-
-    name: str
-    announced_on: date
-    shares: list[str]
-
-
-def _calls_behind(stored: Stored) -> list[_CallBehind]:
-    """The calls with a usable reading whose five days are over, but not stored for every share
-    they need."""
-    found = []
+def awaited_prices(stored: Stored) -> list[AwaitedPrices]:
+    """The shares whose stored prices end before a call that needs them can be measured, each with
+    those calls: the ones with a usable reading whose five days are over."""
+    waiting: defaultdict[str, list[Announcement]] = defaultdict(list)
     for announcement in _in_order(stored):
         try:
             _usable_reading(stored, announcement)
@@ -844,12 +837,18 @@ def _calls_behind(stored: Stored) -> list[_CallBehind]:
         )
         if exit_day is None:
             continue
-        announced_on = eastern_date(announcement.announced_at)
-        industry = peer_group(announcement.ticker, announced_on)
-        if behind := shares_behind(stored.closes, industry, exit_day):
-            name = f"{announcement.ticker} {announcement.fiscal_quarter}"
-            found.append(_CallBehind(name, announced_on, behind))
-    return found
+        industry = peer_group(announcement.ticker, eastern_date(announcement.announced_at))
+        for ticker in shares_behind(stored.closes, industry, exit_day):
+            waiting[ticker].append(announcement)
+    return [
+        AwaitedPrices(
+            ticker=ticker,
+            last_price_on=max(stored.closes[ticker]),
+            calls=[CallName(ticker=c.ticker, fiscal_quarter=c.fiscal_quarter) for c in calls],
+            holds_decision=any(stopping_rule.counts(eastern_date(c.announced_at)) for c in calls),
+        )
+        for ticker, calls in sorted(waiting.items())
+    ]
 
 
 def _not_over(horizon: int) -> str:
@@ -896,12 +895,12 @@ def build_report(
     known: Sequence[KnownCall],
     made: DecisionMade | None,
     transcript_notes: Sequence[str] = (),
-    behind: Collection[date] = (),
+    awaited: Sequence[AwaitedPrices] = (),
     *,
     waits_for_reload: bool = False,
 ) -> ValidationReport:
     """`known` says since when the stopping rule may use each call; `made` is the decision an
-    earlier report holds. `behind`: when the calls that wait for prices were announced.
+    earlier report holds. `awaited`: the shares whose prices calls wait for.
     `waits_for_reload`: prices the decision rests on have to be stored again first."""
     in_time = [call for call in calls if call.result.in_time]
     checks = check_results([call.result for call in calls], MAIN_HORIZON)
@@ -927,7 +926,7 @@ def build_report(
             eps_condition_fixed_on=EPS_CONDITION_SINCE,
             today=eastern_date(created_at),
             made=made,
-            waits_for_prices=waits_for_reload or any(stopping_rule.counts(day) for day in behind),
+            waits_for_prices=waits_for_reload or any(share.holds_decision for share in awaited),
         )
 
     report = ValidationReport(
@@ -958,6 +957,7 @@ def build_report(
             *_check_notes(checks, results),
             *NOT_CORRECTED_FOR,
         ],
+        prices_awaited=list(awaited),
         increment=increment_of(results),
         card=card(comparisons=0),
         coverage=coverage_of(announced),
@@ -1386,14 +1386,6 @@ def _peer_group_notes(stored: Stored, calls: Sequence[MeasuredCall]) -> list[str
         "Peers left out of a call's mean, since they have no usable price on the day it starts or "
         f"ends: {', '.join(named) or 'none'}.",
     ]
-    if behind := _calls_behind(stored):
-        waiting = "; ".join(f"{call.name} (for {', '.join(call.shares)})" for call in behind)
-        notes.append(
-            "Not measured yet, since the prices of a share or a Peer end before the day the return "
-            "ends on while others have it. `uv run stock-ingest-prices` asks for them; the last "
-            "Trading Day of a delisted Company belongs in `DELISTED` in groups.py. While such a "
-            f"call counts on the signal card, no decision is made: {waiting}."
-        )
     if DELISTED:
         gone = ", ".join(f"{ticker} (last on {day})" for ticker, day in sorted(DELISTED.items()))
         notes.append(f"Delisted since it was chosen, a Peer until then and not replaced: {gone}.")
@@ -1567,8 +1559,38 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
         "Notes:",
         *(f"- {note}" for note in report.notes),
         "This describes past calls. It is not investment advice.",
+        # Last, where a terminal ends, since nothing else reports it.
+        *_awaited_lines(report),
     ]
     return "\n".join(lines)
+
+
+def _awaited_lines(report: ValidationReport) -> list[str]:
+    if not (awaited := report.prices_awaited):
+        return []
+    calls = len({str(call) for share in awaited for call in share.calls})
+    is_open = report.card is None or report.card.decided_on is None
+    held = is_open and any(share.holds_decision for share in awaited)
+    return [
+        "",
+        f"WAITING FOR PRICES: {_count(calls, 'call')} {'is' if calls == 1 else 'are'} not measured"
+        f"{', and no decision can be made' if held else ''}.",
+        *(
+            f"- {share.ticker} has no price after {share.last_price_on}: "
+            f"{', '.join(map(str, share.calls))} {'waits' if len(share.calls) == 1 else 'wait'} "
+            "for it."
+            for share in awaited
+        ),
+        "Run `uv run stock-ingest-prices` first. A share that still has none afterwards may be no "
+        "longer listed. Then enter its last Trading Day, from its Form 25 at the SEC, in DELISTED "
+        "in src/earnings_signals/groups.py and run `uv run signals-validate` again. If that is the "
+        "day of its last price:",
+        *(
+            f'    "{share.ticker}": date({day.year}, {day.month}, {day.day}),'
+            for share in awaited
+            for day in [share.last_price_on]
+        ),
+    ]
 
 
 def _increment_lines(increment: Increment | None) -> list[str]:

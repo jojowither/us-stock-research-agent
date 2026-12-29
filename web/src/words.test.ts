@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { CallState } from "./api/api";
 import { headline } from "./lead/headline";
 import { HOLD, listedCall, unread } from "./testing/invented";
-import { askedInWords, change, nextStep, readable } from "./words";
+import { askedInWords, change, nextStep, peersInShort, peersInWords, readable } from "./words";
 
 test("names from the API are readable", () => {
   expect(["guidance_cut", "evtol", "nuclear"].map(readable)).toEqual([
@@ -99,4 +99,15 @@ test("a state this page does not know is not taken for a read call", () => {
 
 test("a change has a sign, but zero has none", () => {
   expect([1.2, -6.413, 0, -0.001].map(change)).toEqual(["+1.20%", "-6.41%", "0.00%", "0.00%"]);
+});
+
+test("a comparison says how many peers lack a price", () => {
+  expect(peersInWords({ peers_with_prices: 48, peers: 55 })).toBe(
+    "48 of its 55 peers, the others lack a price",
+  );
+  expect(peersInShort({ peers_with_prices: 48, peers: 55 })).toBe("48 of 55 peers");
+  for (const all of [{ peers_with_prices: 55, peers: 55 }, {}]) {
+    expect(peersInWords(all)).toBe("its peers");
+    expect(peersInShort(all)).toBe("peers");
+  }
 });
