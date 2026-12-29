@@ -4,7 +4,7 @@ import { headline } from "../lead/headline";
 import { DOUBTED_TRANSCRIPT, isOutdated, OUTDATED_READING } from "../ReadingNotes";
 import { day, newYorkDate, timeLeft } from "../time";
 import { timelinessInShort } from "../timeliness";
-import { askedInWords, change, readable } from "../words";
+import { askedInWords, change, peersInShort, readable } from "../words";
 
 export interface CallRowProps {
   call: ListedCall;
@@ -92,7 +92,11 @@ function Reaction({ call: { published }, showCost }: Pick<CallRowProps, "call" |
   return (
     <td className="reaction">
       {reaction == null ? <Missing words="Not known" /> : change(reaction)}{" "}
-      {reaction_vs_peers != null && <small>{change(reaction_vs_peers)} vs peers </small>}
+      {reaction_vs_peers != null && (
+        <small>
+          {change(reaction_vs_peers)} vs {peersInShort(published)}{" "}
+        </small>
+      )}
       {reaction_vs_peers == null && reaction_vs_watch_group != null && (
         <small>{change(reaction_vs_watch_group)} vs Watch group </small>
       )}

@@ -1,6 +1,13 @@
 /** The API's names in words, the same everywhere on the page. */
 
-import type { CallState, Group, Hold, ListedCall, TranscriptRequests } from "./api/api";
+import type {
+  CallState,
+  Group,
+  Hold,
+  ListedCall,
+  PublishedNumbers,
+  TranscriptRequests,
+} from "./api/api";
 import { taiwanDay } from "./time";
 
 export const upperFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -57,6 +64,20 @@ const sentences = (...all: string[]) => all.filter(Boolean).join(" ");
 export const change = (percent: number) => `${signed.format(percent)}%`;
 
 const times = (n: number) => (n === 1 ? "once" : `${n} times`);
+
+type Compared = Pick<PublishedNumbers, "peers_with_prices" | "peers">;
+
+/** Whether the mean leaves out a peer, since it has no price on one of the days. */
+export const lacksPeers = ({ peers_with_prices: used, peers }: Compared) =>
+  used != null && peers != null && used < peers;
+
+export const peersInWords = (compared: Compared) =>
+  lacksPeers(compared)
+    ? `${compared.peers_with_prices} of its ${compared.peers} peers, the others lack a price`
+    : "its peers";
+
+export const peersInShort = (compared: Compared) =>
+  lacksPeers(compared) ? `${compared.peers_with_prices} of ${compared.peers} peers` : "peers";
 
 /** "Asked once, on 25 December 2026; the source had none.", for a call without a transcript. Empty
  * when no request is known. */
@@ -121,7 +142,7 @@ export function nextStep(call: ListedCall): string | null {
         "`uv run signals-update` reads the call again.",
       );
     case "left_out":
-      return `It is left out of the usual reading, because it is too old for the validation or its previous call is no longer fetched. \`uv run signals-read ${call.ticker} --quarter ${call.fiscal_quarter}\` reads it.`;
+      return `It is left out of the usual reading, because it is too old for the validation or its previous call is no longer fetched. \`uv run signals-read ${call.ticker} --quarter ${call.fiscal_quarter}\` reads it if its transcript is stored.`;
     case "older_format":
       return "It was read, but the reading is stored in an older format. `uv run signals-read --redo` reads it again.";
     default:

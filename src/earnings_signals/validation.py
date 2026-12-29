@@ -3,7 +3,7 @@ shares that then lagged their Peers (ADR 0008). It reads Postgres only."""
 
 import argparse
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -26,10 +26,22 @@ from earnings_signals.checks import check_results, improvement_between, incremen
 from earnings_signals.eps_basis import RULE_SINCE as EPS_BASIS_RULE_SINCE
 from earnings_signals.eps_basis import RULE_VERSION as EPS_BASIS_RULE_VERSION
 from earnings_signals.eps_basis import PairBasis
-from earnings_signals.groups import VALIDATION_GROUP
+from earnings_signals.groups import (
+    DELISTED,
+    LARGER_GROUP_FROM,
+    VALIDATION_GROUP,
+    counts_from,
+    peer_group,
+)
 from earnings_signals.held_transcript import Doubt, HoldReason, in_words
 from earnings_signals.listed_calls import StoredCompany
 from earnings_signals.outlook_result import EpsCondition, NoResult, NoResults, eps_condition
+from earnings_signals.price_reloads import (
+    find_reloads,
+    not_reloaded,
+    reload_note,
+    waiting_note,
+)
 from earnings_signals.reading_log import ChosenReading, Standing
 from earnings_signals.readings import (
     chosen_call_readings,
@@ -48,6 +60,7 @@ from earnings_signals.release_numbers import (
 )
 from earnings_signals.release_reading import FigureName, ReleaseReading
 from earnings_signals.returns import (
+    MAIN_HORIZON,
     MIN_CALLS_PER_SIDE,
     MIN_NEWLY_AVOIDED,
     MIN_NEWLY_AVOIDED_WEEKS,
@@ -60,13 +73,13 @@ from earnings_signals.returns import (
     beta,
     compare_with_peers,
     day_after_announcement,
+    group_trading_days,
     last_day_before,
     mean,
     opening_gap,
     reaction_start,
     spread,
     spread_interval,
-    trading_days_of,
 )
 from earnings_signals.signals import (
     VALIDATED_FROM,
@@ -84,6 +97,8 @@ from earnings_signals.stopping_rule import (
 )
 from earnings_signals.trading_cost import POSITION_USD, trading_cost
 from earnings_signals.validation_report import (
+    AwaitedPrices,
+    CallName,
     CallResult,
     Check,
     CheckResult,
@@ -118,8 +133,7 @@ from stock_agent.settings import DatabaseSettings, explain
 # Long enough before the first announcement to hold the 121 closes its Beta needs, even when it
 # was reported a few days earlier than the SEC accepted it. The Trading Cost needs only 21.
 PRICES_FROM = VALIDATED_FROM - timedelta(days=200)
-# A week is the main measure: soon enough after the call to be about it. A month is secondary.
-MAIN_HORIZON = 5
+# A month, beside the week that is the main measure.
 SECONDARY_HORIZON = 20
 # A macro week is one with an event in the main horizon's window, a label that says nothing about
 # the rest of the secondary one; and nearly every window of 20 days contains an event.
@@ -191,7 +205,7 @@ class AnnouncedCall:
 class Stored:
     """The Validation Group's rows, by ticker."""
 
-    # Only those from VALIDATED_FROM on.
+    # Only those from the day on from which the Company's calls count.
     announcements: dict[str, list[Announcement]]
     # By ticker and Fiscal Quarter.
     readings: dict[store.CallKey, ChosenReading[CallReading]]
@@ -206,7 +220,7 @@ class Stored:
     trading_days: list[date]
     # Readings without an announcement of any date, so nobody knows when the call was.
     undated_readings: int
-    # Those before VALIDATED_FROM, whose releases give the outlook for the first measured calls.
+    # Those before that day, whose releases give the outlook for the first measured calls.
     earlier_announcements: Mapping[str, list[Announcement]] = field(default_factory=dict)
     # The calls whose transcript is held, and why.
     held: Mapping[store.CallKey, HoldReason] = field(default_factory=dict)
@@ -278,8 +292,10 @@ def _validate(conn: psycopg.Connection) -> str:
     require_tables(conn)
     require_verdicts(conn)
     try:
+        # First, so that no history counts as stored again that `_load` did not see.
+        reloads = find_reloads(conn)
         stored = _load(conn)
-        made = _decision_made(conn)
+        made = decision_made(conn)
     except ValidationError as error:
         # Its text quotes the row, and a row can hold a call's words.
         raise Failure(
@@ -296,24 +312,40 @@ def _validate(conn: psycopg.Connection) -> str:
         )
     calls, excluded = measure(stored)
     known = known_calls(stored, calls)
-    report = build_report(
-        calls,
-        excluded,
-        _now(),
-        announced_calls(stored),
-        known,
-        made,
-        [
-            *_changed_condition_notes(conn, calls),
-            *_transcript_notes(stored),
-            *_held_later_notes(conn, stored, calls),
-        ],
-    )
+    now = _now()
+    priced = [ticker for ticker, days in stored.closes.items() if days]
+    notes = [
+        *_changed_condition_notes(conn, calls),
+        *_peer_group_notes(stored, calls),
+        *_transcript_notes(stored),
+        *_held_later_notes(conn, stored, calls),
+        reload_note(priced, reloads, eastern_date(now)),
+    ]
+
+    def build(notes: Sequence[str], *, waits_for_reload: bool = False) -> ValidationReport:
+        return build_report(
+            calls,
+            excluded,
+            now,
+            announced_calls(stored),
+            known,
+            made,
+            notes,
+            awaited=awaited_prices(stored),
+            waits_for_reload=waits_for_reload,
+        )
+
+    report = build(notes)
+    card = report.card
+    if made is None and card is not None and card.decided_on and card.due_since:
+        last_day, tickers = not_reloaded(known, card.due_since, priced, reloads)
+        if tickers:
+            report = build([waiting_note(last_day, tickers), *notes], waits_for_reload=True)
     store.save_report(conn, report)
     return summarize(report, stored.trading_days[-1])
 
 
-def _decision_made(conn: psycopg.Connection) -> DecisionMade | None:
+def decision_made(conn: psycopg.Connection) -> DecisionMade | None:
     """The first decision any stored report holds. Read on its own, so that a report in an older
     format, or one without a card stored since, does not reopen it."""
     row = conn.execute(
@@ -347,7 +379,7 @@ def _load(conn: psycopg.Connection) -> Stored:
             ticker: [
                 a
                 for a in announcements[ticker]
-                if (eastern_date(a.announced_at) < VALIDATED_FROM) is early
+                if (eastern_date(a.announced_at) < counts_from(ticker)) is early
             ]
             for ticker in tickers
         }
@@ -361,7 +393,7 @@ def _load(conn: psycopg.Connection) -> Stored:
         eps_complete_since={ticker: store.eps_complete_since(conn, ticker) for ticker in tickers},
         prices=prices,
         closes={ticker: closes_of(days) for ticker, days in prices.items()},
-        trading_days=trading_days_of(prices),
+        trading_days=group_trading_days(prices),
         undated_readings=len(readings.keys() - dated),
         held=store.held_transcripts(conn, tickers),
         doubted=store.doubted_transcripts(conn),
@@ -378,23 +410,29 @@ def measure(stored: Stored) -> tuple[list[MeasuredCall], dict[str, int]]:
     excluded: Counter[str] = Counter()
     if stored.undated_readings:
         excluded["no announcement for the reading"] = stored.undated_readings
-    for industry in VALIDATION_GROUP.values():
-        for ticker in industry:
-            for announcement in stored.announcements[ticker]:
-                try:
-                    calls.append(_measure_stored_call(stored, announcement, industry))
-                except Unmeasurable as reason:
-                    excluded[str(reason)] += 1
+    for announcement in _in_order(stored):
+        try:
+            calls.append(_measure_stored_call(stored, announcement))
+        except Unmeasurable as reason:
+            excluded[str(reason)] += 1
     return calls, dict(excluded)
 
 
-def _measure_stored_call(
-    stored: Stored, announcement: Announcement, industry: Sequence[str]
-) -> MeasuredCall:
+def _in_order(stored: Stored) -> list[Announcement]:
+    """The announcements that can be measured, industry by industry."""
+    return [
+        announcement
+        for tickers in VALIDATION_GROUP.values()
+        for ticker in tickers
+        for announcement in stored.announcements[ticker]
+    ]
+
+
+def _measure_stored_call(stored: Stored, announcement: Announcement) -> MeasuredCall:
     """Raises Unmeasurable with the reason the call is left out."""
     reading, chosen = _usable_reading(stored, announcement)
     release = _usable_release_reading(stored, announcement)
-    return _measure_call(stored, announcement, industry, reading, chosen, release)
+    return _measure_call(stored, announcement, reading, chosen, release)
 
 
 def known_calls(stored: Stored, calls: Sequence[MeasuredCall]) -> list[KnownCall]:
@@ -404,18 +442,14 @@ def known_calls(stored: Stored, calls: Sequence[MeasuredCall]) -> list[KnownCall
     measured = {(call.result.ticker, call.result.fiscal_quarter): call for call in calls}
     return [
         known
-        for industry in VALIDATION_GROUP.values()
-        for ticker in industry
-        for announcement in stored.announcements[ticker]
-        if (call := measured.get((ticker, announcement.fiscal_quarter))) is not None
+        for announcement in _in_order(stored)
+        if (call := measured.get((announcement.ticker, announcement.fiscal_quarter))) is not None
         and read_before_the_result(call.result)
-        for known in _known_versions(stored, announcement, industry, call.result)
+        for known in _known_versions(stored, announcement, call.result)
     ]
 
 
-def _known_versions(
-    stored: Stored, announcement: Announcement, industry: Sequence[str], now: CallResult
-) -> list[KnownCall]:
+def _known_versions(stored: Stored, announcement: Announcement, now: CallResult) -> list[KnownCall]:
     """The call as it stood from its fifth day on and from each later day on which something it
     rests on arrived, so that a run in between and one a year later take the same."""
     fifth_day = now.main.exit_day
@@ -430,7 +464,7 @@ def _known_versions(
                 if arrival.day > day:
                     then = arrival.without(then)
             try:
-                call = _measure_stored_call(then, announcement, industry).result
+                call = _measure_stored_call(then, announcement).result
             except Unmeasurable:
                 continue
         if call.eps_condition.waits_for is None:
@@ -495,7 +529,8 @@ def _arrivals(stored: Stored, announcement: Announcement) -> list[_Arrival]:
 
 
 def announced_calls(stored: Stored) -> list[AnnouncedCall]:
-    """Every stored announcement of the Validation Group from VALIDATED_FROM on."""
+    """Every stored announcement of the Validation Group from the day on that its Company's calls
+    count."""
     found = []
     for industry, tickers in VALIDATION_GROUP.items():
         for announcement in (a for ticker in tickers for a in stored.announcements[ticker]):
@@ -523,7 +558,6 @@ def announced_calls(stored: Stored) -> list[AnnouncedCall]:
 def _measure_call(
     stored: Stored,
     announcement: Announcement,
-    industry: Sequence[str],
     reading: CallReading,
     chosen: ChosenReading[CallReading],
     release: ReleaseReading | None,
@@ -531,6 +565,7 @@ def _measure_call(
     """Measure one call; raises Unmeasurable with the reason it is left out."""
     ticker = announcement.ticker
     announced_on = eastern_date(announcement.announced_at)
+    industry = peer_group(ticker, announced_on)
 
     days = stored.trading_days
     entry = day_after_announcement(days, announcement.announced_at)
@@ -542,6 +577,8 @@ def _measure_call(
             f"the FOMC and CPI dates in macro_events.py end on {macro_events.LISTED_UNTIL}; "
             "add the later ones first"
         )
+    if shares_behind(stored.closes, industry, main_exit):
+        raise Unmeasurable(PRICES_BEHIND)
     main = compare_with_peers(stored.closes, ticker, industry, entry, main_exit)
 
     eps_result = matching_result(stored.eps_results[ticker], announced_on)
@@ -763,11 +800,55 @@ def _secondary_return(
     )
     if end is None:
         return NoReturn(_not_over(SECONDARY_HORIZON))
+    if shares_behind(stored.closes, industry, end):
+        return NoReturn(PRICES_BEHIND)
     try:
         comparison = compare_with_peers(stored.closes, announcement.ticker, industry, entry, end)
     except Unmeasurable as reason:
         return NoReturn(str(reason))
     return _horizon_return(comparison, SECONDARY_HORIZON, end)
+
+
+PRICES_BEHIND = "the prices of the share or of a Peer are not stored up to the day it ends on"
+
+
+def shares_behind(closes: Closes, tickers: Collection[str], day: date) -> list[str]:
+    """Those whose stored prices end before `day`, although they are still listed. One whose prices
+    were asked for later than the others' must not leave the Peers' mean for a few hours, and the
+    result with it. A Company without any price is not among them: it is left out by name."""
+    return [
+        ticker
+        for ticker in tickers
+        if (stored := closes.get(ticker)) and max(stored) < min(day, DELISTED.get(ticker, day))
+    ]
+
+
+def awaited_prices(stored: Stored) -> list[AwaitedPrices]:
+    """The shares whose stored prices end before a call that needs them can be measured, each with
+    those calls: the ones with a usable reading whose five days are over."""
+    waiting: defaultdict[str, list[Announcement]] = defaultdict(list)
+    for announcement in _in_order(stored):
+        try:
+            _usable_reading(stored, announcement)
+        except Unmeasurable:
+            continue
+        exit_day = day_after_announcement(
+            stored.trading_days, announcement.announced_at, later=MAIN_HORIZON
+        )
+        if exit_day is None:
+            continue
+        industry = peer_group(announcement.ticker, eastern_date(announcement.announced_at))
+        for ticker in shares_behind(stored.closes, industry, exit_day):
+            waiting[ticker].append(announcement)
+    return [
+        AwaitedPrices(
+            ticker=ticker,
+            last_price_on=max(stored.closes[ticker]),
+            calls=[CallName(ticker=c.ticker, fiscal_quarter=c.fiscal_quarter) for c in calls],
+            holds_decision=any(stopping_rule.counts(eastern_date(c.announced_at)) for c in calls),
+        )
+        for ticker, calls in sorted(waiting.items())
+    ]
 
 
 def _not_over(horizon: int) -> str:
@@ -814,9 +895,13 @@ def build_report(
     known: Sequence[KnownCall],
     made: DecisionMade | None,
     transcript_notes: Sequence[str] = (),
+    awaited: Sequence[AwaitedPrices] = (),
+    *,
+    waits_for_reload: bool = False,
 ) -> ValidationReport:
     """`known` says since when the stopping rule may use each call; `made` is the decision an
-    earlier report holds."""
+    earlier report holds. `awaited`: the shares whose prices calls wait for.
+    `waits_for_reload`: prices the decision rests on have to be stored again first."""
     in_time = [call for call in calls if call.result.in_time]
     checks = check_results([call.result for call in calls], MAIN_HORIZON)
     results = [call.result for call in calls]
@@ -841,6 +926,7 @@ def build_report(
             eps_condition_fixed_on=EPS_CONDITION_SINCE,
             today=eastern_date(created_at),
             made=made,
+            waits_for_prices=waits_for_reload or any(share.holds_decision for share in awaited),
         )
 
     report = ValidationReport(
@@ -871,6 +957,7 @@ def build_report(
             *_check_notes(checks, results),
             *NOT_CORRECTED_FOR,
         ],
+        prices_awaited=list(awaited),
         increment=increment_of(results),
         card=card(comparisons=0),
         coverage=coverage_of(announced),
@@ -1010,8 +1097,9 @@ NOT_CORRECTED_FOR = [
     "the baseline decides at the same moment as they buy.",
     "Not corrected for: Peers are weighted equally, whatever their size, and the share is taken "
     "to move as strongly as they do. Only the Check adjusted for Beta drops the second assumption.",
-    "Not corrected for: the Companies were chosen in December 2026, after these calls, so ones "
-    "that had shrunk or been delisted by then may be missing.",
+    "Not corrected for: the Companies were chosen in December 2026, so for calls announced by then "
+    "ones that had shrunk or been delisted may be missing. The added Companies count only from "
+    f"calls announced on or after {LARGER_GROUP_FROM}.",
 ]
 
 
@@ -1274,6 +1362,41 @@ def _spreads_then(results: object) -> str:
     )
 
 
+def _peer_group_notes(stored: Stored, calls: Sequence[MeasuredCall]) -> list[str]:
+    """Which Peers the calls are compared with, and by name each one a mean lacks."""
+    larger = sum(call.announced_on >= LARGER_GROUP_FROM for call in calls)
+    missing: Counter[str] = Counter()
+    for call in calls:
+        result = call.result
+        used = {result.ticker, *(peer.ticker for peer in result.peers)}
+        missing.update({*peer_group(result.ticker, call.announced_on)} - used)
+    named = [
+        f"{ticker} ({_count(count, 'call')})"
+        for ticker, count in sorted(missing.items())
+        if stored.closes[ticker]
+    ]
+    if without := sorted(ticker for ticker in missing if not stored.closes[ticker]):
+        named.append(f"without any stored price: {' '.join(without)}")
+    notes = [
+        f"The Peers changed on {LARGER_GROUP_FROM}: calls announced before it are compared with "
+        "the first Companies of their industry, later ones with the larger industry chosen on "
+        "2026-12-29. A result over both mixes the two. With more calls in each season, the "
+        f"{stopping_rule.NEEDED} of the stopping rule come from fewer seasons, and so from fewer "
+        "weeks, than with the first Companies alone. Compared with the larger industry: "
+        f"{larger} of {len(calls)}.",
+        "Peers left out of a call's mean, since they have no usable price on the day it starts or "
+        f"ends: {', '.join(named) or 'none'}.",
+    ]
+    if DELISTED:
+        gone = ", ".join(f"{ticker} (last on {day})" for ticker, day in sorted(DELISTED.items()))
+        notes.append(f"Delisted since it was chosen, a Peer until then and not replaced: {gone}.")
+    return notes
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 def _transcript_notes(stored: Stored) -> list[str]:
     def named(reasons: Mapping[store.CallKey, HoldReason | Doubt]) -> str:
         return "; ".join(
@@ -1437,8 +1560,38 @@ def summarize(report: ValidationReport, prices_until: date) -> str:
         "Notes:",
         *(f"- {note}" for note in report.notes),
         "This describes past calls. It is not investment advice.",
+        # Last, where a terminal ends, since nothing else reports it.
+        *_awaited_lines(report),
     ]
     return "\n".join(lines)
+
+
+def _awaited_lines(report: ValidationReport) -> list[str]:
+    if not (awaited := report.prices_awaited):
+        return []
+    calls = len({str(call) for share in awaited for call in share.calls})
+    is_open = report.card is None or report.card.decided_on is None
+    held = is_open and any(share.holds_decision for share in awaited)
+    return [
+        "",
+        f"WAITING FOR PRICES: {_count(calls, 'call')} {'is' if calls == 1 else 'are'} not measured"
+        f"{', and no decision can be made' if held else ''}.",
+        *(
+            f"- {share.ticker} has no price after {share.last_price_on}: "
+            f"{', '.join(map(str, share.calls))} {'waits' if len(share.calls) == 1 else 'wait'} "
+            "for it."
+            for share in awaited
+        ),
+        "Run `uv run stock-ingest-prices` first. A share that still has none afterwards may be no "
+        "longer listed. Then enter its last Trading Day, from its Form 25 at the SEC, in DELISTED "
+        "in src/earnings_signals/groups.py and run `uv run signals-validate` again. If that is the "
+        "day of its last price:",
+        *(
+            f'    "{share.ticker}": date({day.year}, {day.month}, {day.day}),'
+            for share in awaited
+            for day in [share.last_price_on]
+        ),
+    ]
 
 
 def _increment_lines(increment: Increment | None) -> list[str]:
@@ -1545,9 +1698,11 @@ def _card_lines(card: SignalCard | None) -> list[str]:
         "once the releases its EPS condition needs are read.",
         "- Only calls read before the close of their fifth Trading Day count, so nobody can choose "
         "what to read by the finished result.",
-        "- Not passing means no evidence, not proof of no effect: 20 calls can only show a "
-        "difference of about 5.5 points reliably. With a true effect of 3 points the score would "
-        "be retired about half of the time.",
+        "- Not passing means no evidence, not proof of no effect: 40 calls can only show a "
+        "difference of about 4 points reliably. With a true effect of 3 points the score would "
+        "be retired about 3 times in 10. Both are estimates from a simulation. It assumes that "
+        "the shares of the Companies added for calls from 2027 on move about as much as those of "
+        "the first 50; if they move more, a difference is missed more often.",
     ]
 
 

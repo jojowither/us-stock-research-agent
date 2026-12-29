@@ -118,6 +118,7 @@ def isolated_settings(monkeypatch, tmp_path):
         "STOCK_AGENT_GIT_COMMIT",
         "TIINGO_API_KEY",
         "ALPHA_VANTAGE_KEY",
+        "ALPHA_VANTAGE_DAILY_REQUESTS",
         "SIGNALS_MODEL",
         "WEB_DIR",
         "BACKUP_DIR",
@@ -312,6 +313,11 @@ def tiingo_day(day: str, close: float, adj_close: float) -> dict:
     }
 
 
+def about_companies(out: str) -> list[str]:
+    """What price Ingestion printed, without its line on the bytes received."""
+    return [line for line in out.splitlines() if not line.startswith("Tiingo sent ")]
+
+
 # Synthetic Share Prices and Adjusted Closes for AAPL around the end of June 2026.
 AAPL_PRICES = [
     tiingo_day("2026-06-26", 201.5, 200.25),
@@ -347,7 +353,9 @@ def tiingo(monkeypatch, tiingo_prices):
         ticker = path.removeprefix(prefix).removesuffix("/prices")
         if ticker not in tiingo_prices:
             return httpx.Response(404, json={"detail": f"Error: Ticker '{ticker}' not found"})
-        return httpx.Response(200, json=tiingo_prices[ticker])
+        start = request.url.params["startDate"]
+        days = [day for day in tiingo_prices[ticker] if day["date"][:10] >= start]
+        return httpx.Response(200, json=days)
 
     transport = httpx.MockTransport(respond)
     transport.requests = requests  # type: ignore[attr-defined]

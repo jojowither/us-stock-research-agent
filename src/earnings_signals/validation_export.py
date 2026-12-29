@@ -20,6 +20,12 @@ from pydantic import ValidationError
 
 from earnings_signals import store, validation_recompute
 from earnings_signals.calls import eastern_date, previous_quarter
+from earnings_signals.groups import (
+    ADDED_COMPANIES,
+    DELISTED,
+    LARGER_GROUP_FROM,
+    VALIDATION_GROUP,
+)
 from earnings_signals.readings import (
     chosen_call_readings,
     chosen_release_readings,
@@ -78,6 +84,15 @@ PEER_RETURNS = {
     "peer_cik": "The Peer's number at the SEC.",
     "percent": "The Peer's return over the same days.",
 }
+GROUP = {
+    "ticker": "A Company of the Validation Group.",
+    "cik": "The Company's number at the SEC; empty while none is stored.",
+    "industry": "Its Peers are the others of the same industry.",
+    "peer_from": "It is a Peer for calls announced on this day in New York or later, and for all "
+    "when it is empty. Its own calls are measured from this day on too.",
+    "delisted_after": "Its last Trading Day when it is no longer listed. It stays in the list, and "
+    "nothing replaces it.",
+}
 RESULT = {
     "part": "'export' and 'left_out' (calls not measured, by reason) are for information. "
     "'baseline', 'baseline_plus_signals' and 'signals_only' are the three rules, 'improvement' is "
@@ -121,9 +136,11 @@ To check it, read {SCRIPT}, then run it with Python 3.9 or newer; it needs nothi
     python3 -I {SCRIPT} EARLIER_EXPORT
 
 It compares the hashes, works out each call's return, what the published numbers say and whether
-the call is flagged, computes the {MAIN_HORIZON}-day result and the Increment again, and compares
+the call is flagged, checks that its Peers are of its industry in group.csv on the day it was
+announced, computes the {MAIN_HORIZON}-day result and the Increment again, and compares
 them with result.csv. Given the directory of an earlier export, it also lists every reading that
-was changed, deleted, or added with a time from before that export.
+was changed, deleted, or added with a time from before that export, and every change of the
+Companies in group.csv.
 
 What the hashes prove, and what they do not
 -------------------------------------------
@@ -255,6 +272,7 @@ def _contents(conn: psycopg.Connection) -> dict[str, bytes]:
     tables = {
         "calls.csv": (CALLS, calls),
         "peer_returns.csv": (PEER_RETURNS, peers),
+        "group.csv": (GROUP, _group_rows(conn)),
         "result.csv": (RESULT, _result_rows(report, increment, exported_at)),
     }
     described = {name: columns for name, (columns, _) in tables.items()}
@@ -422,6 +440,21 @@ def _call_rows(
             for peer in call.peers
         ]
     return calls, peers
+
+
+def _group_rows(conn: psycopg.Connection) -> list[Row]:
+    ciks: dict[str, int] = dict(conn.execute("SELECT ticker, cik FROM companies").fetchall())
+    return [
+        {
+            "ticker": ticker,
+            "cik": ciks.get(ticker),
+            "industry": industry,
+            "peer_from": LARGER_GROUP_FROM if ticker in ADDED_COMPANIES[industry] else None,
+            "delisted_after": DELISTED.get(ticker),
+        }
+        for industry, tickers in VALIDATION_GROUP.items()
+        for ticker in tickers
+    ]
 
 
 def _result_rows(

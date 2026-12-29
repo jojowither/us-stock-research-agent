@@ -53,6 +53,9 @@ class Published:
     deadline: datetime | None
     reaction: float | None
     against_peers: float | None
+    # How many peers that is against, and how many there are.
+    peers_with_prices: int | None
+    peers: int | None
     reported_earlier: bool
     trading_cost: TradingCost | None
     # Only for a Watch Group call without a comparison with its Peers, and never one with Peers.
@@ -61,6 +64,13 @@ class Published:
     opening_gap: float | None
     # Why there is no reaction, when a stored price looks wrong.
     doubtful_price_on: str | None = None
+
+    @property
+    def peers_in_words(self) -> str:
+        used, peers = self.peers_with_prices, self.peers
+        if used is None or peers is None or used == peers:
+            return "its peers"
+        return f"{used} of its {peers} peers, the others lack a price"
 
 
 NOT_COMPARED = {
@@ -180,6 +190,8 @@ def parse_published(body: dict[str, Any]) -> Published:
         reaction=body["reaction"],
         doubtful_price_on=body.get("doubtful_price_on"),
         against_peers=body["reaction_vs_peers"],
+        peers_with_prices=body.get("peers_with_prices"),
+        peers=body.get("peers"),
         reported_earlier=bool(body["reported_earlier"]),
         trading_cost=None
         if cost is None

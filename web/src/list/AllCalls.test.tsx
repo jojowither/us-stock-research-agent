@@ -28,6 +28,8 @@ const flagged = listedCall({
     deadline: "2027-01-28T16:00:00-05:00",
     reaction: -6.5,
     reaction_vs_peers: -4.256,
+    peers_with_prices: 48,
+    peers: 55,
     reaction_days: 2,
     trading_cost: { percent: 0.824, share_of_volume: 3.26 },
   },
@@ -132,7 +134,7 @@ test("each Company has a row, in the order of the API", async () => {
       "Tue 26 Jan 2027 2026Q4",
       "Milestone delay, new in this call Flagged. In time, 8 h left",
       "8 h left",
-      "-6.50% -4.26% vs peers Over 2 days ",
+      "-6.50% -4.26% vs 48 of 55 peers Over 2 days ",
     ],
     [
       "–No score yet",

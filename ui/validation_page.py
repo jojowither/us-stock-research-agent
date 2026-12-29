@@ -1,7 +1,7 @@
 """Whether the signals helped avoid shares that then lagged their peers."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import streamlit as st
@@ -161,6 +161,16 @@ class Coverage:
 
 
 @dataclass(frozen=True)
+class AwaitedPrices:
+    """A share whose stored prices end while calls still need them."""
+
+    ticker: str
+    last_price_on: date
+    calls: list[str]
+    holds_decision: bool
+
+
+@dataclass(frozen=True)
 class Check:
     """The main question asked again with one thing changed."""
 
@@ -193,6 +203,7 @@ class Report:
     increment: Increment | None
     card: SignalCard | None
     coverage: list[Coverage] | None
+    prices_awaited: list[AwaitedPrices] | None
 
     @property
     def horizons(self) -> list[int]:
@@ -311,6 +322,20 @@ def parse_coverage(body: list[dict[str, Any]] | None) -> list[Coverage] | None:
     ]
 
 
+def parse_awaited(body: list[dict[str, Any]] | None) -> list[AwaitedPrices] | None:
+    if body is None:
+        return None
+    return [
+        AwaitedPrices(
+            ticker=str(share["ticker"]),
+            last_price_on=date.fromisoformat(share["last_price_on"]),
+            calls=[f"{call['ticker']} {call['fiscal_quarter']}" for call in share["calls"]],
+            holds_decision=bool(share["holds_decision"]),
+        )
+        for share in body
+    ]
+
+
 def parse_check(body: dict[str, Any]) -> Check:
     title, changes = CHECKS[body["check"]]
     return Check(
@@ -343,6 +368,7 @@ def parse_report(body: dict[str, Any]) -> Report:
         increment=parse_increment(body.get("increment")),
         card=parse_card(body.get("card")),
         coverage=parse_coverage(body.get("coverage")),
+        prices_awaited=parse_awaited(body.get("prices_awaited")),
     )
 
 
@@ -668,6 +694,32 @@ def in_sentence(text: str) -> str:
     return text[0].lower() + text[1:]
 
 
+def show_awaited(report: Report) -> None:
+    if not (awaited := report.prices_awaited):
+        return
+    calls = len({call for share in awaited for call in share.calls})
+    is_open = report.card is None or report.card.decided_on is None
+    held = is_open and any(share.holds_decision for share in awaited)
+    shares = "\n".join(
+        f"- **{share.ticker}** has no price after {share.last_price_on}. Waiting for it: "
+        f"{', '.join(share.calls)}"
+        for share in awaited
+    )
+    lines = "\n".join(
+        f'"{share.ticker}": date({day.year}, {day.month}, {day.day}),'
+        for share in awaited
+        for day in [share.last_price_on]
+    )
+    st.error(
+        f"**Calls that wait for prices: {calls}.** They are not measured"
+        f"{', and no decision can be made' if held else ''}.\n\n{shares}\n\n"
+        "Run `uv run stock-ingest-prices` first. A share that still has none afterwards may be no "
+        "longer listed. Then enter its last trading day, from its Form 25 at the SEC, in "
+        "`DELISTED` in `src/earnings_signals/groups.py` and run `uv run signals-validate` again. "
+        f"If that is the day of its last price:\n\n```python\n{lines}\n```"
+    )
+
+
 def show_card(card: SignalCard | None) -> None:
     st.subheader("When the signals are judged", anchor=False)
     if card is None:
@@ -739,9 +791,11 @@ def show_card(card: SignalCard | None) -> None:
         "run changes nothing. A call counts from its fifth day on, once the releases that the "
         "published numbers need are read. Only calls read before the close of their fifth trading "
         "day count, so nobody can choose what to read by the finished result. Not passing means no "
-        "evidence, not proof of no effect: 20 calls can only show a difference of about 5.5 points "
-        "reliably. With a true effect of 3 points the score would be retired about half of "
-        "the time."
+        "evidence, not proof of no effect: 40 calls can only show a difference of about 4 points "
+        "reliably. With a true effect of 3 points the score would be retired about 3 times in "
+        "10. Both are estimates from a simulation. It assumes that the shares of the "
+        "companies added for calls from 2027 on move about as much as those of the first 50; if "
+        "they move more, a difference is missed more often."
     )
 
 
@@ -968,6 +1022,7 @@ def show_page() -> None:
         f"from {report.announced_from} {until}. Read by "
         f"{plain(', '.join(report.models) or 'no model')}. Computed on {report.computed}."
     )
+    show_awaited(report)
     show_main(report)
     show_card(report.card)
     show_measured_calls(report.measured)

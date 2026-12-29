@@ -31,11 +31,14 @@ HASHES = "SHA256SUMS"
 HASHED = (
     "calls.csv",
     "peer_returns.csv",
+    "group.csv",
     "result.csv",
     "reading_log.csv",
     "DESCRIPTION.txt",
     "recompute.py",
 )
+# Not in the exports made before the group grew.
+MAY_LACK = ("group.csv",)
 # Percent. The same arithmetic in another version of Python may differ in the last digits.
 TOLERANCE = 1e-9
 
@@ -49,6 +52,9 @@ def main(argv):
         for part, figures in recompute(folder).items():
             for figure, value in figures.items():
                 print(f"{part:<22} {figure:<20} {_text(value)}")
+        for call in _calls(folder):
+            if call["left_out"]:
+                print(f"{call['name']}: without {', '.join(call['left_out'])} among its Peers")
         found = problems(folder)
         if argv:
             added, since = compare(Path(argv[0]), folder)
@@ -95,8 +101,9 @@ def recompute(folder):
 
 def compare(earlier, now):
     """How many readings were added since the earlier export, and the differences no honest run
-    makes: a row changed, gone, or added with a time from before that export."""
-    found = [f"earlier export: {problem}" for problem in _changed_files(earlier)]
+    makes: a reading changed, gone, or added with a time from before that export, and a change of
+    the group."""
+    found = [f"earlier export: {problem}" for problem in _changed_files(earlier, MAY_LACK)]
     [made_at] = [
         datetime.fromisoformat(row["value"])
         for row in _rows(earlier, "result.csv")
@@ -109,6 +116,8 @@ def compare(earlier, now):
         elif after[key]["sha256"] != row["sha256"]:
             found.append(f"{_named(row)}: changed since the earlier export")
     added = 0
+    if (earlier / "group.csv").exists():
+        found += _group_changes(_rows(earlier, "group.csv"), _rows(now, "group.csv"))
     for key, row in after.items():
         if key in before:
             continue
@@ -121,6 +130,26 @@ def compare(earlier, now):
             "before that was made"
         )
     return added, found
+
+
+def _group_changes(earlier, now):
+    """Every Company gone, added or changed. Only a figure that was empty may be filled in: the
+    number at the SEC once it is stored, and the last Trading Day once a Company leaves."""
+    before, after = ({row["ticker"]: row for row in rows} for rows in (earlier, now))
+    found = []
+    for ticker, row in before.items():
+        if ticker not in after:
+            found.append(f"group.csv, {ticker}: in the earlier export and gone now")
+            continue
+        found += [
+            f"group.csv, {ticker}: {column} was {value or 'empty'} and is "
+            f"{after[ticker][column] or 'empty'}"
+            for column, value in row.items()
+            if after[ticker][column] != value
+            if value or column not in ("cik", "delisted_after")
+        ]
+    found += [f"group.csv, {t}: not in the earlier export" for t in after if t not in before]
+    return found
 
 
 def _rows(folder, name):
@@ -142,12 +171,13 @@ def _named(row):
     )
 
 
-def _changed_files(folder):
+def _changed_files(folder, may_lack=()):
     lines = (folder / HASHES).read_text(encoding="utf-8").splitlines()
     named = {name: digest for digest, name in (line.split("  ", 1) for line in lines)}
     return [
         f"{name} is not the file {HASHES} names"
         for name in HASHED
+        if name in named or name not in may_lack
         if hashlib.sha256((folder / name).read_bytes()).hexdigest() != named.get(name)
     ]
 
@@ -158,12 +188,14 @@ def _calls(folder):
     peers = {}
     for row in _rows(folder, "peer_returns.csv"):
         key = row["ticker"], row["fiscal_quarter"]
-        peers.setdefault(key, []).append(float(row["percent"]))
+        peers.setdefault(key, {})[row["peer_ticker"]] = float(row["percent"])
+    group = _rows(folder, "group.csv")
     log = _logged(folder)
     calls = []
     for row in _rows(folder, "calls.csv"):
         quarter = row["fiscal_quarter"]
-        peers_mean = fmean(peers[row["ticker"], quarter])
+        used = peers[row["ticker"], quarter]
+        peers_mean = fmean(used.values())
         relative = float(row["own_percent"]) - peers_mean
         # The Company's own EPS below the low end of its own outlook.
         missed = row["eps_not_known"] == "" and (
@@ -184,11 +216,18 @@ def _calls(folder):
             )
             if not _same(value, row[column])
         ]
+        industry = _industry(group, row["ticker"], row["announced_on"])
+        if row["ticker"] not in industry:
+            found.append(f"{name}: not in group.csv for a call announced on {row['announced_on']}")
+        if others := sorted(used.keys() - (industry - {row["ticker"]})):
+            found.append(f"{name}: {', '.join(others)} not a Peer of it by group.csv")
         if ("call", row["cik"], quarter, row["read_at"]) not in log:
             found.append(f"{name}: no reading in reading_log.csv was made at {row['read_at']}")
         year, week, _ = date.fromisoformat(row["announced_on"]).isocalendar()
         calls.append(
             {
+                "name": name,
+                "left_out": sorted(industry - {row["ticker"]} - used.keys()),
                 "week": (year, week),
                 "relative": relative,
                 "baseline": baseline,
@@ -198,6 +237,14 @@ def _calls(folder):
             }
         )
     return calls
+
+
+def _industry(group, ticker, announced_on):
+    """The Companies of its industry a call announced on that day is compared with, itself
+    included."""
+    listed = [row for row in group if row["peer_from"] <= announced_on]
+    own = {row["industry"] for row in listed if row["ticker"] == ticker}
+    return {row["ticker"] for row in listed if row["industry"] in own}
 
 
 def _other_results(folder):

@@ -3,7 +3,7 @@ import type { ExpectedCall, ListedCall } from "../api/api";
 import { daysInWords } from "../coming/ComingDetails";
 import { resultAnswer } from "../lead/outlookResult";
 import { epsInShort, expected, outlookSaid } from "../lead/releaseWords";
-import { change } from "../words";
+import { change, peersInWords } from "../words";
 import { Entries, Note } from "./Entries";
 import { CONFIDENCE, NEXT_OUTLOOK, RESULTS } from "./words";
 import "./expectations.css";
@@ -104,7 +104,7 @@ function inWords({
             `${change(reaction)}${reaction_days ? ` over ${daysInWords(reaction_days)}` : ""}`,
             reaction_vs_peers == null
               ? `Against ${group === "watch" ? "the group" : "its peers"} not known`
-              : `${change(reaction_vs_peers)} against its peers`,
+              : `${change(reaction_vs_peers)} against ${peersInWords(published)}`,
             ...(reported_earlier
               ? ["The results were out a day or more before, so it may miss the first move"]
               : []),

@@ -103,7 +103,7 @@ def card(**changes) -> dict:
         "announced": 40,
         "in_time": 9,
         "increment": increment(4.0, 0.5, 7.0),
-        "needed": 20,
+        "needed": 40,
         "ends_on": "2028-12-31",
         "next_review_on": "2027-03-31",
         "decision": "not_yet",
@@ -140,7 +140,7 @@ def test_the_increment_and_the_signal_card_are_on_the_page(api):
     shown = words(page)
     assert "All measured calls: no difference shown: the 95% interval includes zero." in shown
     assert "Announced after 2026-12-25: in this sample the signals found laggards" in shown
-    assert "No decision yet: 12 of the 20 calls it needs." in shown
+    assert "No decision yet: 12 of the 40 calls it needs." in shown
     assert "Not in time, but counted all the same: 3" in shown
     assert (
         "**Definition fixed on:** 2026-12-25, its EPS condition on 2026-12-28. Only calls"
@@ -190,8 +190,8 @@ def test_the_page_says_what_an_increment_allows(api, changes, expected, cells):
 @pytest.mark.parametrize(
     ("decision", "by", "expected"),
     [
-        ("keep", increment(4.0, 0.5, 7.0, flagged=20), "the score stays as a filter"),
-        ("retire", increment(flagged=20), "the score is retired, and the quotes stay"),
+        ("keep", increment(4.0, 0.5, 7.0, flagged=40), "the score stays as a filter"),
+        ("retire", increment(flagged=40), "the score is retired, and the quotes stay"),
         ("not_measured", increment(flagged=7), "could not be measured, and the validation ends"),
     ],
 )
@@ -253,7 +253,7 @@ def test_calls_that_do_not_count_yet_are_named(api):
 
 
 def test_the_page_says_what_retiring_the_score_would_mean(api):
-    assert "With a true effect of 3 points the score would be retired about half of the time" in (
+    assert "With a true effect of 3 points the score would be retired about 3 times in 10" in (
         words(open_report(api, card=card()))
     )
 
@@ -609,3 +609,52 @@ def test_a_report_without_the_new_fields_says_it_is_in_an_older_format(
 
     assert not page.exception
     assert "computed in an older format; run `uv run signals-validate`" in page.error[0].value
+
+
+AWAITED = {
+    "ticker": "MTSI",
+    "last_price_on": "2027-02-03",
+    "calls": [
+        {"ticker": "AVGO", "fiscal_quarter": "2027Q1"},
+        {"ticker": "AMD", "fiscal_quarter": "2026Q4"},
+    ],
+    "holds_decision": True,
+}
+
+
+def test_the_page_starts_with_the_calls_that_wait_for_prices_and_what_to_enter(api):
+    body = report(prices_awaited=[AWAITED], card=card())
+    ValidationReport.model_validate(body)
+
+    page = open_report(api, prices_awaited=[AWAITED], card=card())
+
+    (error,) = page.error
+    assert "**Calls that wait for prices: 2.** They are not measured, and no decision can be" in (
+        error.value
+    )
+    assert (
+        "**MTSI** has no price after 2027-02-03. Waiting for it: AVGO 2027Q1, AMD 2026Q4"
+    ) in error.value
+    assert '"MTSI": date(2027, 2, 3),' in error.value
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"prices_awaited": [AWAITED | {"holds_decision": False}], "card": card()},
+        {
+            "prices_awaited": [AWAITED],
+            "card": card(decision="retire", decided_on="2027-05-07", confirmed_on="2026-12-26"),
+        },
+    ],
+    ids=["none counts", "decided already"],
+)
+def test_the_page_names_a_held_decision_only_when_there_is_one(api, changes):
+    (error,) = open_report(api, **changes).error
+
+    assert "They are not measured." in error.value
+
+
+@pytest.mark.parametrize("awaited", [[], None])
+def test_without_a_call_that_waits_the_page_says_nothing_about_it(api, awaited):
+    assert not open_report(api, prices_awaited=awaited).error

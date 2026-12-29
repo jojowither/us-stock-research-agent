@@ -12,7 +12,7 @@ RETRIES = {"retries": 3, "retry_delay": timedelta(minutes=5), "retry_exponential
 # Tasks that wait longer before a retry: a round of Share Prices per hour (ADR 0007).
 OWN_RETRIES = {
     "ingest_share_prices.ingest_prices": {
-        "retries": 3,
+        "retries": 5,
         "retry_delay": timedelta(minutes=65),
         "retry_exponential_backoff": 0,
     }

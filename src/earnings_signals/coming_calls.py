@@ -29,6 +29,8 @@ class PastReaction(BaseModel):
     reaction_vs_peers: float | None = Field(
         description="The same minus the Peers' mean; null with too few Peers with prices."
     )
+    peers_with_prices: int | None = Field(description="How many Peers that mean is over.")
+    peers: int | None = Field(description="How many Peers there are.")
     reaction_days: int = Field(
         description="Trading Days it covers, 1 or 2: moves over one and two days do not compare."
     )
@@ -188,6 +190,8 @@ def _past_reactions(
                 announced_at=a.announced_at,
                 reaction=published.reaction,
                 reaction_vs_peers=published.reaction_vs_peers,
+                peers_with_prices=published.peers_with_prices,
+                peers=published.peers,
                 reaction_days=published.reaction_days,
                 reported_earlier=published.reported_earlier,
             )

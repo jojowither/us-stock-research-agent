@@ -1,5 +1,7 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from importlib.resources import files
 
@@ -63,7 +65,7 @@ def _reason(error: psycopg.OperationalError) -> str:
 
 # Every table schema.sql creates; a test keeps the two in step. One DROP or TRUNCATE
 # naming them all needs no order, since Postgres drops references among them together.
-TABLES = ("share_prices", "passages", "financial_facts", "companies")
+TABLES = ("price_requests", "share_prices", "passages", "financial_facts", "companies")
 
 
 def drop_tables_sql() -> sql.Composed:
@@ -72,9 +74,29 @@ def drop_tables_sql() -> sql.Composed:
 
 
 def apply_schema(conn: psycopg.Connection) -> None:
+    # One at a time: two processes that both make a missing table would fail each other.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('schema', 0))")
     # Bytes, because psycopg only accepts literal strings as SQL text, to block injection.
     conn.execute(files("stock_agent").joinpath("schema.sql").read_bytes())
     conn.commit()
+
+
+@contextmanager
+def only_one(database_url: str, work: str, *, wait: bool) -> Iterator[bool]:
+    """Hold the named work for this process alone, whichever program it is, until the block ends or
+    the process dies. Yields whether it is held: always with `wait`, which waits for the other
+    process; without it, False when another one has it. Raises DatabaseUnreachable."""
+    with connect(database_url) as conn:
+        # No transaction stays open while the work is done.
+        conn.autocommit = True
+        if wait:
+            conn.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (work,))
+            yield True
+        else:
+            row = conn.execute(
+                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (work,)
+            ).fetchone()
+            yield row is not None and row[0]
 
 
 def add_company(conn: psycopg.Connection, company: Company) -> None:
@@ -342,6 +364,10 @@ class DailyPrice:
     split_factor: Decimal | None = None
 
 
+# In the order of DailyPrice's fields.
+_PRICE_COLUMNS = "trading_day, share_price, adjusted_close, adjusted_open, volume, split_factor"
+
+
 def find_company(conn: psycopg.Connection, ticker: str) -> Company | None:
     """The stored Company under `ticker`, or None when Ingestion never stored it."""
     row = conn.execute(
@@ -422,25 +448,134 @@ def save_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPric
     every earlier Adjusted Close, so old rows are never kept beside new ones."""
     with conn.transaction():
         conn.execute("DELETE FROM share_prices WHERE cik = %s", (cik,))
-        with conn.cursor() as cursor:
-            cursor.executemany(
-                "INSERT INTO share_prices"
-                " (cik, trading_day, share_price, adjusted_close, adjusted_open, volume,"
-                " split_factor)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                [
-                    (
-                        cik,
-                        p.trading_day,
-                        p.share_price,
-                        p.adjusted_close,
-                        p.adjusted_open,
-                        p.volume,
-                        p.split_factor,
-                    )
-                    for p in prices
-                ],
-            )
+        add_share_prices(conn, cik, prices)
+
+
+def add_share_prices(conn: psycopg.Connection, cik: int, prices: list[DailyPrice]) -> None:
+    """Store Trading Days beside the stored ones."""
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO share_prices"
+            " (cik, trading_day, share_price, adjusted_close, adjusted_open, volume,"
+            " split_factor)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            [
+                (
+                    cik,
+                    p.trading_day,
+                    p.share_price,
+                    p.adjusted_close,
+                    p.adjusted_open,
+                    p.volume,
+                    p.split_factor,
+                )
+                for p in prices
+            ],
+        )
+
+
+def correct_volume(conn: psycopg.Connection, cik: int, price: DailyPrice) -> None:
+    conn.execute(
+        "UPDATE share_prices SET volume = %s WHERE cik = %s AND trading_day = %s",
+        (price.volume, cik, price.trading_day),
+    )
+
+
+def lock_prices(conn: psycopg.Connection, cik: int) -> None:
+    """Until the transaction ends, no other process changes the Company's prices: Airflow and a
+    command can fetch the same Company at once."""
+    conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('share_prices ' || %s::text, 0))", (cik,)
+    )
+
+
+def newest_prices(conn: psycopg.Connection, cik: int, count: int) -> list[DailyPrice]:
+    """The Company's last `count` stored Trading Days, oldest first."""
+    rows = conn.execute(
+        f"""
+        SELECT {_PRICE_COLUMNS} FROM share_prices WHERE cik = %(cik)s AND {IS_TRADING_DAY}
+        ORDER BY trading_day DESC LIMIT %(count)s
+        """,
+        {"cik": cik, "count": count, "holidays": HOLIDAY_LIST},
+    ).fetchall()
+    return [DailyPrice(*row) for row in reversed(rows)]
+
+
+def prices_since(conn: psycopg.Connection, cik: int, start: date) -> list[DailyPrice]:
+    """The Company's stored prices from `start` on, oldest first."""
+    rows = conn.execute(
+        f"""
+        SELECT {_PRICE_COLUMNS} FROM share_prices
+        WHERE cik = %(cik)s AND trading_day >= %(start)s AND {IS_TRADING_DAY}
+        ORDER BY trading_day
+        """,
+        {"cik": cik, "start": start, "holidays": HOLIDAY_LIST},
+    ).fetchall()
+    return [DailyPrice(*row) for row in rows]
+
+
+def log_price_request(
+    conn: psycopg.Connection, cik: int, asked_at: datetime, *, refused: bool, size: int
+) -> int:
+    """Returns the id to name it by in `mark_history_replaced`."""
+    row = conn.execute(
+        "INSERT INTO price_requests (cik, asked_at, refused, bytes) VALUES (%s, %s, %s, %s)"
+        " RETURNING id",
+        (cik, asked_at, refused, size),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("Postgres returned no id for a price request")
+    return row[0]
+
+
+def mark_history_replaced(conn: psycopg.Connection, request_id: int) -> None:
+    conn.execute("UPDATE price_requests SET replaced_history = true WHERE id = %s", (request_id,))
+
+
+def has_price_requests(conn: psycopg.Connection) -> bool:
+    """Whether this version's price Ingestion has made its table yet."""
+    row = conn.execute("SELECT to_regclass('price_requests') IS NOT NULL").fetchone()
+    return row is not None and row[0]
+
+
+def price_requests_since(conn: psycopg.Connection, moment: datetime) -> list[datetime]:
+    """When each request after `moment` that was not refused was made, newest first."""
+    rows = conn.execute(
+        "SELECT asked_at FROM price_requests WHERE asked_at > %s AND NOT refused"
+        " ORDER BY asked_at DESC",
+        (moment,),
+    ).fetchall()
+    return [asked_at for (asked_at,) in rows]
+
+
+def price_bytes_since(conn: psycopg.Connection, moment: datetime) -> int:
+    row = conn.execute(
+        "SELECT coalesce(sum(bytes), 0)::bigint FROM price_requests WHERE asked_at > %s", (moment,)
+    ).fetchone()
+    return 0 if row is None else row[0]
+
+
+def first_price_request(conn: psycopg.Connection) -> datetime | None:
+    row = conn.execute("SELECT min(asked_at) FROM price_requests").fetchone()
+    return None if row is None else row[0]
+
+
+@dataclass(frozen=True)
+class WholeHistory:
+    """What is known of when a Company's whole price history was last stored."""
+
+    # None for one stored before requests were logged.
+    stored_at: datetime | None
+    first_request_at: datetime | None
+
+
+def whole_history(conn: psycopg.Connection, cik: int) -> WholeHistory:
+    row = conn.execute(
+        "SELECT max(asked_at) FILTER (WHERE replaced_history), min(asked_at)"
+        " FROM price_requests WHERE cik = %s AND NOT refused",
+        (cik,),
+    ).fetchone()
+    return WholeHistory(None, None) if row is None else WholeHistory(*row)
 
 
 def last_price_on_or_before(

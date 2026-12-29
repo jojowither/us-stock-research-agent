@@ -149,11 +149,11 @@ A person's own answers to the questions of a Call Reading, given and locked befo
 _Avoid_: Calibration (that is of the Judge), label, second opinion
 
 **Validation Group**:
-The Companies whose calls measure whether Call Signals help. The others, the **Watch Group**, are shown without that claim.
+The Companies whose calls measure whether Call Signals help: 50 for calls announced before 2027-01-01, 150 from then on. The others, the **Watch Group**, are shown without that claim.
 _Avoid_: Portfolio, universe, watchlist (for both)
 
 **Peer**:
-Another Company of the same industry in the same group.
+Another Company of the same industry in the same group, as the group was on the day of the announcement. A Company that is delisted stays one until its last Trading Day.
 _Avoid_: Competitor, comparable
 
 **Peer-Relative Return**:

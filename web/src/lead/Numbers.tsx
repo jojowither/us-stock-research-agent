@@ -1,6 +1,6 @@
 import type { Group, ListedCall, PublishedNumbers } from "../api/api";
 import { day, isoDateIn, newYorkDate, timeLeft, useNow } from "../time";
-import { change } from "../words";
+import { change, peersInWords } from "../words";
 import { resultLines, resultQuotes } from "./outlookResult";
 import { epsLines, type Line, NOT_KNOWN, outlookLines, releaseQuotes } from "./releaseWords";
 import { shorten } from "./Signals";
@@ -144,7 +144,8 @@ function reaction(published: PublishedNumbers, group: Group): Line[] {
 
 function compared(published: PublishedNumbers, group: Group): string {
   const { reaction_vs_peers, reaction_vs_watch_group } = published;
-  if (reaction_vs_peers != null) return `${change(reaction_vs_peers)} against its peers`;
+  if (reaction_vs_peers != null)
+    return `${change(reaction_vs_peers)} against ${peersInWords(published)}`;
   // The two are never mixed up: the rest of the group is not in the same industry.
   if (reaction_vs_watch_group != null) {
     return `${change(reaction_vs_watch_group)} against the Watch group, a rough comparison: its industries differ`;

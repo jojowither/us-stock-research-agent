@@ -12,6 +12,7 @@ from itertools import pairwise
 from statistics import fmean, linear_regression, quantiles
 
 from earnings_signals.calls import EASTERN, EpsResult, eastern_date, reported_earlier
+from earnings_signals.groups import FIRST_VALIDATION_GROUP, LARGER_GROUP_FROM
 from stock_agent.db import DailyPrice
 from stock_agent.price_checks import doubts_of
 
@@ -20,6 +21,9 @@ from stock_agent.price_checks import doubts_of
 MARKET_CLOSE = time(16)
 MARKET_OPEN = time(9, 30)
 
+# A week, in Trading Days, is the main measure: soon enough after the call to be about it. Fixed on
+# 2026-12-24, before any result existed.
+MAIN_HORIZON = 5
 # With fewer, one Peer's own news would move the mean by more than a fifth.
 MIN_PEERS = 5
 # Daily returns behind a Beta. Fixed on 2026-12-25, after some adjusted figures of the first 8
@@ -68,6 +72,17 @@ def trading_days_of(prices: Mapping[str, Mapping[date, DailyPrice]]) -> list[dat
                 idle[day] += 1
             before = price
     return sorted(day for day in rows if rows[day] != idle[day] or rows[day] < MIN_IDLE_ROWS)
+
+
+def group_trading_days(prices: Mapping[str, Mapping[date, DailyPrice]]) -> list[date]:
+    """The Trading Days of both groups of Peers. Before LARGER_GROUP_FROM the first Companies alone
+    tell them, so that no price of an added one can move a day an earlier result rests on."""
+    first = {ticker for tickers in FIRST_VALIDATION_GROUP.values() for ticker in tickers}
+    earlier = {ticker: own for ticker, own in prices.items() if ticker in first} or prices
+    return [
+        *(day for day in trading_days_of(earlier) if day < LARGER_GROUP_FROM),
+        *(day for day in trading_days_of(prices) if day >= LARGER_GROUP_FROM),
+    ]
 
 
 class Unmeasurable(Exception):

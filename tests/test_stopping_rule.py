@@ -20,6 +20,7 @@ from earnings_signals.release_numbers import EpsBasis, OutlookState
 from earnings_signals.returns import Outcome, spread_change
 from earnings_signals.signals import Guidance
 from earnings_signals.stopping_rule import (
+    CONFIRMED_ON,
     COUNTED_AFTER,
     ENDS_ON,
     NEEDED,
@@ -65,8 +66,9 @@ LONG_AFTER = ENDS_ON + timedelta(days=60)
 
 @pytest.fixture(autouse=True)
 def confirmed(monkeypatch):
-    """As if the developer had confirmed the rule in time."""
+    """As if the developer had confirmed the rule in time, and with a shorter season."""
     monkeypatch.setattr(stopping_rule, "CONFIRMED_ON", date(2027, 1, 2))
+    monkeypatch.setattr(stopping_rule, "NEEDED", 20)
 
 
 def test_an_unconfirmed_rule_makes_no_decision(monkeypatch):
@@ -252,6 +254,7 @@ def card_of(
     made: DecisionMade | None = None,
     known: list[KnownCall] | None = None,
     waiting: Sequence[CallResult] = (),
+    waits_for_prices: bool = False,
 ) -> SignalCard:
     return signal_card(
         as_known(calls) if known is None else known,
@@ -269,7 +272,21 @@ def card_of(
         eps_condition_fixed_on=date(2026, 12, 28),
         today=today,
         made=made,
+        waits_for_prices=waits_for_prices,
     )
+
+
+def test_no_decision_is_made_while_a_call_waits_for_prices():
+    """The next run may find another one with it."""
+    waits = card_of(season(20), waits_for_prices=True)
+    assert (waits.decision, waits.due_since) == (Decision.NOT_YET, None)
+    assert waits.increment.flagged == 20
+
+    assert card_of(season(20)).decision is Decision.KEEP
+    # One made before stands.
+    increment = card_of(season(20)).increment
+    made = DecisionMade(decision=Decision.RETIRE, decided_on=TODAY, decided_by=increment)
+    assert card_of(season(20), made=made, waits_for_prices=True).decision is Decision.RETIRE
 
 
 def season(newly: int, relative: float = -3) -> list[CallResult]:
@@ -294,7 +311,16 @@ def test_the_19th_newly_avoided_call_decides_nothing_and_the_20th_does():
     assert before.next_review_on == date(2027, 12, 31)
     assert (at.decision, at.decided_on, at.next_review_on) == (Decision.KEEP, TODAY, None)
     assert at.decided_by == at.increment
-    assert at.increment.flagged == NEEDED == 20
+    assert at.increment.flagged == at.needed == 20
+
+
+def test_the_rule_the_developer_confirmed_decides_at_the_40th_call(monkeypatch):
+    monkeypatch.setattr(stopping_rule, "NEEDED", NEEDED)
+    before, at = card_of(season(39)), card_of(season(40))
+
+    assert (before.decision, before.increment.flagged) == (Decision.NOT_YET, 39)
+    assert (at.decision, at.increment.flagged, at.needed) == (Decision.KEEP, 40, 40)
+    assert CONFIRMED_ON == date(2026, 12, 29)
 
 
 @pytest.mark.parametrize("extra", [-100, 100])
@@ -660,7 +686,7 @@ def run_on(day: date, facts: list[Fact], rng: random.Random, monkeypatch) -> Sig
         undated_readings=0,
     )
 
-    def measure(then: Stored, announcement: Announcement, _: Sequence[str]) -> MeasuredCall:
+    def measure(then: Stored, announcement: Announcement) -> MeasuredCall:
         ticker = announcement.ticker
         result = there[ticker].result(with_eps=bool(then.eps_results[ticker]))
         is_read = (ticker, "2026Q4") in then.release_readings
@@ -668,7 +694,7 @@ def run_on(day: date, facts: list[Fact], rng: random.Random, monkeypatch) -> Sig
         return measured_call(result.model_copy(update={"eps_condition": condition}))
 
     monkeypatch.setattr(validation, "_measure_stored_call", measure)
-    calls = [measure(stored, announcements[ticker][0], ()) for ticker in there]
+    calls = [measure(stored, announcements[ticker][0]) for ticker in there]
     return card_of([c.result for c in calls], today=day, known=known_calls(stored, calls))
 
 

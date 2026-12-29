@@ -22,25 +22,25 @@ from earnings_signals.calls import (
     reported_earlier,
 )
 from earnings_signals.groups import (
-    VALIDATION_GROUP,
-    WATCH_GROUP,
     Group,
     companies,
     group_of,
     industry_of,
+    peer_group,
 )
 from earnings_signals.returns import (
     MARKET_CLOSE,
     Closes,
     Unmeasurable,
     close_before,
+    compare_with_peers,
     day_after_announcement,
+    group_trading_days,
     last_day_before,
     opening_gap,
     peer_relative_return,
     price_change,
     reaction_start,
-    trading_days_of,
 )
 from earnings_signals.trading_cost import TradingCost, cost_of
 from stock_agent.db import DailyPrice
@@ -83,6 +83,14 @@ class PublishedNumbers(BaseModel):
     reaction_vs_peers: float | None = Field(
         default=None,
         description="The same minus the Peers' mean; null with too few Peers with prices.",
+    )
+    peers_with_prices: int | None = Field(
+        default=None,
+        description="How many Peers that mean is over; the others lack a usable price on one of "
+        "the days. Null without `reaction_vs_peers`.",
+    )
+    peers: int | None = Field(
+        default=None, description="How many Peers there are. Null without `reaction_vs_peers`."
     )
     reaction_vs_watch_group: float | None = Field(
         default=None,
@@ -131,9 +139,9 @@ def published_numbers(
     for announcement in announcements:
         by_industry[industry_of(announcement.ticker) or ""].append(announcement)
     numbers: dict[tuple[str, FiscalQuarter], PublishedNumbers] = {}
-    for industry, announced in by_industry.items():
-        # Once for all of its Companies: each is measured against all the others.
-        prices = _industry_prices(conn, industry, announced)
+    for announced in by_industry.values():
+        # Once for all of its Companies: each is measured against the others.
+        prices = _industry_prices(conn, announced)
         eps_results = {
             ticker: stored_eps_results(conn, ticker) for ticker in {a.ticker for a in announced}
         }
@@ -186,18 +194,21 @@ def stored_eps_results(conn: psycopg.Connection, ticker: str) -> list[EpsResult]
 
 
 def _industry_prices(
-    conn: psycopg.Connection, industry: str, announced: Sequence[Announcement]
+    conn: psycopg.Connection, announced: Sequence[Announcement]
 ) -> _IndustryPrices:
     since = min(eastern_date(a.announced_at) for a in announced) - DAYS_BEFORE
-    peers = {**VALIDATION_GROUP, **WATCH_GROUP}.get(industry, ())
     prices = {
         ticker: by_day(store.daily_prices(conn, ticker, since))
-        for ticker in {*peers, *(a.ticker for a in announced)}
+        for ticker in dict.fromkeys(
+            peer
+            for a in announced
+            for peer in (a.ticker, *peer_group(a.ticker, eastern_date(a.announced_at)))
+        )
     }
     return _IndustryPrices(
         prices=prices,
         closes={ticker: closes_of(days) for ticker, days in prices.items()},
-        trading_days=trading_days_of(prices),
+        trading_days=group_trading_days(prices),
     )
 
 
@@ -243,7 +254,10 @@ def _numbers(
         stored.prices[ticker], days, announcement.announced_at, result
     )
     try:
-        numbers.reaction_vs_peers = peer_relative_return(closes, ticker, list(closes), start, entry)
+        industry = peer_group(ticker, announced_on)
+        comparison = compare_with_peers(closes, ticker, industry, start, entry)
+        numbers.reaction_vs_peers = comparison.relative
+        numbers.peers_with_prices, numbers.peers = len(comparison.peers), len(industry) - 1
     except Unmeasurable:
         pass
     return numbers

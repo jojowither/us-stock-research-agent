@@ -2,6 +2,9 @@
 environment. Its exit code tells Airflow whether to retry: 75 (EX_TEMPFAIL) for a passing
 failure, 1 for a lasting one."""
 
+import os
+import threading
+
 import httpx
 import psycopg
 import pytest
@@ -216,3 +219,20 @@ def test_the_calls_step_exits_75_when_the_source_is_down(announced):
     transport = httpx.MockTransport(lambda request: httpx.Response(503))
 
     assert ingest_task.main(["calls"], transport=transport, calls_gap=0) == 75
+
+
+def test_the_calls_step_waits_for_another_process_that_fetches_transcripts(announced, capsys):
+    """Both would otherwise plan, and pay for, the same requests."""
+    transport = httpx.MockTransport(_alpha_vantage)
+    codes: list[int] = []
+    step = threading.Thread(
+        target=lambda: codes.append(ingest_task.main(["calls"], transport=transport, calls_gap=0))
+    )
+
+    with db.only_one(os.environ["DATABASE_URL"], "transcripts", wait=True):
+        step.start()
+        step.join(timeout=1)
+        assert step.is_alive()
+    step.join(timeout=10)
+
+    assert codes == [0]

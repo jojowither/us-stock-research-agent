@@ -10,8 +10,8 @@ from earnings_signals.calls import Announcement, FiscalQuarter, eastern_date, ne
 # 52 weeks, so that the estimate falls on the same weekday. It may fall on a holiday: it is not
 # moved, since it is usually right only within a week.
 A_YEAR = timedelta(days=364)
-# From when on its last two transcripts and its last release come before older work. A week more
-# than the preparation page lists: the day's requests must reach every Company first.
+# From when on its last release is read before older work. A week more than the preparation page
+# lists.
 EXPECTED_DAYS_AHEAD = 21
 # How many days after the newest announcement the next one can come: about a quarter, with room for
 # a late one. When a Company moved its fiscal year, the same quarter of last year falls elsewhere.
