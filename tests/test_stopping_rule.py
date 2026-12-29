@@ -252,6 +252,7 @@ def card_of(
     made: DecisionMade | None = None,
     known: list[KnownCall] | None = None,
     waiting: Sequence[CallResult] = (),
+    waits_for_prices: bool = False,
 ) -> SignalCard:
     return signal_card(
         as_known(calls) if known is None else known,
@@ -269,7 +270,21 @@ def card_of(
         eps_condition_fixed_on=date(2026, 12, 28),
         today=today,
         made=made,
+        waits_for_prices=waits_for_prices,
     )
+
+
+def test_no_decision_is_made_while_a_call_waits_for_prices():
+    """The next run may find another one with it."""
+    waits = card_of(season(20), waits_for_prices=True)
+    assert (waits.decision, waits.due_since) == (Decision.NOT_YET, None)
+    assert waits.increment.flagged == 20
+
+    assert card_of(season(20)).decision is Decision.KEEP
+    # One made before stands.
+    increment = card_of(season(20)).increment
+    made = DecisionMade(decision=Decision.RETIRE, decided_on=TODAY, decided_by=increment)
+    assert card_of(season(20), made=made, waits_for_prices=True).decision is Decision.RETIRE
 
 
 def season(newly: int, relative: float = -3) -> list[CallResult]:
@@ -660,7 +675,7 @@ def run_on(day: date, facts: list[Fact], rng: random.Random, monkeypatch) -> Sig
         undated_readings=0,
     )
 
-    def measure(then: Stored, announcement: Announcement, _: Sequence[str]) -> MeasuredCall:
+    def measure(then: Stored, announcement: Announcement) -> MeasuredCall:
         ticker = announcement.ticker
         result = there[ticker].result(with_eps=bool(then.eps_results[ticker]))
         is_read = (ticker, "2026Q4") in then.release_readings
@@ -668,7 +683,7 @@ def run_on(day: date, facts: list[Fact], rng: random.Random, monkeypatch) -> Sig
         return measured_call(result.model_copy(update={"eps_condition": condition}))
 
     monkeypatch.setattr(validation, "_measure_stored_call", measure)
-    calls = [measure(stored, announcements[ticker][0], ()) for ticker in there]
+    calls = [measure(stored, announcements[ticker][0]) for ticker in there]
     return card_of([c.result for c in calls], today=day, known=known_calls(stored, calls))
 
 

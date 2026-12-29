@@ -1,0 +1,421 @@
+industry,ticker,name,sic,exchange,public_float,float_as_of,chosen,reason,notes
+semiconductors,NVDA,NVIDIA CORP,3674,Nasdaq,4000000000000,2025-07-25,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,AVGO,Broadcom Inc.,3674,Nasdaq,2000000000000,2026-05-01,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,MU,MICRON TECHNOLOGY INC,3674,Nasdaq,368100000000,2026-02-26,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,AMAT,APPLIED MATERIALS INC /DE,3674,Nasdaq,330127436472,2026-04-26,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,AMD,ADVANCED MICRO DEVICES INC,3674,Nasdaq,232300000000,2025-06-27,yes,in the group since 2026-12-24; stays whatever the rule says,"float checked in 0000002488-26-000018: the same amount, of 2025-06-27; the field has another date"
+semiconductors,TXN,TEXAS INSTRUMENTS INC,3674,Nasdaq,188509303179,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,LRCX,LAM RESEARCH CORP,3559,Nasdaq,178309002956,2025-12-28,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,ADI,ANALOG DEVICES INC,3674,Nasdaq,163454000000,2026-05-02,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,KLAC,KLA CORP,3827,Nasdaq,159300000000,2025-12-31,yes,in the group since 2026-12-24; stays whatever the rule says,float checked in 0000319201-26-000027: the cover gives the same amount and date
+semiconductors,QCOM,QUALCOMM INC/DE,3663,Nasdaq,134000000000,2026-03-27,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,INTC,INTEL CORP,3674,Nasdaq,99300000000,2025-06-27,yes,in the group since 2026-12-24; stays whatever the rule says,float checked in 0000050863-26-000011: the cover gives the same amount and date
+semiconductors,MRVL,"Marvell Technology, Inc.",3674,Nasdaq,64119895583,2025-08-01,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,NXPI,NXP Semiconductors N.V.,3674,Nasdaq,54700000000,2025-06-27,yes,in the group since 2026-12-24; stays whatever the rule says,float checked in 0001413447-26-000008: the cover gives the same amount and date
+semiconductors,MCHP,MICROCHIP TECHNOLOGY INC,3674,Nasdaq,34000000000,2025-09-30,yes,in the group since 2026-12-24; stays whatever the rule says,other listed securities: MCHPP
+semiconductors,CRDO,Credo Technology Group Holding Ltd,3674,Nasdaq,30000000000,2025-10-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,MPWR,"MONOLITHIC POWER SYSTEMS, INC.",3674,Nasdaq,24700000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,ON,ON SEMICONDUCTOR CORP,3674,Nasdaq,23198209519,2025-07-04,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,Q,"Qnity Electronics, Inc.",3674,NYSE,20000000000,2025-11-03,yes,place 1,recent listing: first annual or quarterly report 2025-11-18
+semiconductors,MTSI,"MACOM Technology Solutions Holdings, Inc.",3674,Nasdaq,18100000000,2026-04-03,yes,place 2,
+semiconductors,ALAB,"Astera Labs, Inc.",3674,Nasdaq,13200000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,TER,"TERADYNE, INC",3825,Nasdaq,12700000000,2025-06-29,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,ENTG,ENTEGRIS INC,3089,Nasdaq,8500000000,2025-06-28,yes,in the group since 2026-12-24; stays whatever the rule says,float checked in 0001101302-26-000012: the cover gives the same amount and date
+semiconductors,SWKS,"SKYWORKS SOLUTIONS, INC.",3674,Nasdaq,8300000000,2026-04-03,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,RMBS,RAMBUS INC,3674,Nasdaq,5200000000,2025-06-30,yes,place 3,
+semiconductors,CRUS,"CIRRUS LOGIC, INC.",3674,Nasdaq,5001900563,2025-09-27,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,SLAB,SILICON LABORATORIES INC.,3674,Nasdaq,5000000000,2025-07-05,yes,place 4,DEFM14A filed 2026-03-27; PREM14A filed 2026-03-13
+semiconductors,ONTO,ONTO INNOVATION INC.,3829,NYSE,4817275689,2025-06-27,yes,in the group since 2026-12-24; stays whatever the rule says,"float checked in 0001193125-26-066937: the cover gives 4,817,275,689; the field is a thousand times that"
+semiconductors,SITM,SITIME Corp,3674,Nasdaq,4729021877,2025-06-30,yes,place 5,
+semiconductors,VIAV,VIAVI SOLUTIONS INC.,3674,Nasdaq,4200000000,2025-12-27,yes,place 6,
+semiconductors,OSIS,OSI SYSTEMS INC,3674,Nasdaq,4020393452,2025-12-31,yes,place 7,
+semiconductors,SMTC,SEMTECH CORP,3674,Nasdaq,4000000000,2025-07-27,yes,place 8,
+semiconductors,ALGM,"ALLEGRO MICROSYSTEMS, INC.",3674,Nasdaq,3703521114,2025-09-26,yes,place 9,
+semiconductors,LSCC,LATTICE SEMICONDUCTOR CORP,3674,Nasdaq,3426088902,2025-06-27,yes,in the group since 2026-12-24; stays whatever the rule says,float checked in 0001437749-26-004100: the cover gives the same amount and date
+semiconductors,KLIC,KULICKE & SOFFA INDUSTRIES INC,3674,Nasdaq,3353200000,2026-04-04,yes,place 10,
+semiconductors,DIOD,DIODES INC /DEL/,3674,Nasdaq,2400000000,2025-06-30,yes,place 11,
+semiconductors,AMKR,"AMKOR TECHNOLOGY, INC.",3674,Nasdaq,2391000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+semiconductors,PLAB,PHOTRONICS INC,3674,Nasdaq,2384789233,2026-05-03,yes,place 12,
+semiconductors,POWI,POWER INTEGRATIONS INC,3674,Nasdaq,2300000000,2025-06-28,yes,place 13,float checked in 0000833640-26-000037: the cover gives the same amount and date
+semiconductors,AMBA,AMBARELLA INC,3674,Nasdaq,2200000000,2025-07-31,yes,place 14,
+semiconductors,ACLS,AXCELIS TECHNOLOGIES INC,3559,Nasdaq,2179725003,2025-06-30,yes,place 15,
+semiconductors,SYNA,SYNAPTICS Inc,3674,Nasdaq,2029344033,2025-12-27,yes,place 16,DEFM14A filed 2026-10-19; PREM14A filed 2026-10-08
+semiconductors,FORM,FORMFACTOR INC,3674,Nasdaq,1912300000,2025-06-27,yes,place 17,"float checked in 0001039399-26-000009: the same amount, of 2025-06-27; the field has another date"
+semiconductors,IPGP,IPG PHOTONICS CORP,3674,Nasdaq,1800000000,2025-06-30,yes,place 18,
+semiconductors,AAOI,"APPLIED OPTOELECTRONICS, INC.",3674,Nasdaq,1491234829,2025-06-30,yes,place 19,
+semiconductors,ACMR,"ACM Research, Inc.",3559,Nasdaq,1371200000,2025-06-30,yes,place 20,
+semiconductors,VECO,VEECO INSTRUMENTS INC,3559,Nasdaq,1205043869,2025-06-27,yes,place 21,float checked in 0001104659-26-019711: the cover gives the same amount and date; DEFM14A filed 2025-12-31
+semiconductors,NVTS,Navitas Semiconductor Corp,3674,Nasdaq,1177000000,2025-06-30,yes,place 22,
+semiconductors,MXL,"MAXLINEAR, INC",3674,Nasdaq,1100000000,2025-06-30,yes,place 23,
+semiconductors,PENG,"Penguin Solutions, Inc.",3674,Nasdaq,1060000000,2026-02-27,yes,place 24,
+semiconductors,UCTT,"Ultra Clean Holdings, Inc.",3674,Nasdaq,1019600000,2025-06-27,yes,place 25,float checked in 0001628280-26-010744: the cover gives the same amount and date
+semiconductors,LASR,"NLIGHT, INC.",3674,Nasdaq,953500000,2025-06-30,yes,place 26,
+semiconductors,AZTA,"Azenta, Inc.",3559,Nasdaq,734126229,2026-03-31,yes,place 27,
+semiconductors,INDI,"indie Semiconductor, Inc.",3674,Nasdaq,693500000,2025-06-30,yes,place 28,
+semiconductors,ICHR,"ICHOR HOLDINGS, LTD.",3674,Nasdaq,658256416,2025-06-27,yes,place 29,float checked in 0001652535-26-000012: the cover gives the same amount and date
+semiconductors,ERII,"Energy Recovery, Inc.",3559,Nasdaq,595000000,2025-06-30,yes,place 30,
+semiconductors,LPTH,LIGHTPATH TECHNOLOGIES INC,3674,Nasdaq,580100000,2025-12-31,yes,place 31,
+semiconductors,FSLR,"FIRST SOLAR, INC.",3674,Nasdaq,17700000000,2025-06-30,no,in the Watch Group,
+semiconductors,NXT,Nextpower Inc.,3674,Nasdaq,10800000000,2025-09-26,no,"solar maker, by its 10-K (0001852131-26-000017): “solar and energy technology solutions for utility-scale power plants”",
+semiconductors,ENPH,"Enphase Energy, Inc.",3674,Nasdaq,3000000000,2025-06-30,no,"solar maker, by its 10-K (0001463101-26-000013): microinverters that work with virtually every solar panel",
+semiconductors,SEDG,"SOLAREDGE TECHNOLOGIES, INC.",3674,Nasdaq,1040000000,2025-06-30,no,"solar maker, by its 10-K (0001178913-26-000632): optimized inverter systems for photovoltaic systems","float checked in 0001178913-26-000632: the same amount, of 2025-06-30; the field has another date"
+semiconductors,ARRY,"Array Technologies, Inc.",3674,Nasdaq,707055499,2025-06-30,no,"solar maker, by its 10-K (0001820721-26-000008): “solar tracking technology and fixed-tilt systems”",
+semiconductors,SHLS,"Shoals Technologies Group, Inc.",3674,Nasdaq,501500000,2025-06-30,no,"solar maker, by its 10-K (0001831651-26-000021): “electrical infrastructure solutions … across solar photovoltaic (PV), BESS, and data center power”",
+semiconductors,WOLF,"WOLFSPEED, INC.",3674,NYSE,491198896,2025-12-26,no,public float under USD 0.5 billion,
+semiconductors,AOSL,ALPHA & OMEGA SEMICONDUCTOR Ltd,3674,Nasdaq,487000000,2025-12-31,no,public float under USD 0.5 billion,
+semiconductors,CRCT,"Cricut, Inc.",3559,Nasdaq,333400000,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,AIP,"Arteris, Inc.",3674,Nasdaq,295000000,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,ALMU,"Aeluma, Inc.",3674,Nasdaq,276200000,2025-12-31,no,public float under USD 0.5 billion,
+semiconductors,KOPN,KOPIN CORP,3674,Nasdaq,249887595,2025-06-28,no,public float under USD 0.5 billion,float checked in 0001493152-26-016338: the cover gives the same amount and date
+semiconductors,BZAI,"Blaize Holdings, Inc.",3674,Nasdaq,217400000,2025-06-30,no,public float under USD 0.5 billion,other listed securities: BZAIW
+semiconductors,NVEC,NVE CORP /NEW/,3674,Nasdaq,217000000,2025-09-30,no,public float under USD 0.5 billion,
+semiconductors,NLST,NETLIST INC,3674,Nasdaq,189200000,2025-06-27,no,public float under USD 0.5 billion,float checked in 0001104659-26-032152: the cover gives the same amount and date
+semiconductors,ATOM,Atomera Inc,3674,Nasdaq,150140617,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,TE,T1 Energy Inc.,3674,NYSE,141000000,2025-06-30,no,public float under USD 0.5 billion,float checked in 0001992243-26-000007: the cover gives the same amount and date; 25-NSE filed 2026-07-10
+semiconductors,MX,MAGNACHIP SEMICONDUCTOR Corp,3674,NYSE,139249768,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,MRAM,EVERSPIN TECHNOLOGIES INC.,3674,Nasdaq,134200000,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,ASYS,AMTECH SYSTEMS INC,3559,Nasdaq,132020664,2026-03-31,no,public float under USD 0.5 billion,
+semiconductors,VELO,"Velo3D, Inc.",3559,Nasdaq,101300000,2025-06-30,no,public float under USD 0.5 billion,float checked in 0001193125-26-134997: the cover gives the same amount and date
+semiconductors,GSIT,GSI TECHNOLOGY INC,3674,Nasdaq,96200000,2025-09-30,no,public float under USD 0.5 billion,
+semiconductors,QUIK,QUICKLOGIC Corp,3674,Nasdaq,86244831,2025-06-29,no,public float under USD 0.5 billion,
+semiconductors,AXTI,AXT INC,3674,Nasdaq,83786290,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,GCTS,"GCT Semiconductor Holding, Inc.",3674,NYSE,68200000,2025-06-30,no,public float under USD 0.5 billion,float checked in 0001193125-26-124183: the cover gives the same amount and date; other listed securities: GCTS-WT
+semiconductors,SOTK,SONO TEK CORP,3559,Nasdaq,51231358,2025-08-31,no,public float under USD 0.5 billion,
+semiconductors,FTCI,"FTC Solar, Inc.",3674,Nasdaq,38128743,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,IPWR,Ideal Power Inc.,3674,Nasdaq,37500000,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,TYGO,"TIGO ENERGY, INC.",3674,Nasdaq,33600000,2025-06-30,no,public float under USD 0.5 billion,float checked in 0001193125-26-115952: the cover gives the same amount and date
+semiconductors,TRT,TRIO-TECH INTERNATIONAL,3559,Nasdaq,32329000,2025-12-31,no,public float under USD 0.5 billion,25 filed 2026-09-15
+semiconductors,MOBX,"MOBIX LABS, INC",3674,Nasdaq,31200000,2026-03-31,no,public float under USD 0.5 billion,other listed securities: MOBXW
+semiconductors,CVV,CVD EQUIPMENT CORP,3559,Nasdaq,14612028,2025-06-30,no,public float under USD 0.5 billion,
+semiconductors,SUNE,"SUNation Energy, Inc.",3674,Nasdaq,9666000,2025-06-30,no,public float under USD 0.5 billion,float checked in 0000022701-26-000003: the cover gives the same amount and date
+semiconductors,ASTI,"Ascent Solar Technologies, Inc.",3674,Nasdaq,7075300,2025-06-30,no,public float under USD 0.5 billion,float checked in 0001193125-26-117839: the cover gives the same amount and date
+semiconductors,GUER,"Guerrilla RF, Inc.",3674,Nasdaq,6493564,2025-06-30,no,public float under USD 0.5 billion,float checked in 0001437749-26-009848: the cover gives the same amount and date
+semiconductors,PRSO,Peraso Inc.,3674,Nasdaq,6342613,2025-06-30,no,public float under USD 0.5 billion,float checked in 0001213900-26-036514: the cover gives the same amount and date
+semiconductors,LEDS,SemiLEDs Corp,3674,Nasdaq,5100000,2026-02-27,no,public float under USD 0.5 billion,float checked in 0001193125-26-479479: the cover gives the same amount and date
+semiconductors,SMTK,"SmartKem, Inc.",3674,Nasdaq,3596234,2025-06-30,no,public float under USD 0.5 billion,float checked in 0001104659-26-040562: the cover gives the same amount and date
+semiconductors,AMBQ,"Ambiq Micro, Inc.",3674,NYSE,,2025-06-30,no,no public float to rank by: no float on the cover: began trading on 2025-07-31,float checked in 0001193125-26-094004: no float on the cover: began trading on 2025-07-31; recent listing: first annual or quarterly report 2025-09-04
+semiconductors,ARM,ARM HOLDINGS PLC /UK,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,ASML,ASML HOLDING NV,3559,Nasdaq,,,no,files no 10-K (20-F),other listed securities: ASMLF
+semiconductors,ASX,"ASE Technology Holding Co., Ltd.",3674,NYSE,,,no,files no 10-K (20-F),
+semiconductors,ATEYY,ADVANTEST CORP,3674,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",other listed securities: ADTTF
+semiconductors,BLSR,BluGlass Ltd,3674,,,,no,"not listed on Nasdaq, NYSE or Cboe (no exchange)",
+semiconductors,CBRS,Cerebras Systems Inc.,3674,Nasdaq,,,no,files no 10-K (no annual report found),recent listing: first annual or quarterly report 2026-06-24
+semiconductors,CSIQ,Canadian Solar Inc.,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,DQ,DAQO NEW ENERGY CORP.,3674,NYSE,,,no,files no 10-K (20-F),
+semiconductors,GFS,GLOBALFOUNDRIES Inc.,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,GLGI,"GREYSTONE LOGISTICS, INC.",3559,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+semiconductors,HIMX,"Himax Technologies, Inc.",3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,HYSR,"SUNHYDROGEN, INC.",3674,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+semiconductors,ICG,Intchains Group Ltd,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,IFNNY,INFINEON TECHNOLOGIES AG,3674,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",other listed securities: IFNNF
+semiconductors,IMOS,CHIPMOS TECHNOLOGIES INC,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,JKS,Jinko Holdings Ltd,3674,NYSE,,,no,files no 10-K (20-F),
+semiconductors,KYOCF,KYOCERA CORP,3674,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",other listed securities: KYOAY
+semiconductors,LAES,SEALSQ Corp,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,MTLK,METALINK LTD,3674,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+semiconductors,NA,Nano Labs Ltd,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,NANO,"Forge Nano Holdings, Inc.",3559,Nasdaq,,,no,files no 10-K (no annual report found),other listed securities: NANOW; recent listing: first annual or quarterly report 2026-11-13; 15-12G filed 2026-11-04
+semiconductors,PALX,Palomino Laboratories Inc.,3674,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+semiconductors,POET,POET TECHNOLOGIES INC.,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,SIMO,Silicon Motion Technology CORP,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,SKHY,SK hynix Inc.,3674,Nasdaq,,,no,files no 10-K (no annual report found),other listed securities: HXSCL
+semiconductors,SNSC,SunScout Holding Ltd,3674,NYSE,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2026-11-16
+semiconductors,SODI,SOLITRON DEVICES INC,3674,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+semiconductors,SPCB,SuperCom Ltd,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,SQNS,SEQUANS COMMUNICATIONS,3674,NYSE,,,no,files no 10-K (20-F),
+semiconductors,STM,STMicroelectronics N.V.,3674,NYSE,,,no,files no 10-K (20-F),other listed securities: STMEF
+semiconductors,TOYO,"TOYO Co., Ltd",3674,Nasdaq,,,no,files no 10-K (20-F),other listed securities: TOYWF
+semiconductors,TSEM,TOWER SEMICONDUCTOR LTD,3674,Nasdaq,,,no,files no 10-K (20-F),
+semiconductors,TSM,TAIWAN SEMICONDUCTOR MANUFACTURING CO LTD,3674,NYSE,,,no,files no 10-K (20-F),other listed securities: TSMWF
+semiconductors,UMC,UNITED MICROELECTRONICS CORP,3674,NYSE,,,no,files no 10-K (20-F),
+semiconductors,VLN,Valens Semiconductor Ltd.,3674,NYSE,,,no,files no 10-K (20-F),25-NSE filed 2026-08-11
+software,MSFT,MICROSOFT CORP,7372,Nasdaq,3600000000000,2025-12-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,ORCL,ORACLE CORP,7372,NYSE,346760150000,2026-05-31,yes,in the group since 2026-12-24; stays whatever the rule says,other listed securities: ORCL-PD
+software,PLTR,Palantir Technologies Inc.,7372,Nasdaq,299300000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,float checked in 0001321655-26-000011: the cover gives the same amount and date
+software,CRM,"Salesforce, Inc.",7372,NYSE,191800000000,2025-07-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,NOW,"ServiceNow, Inc.",7372,NYSE,175700000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,ADBE,ADOBE INC.,7372,Nasdaq,144940000000,2025-05-30,yes,in the group since 2026-12-24; stays whatever the rule says,float checked in 0000796343-26-000003: the cover gives the same amount and date
+software,SHOP,SHOPIFY INC.,7372,Nasdaq,140315345495,2025-06-30,yes,place 1,"float checked in 0001594805-26-000007: the same amount, of 2025-06-30; the field has another date"
+software,INTU,INTUIT INC.,7372,Nasdaq,135600000000,2026-01-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,PANW,Palo Alto Networks Inc,3577,Nasdaq,123400000000,2026-01-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,CRWD,"CrowdStrike Holdings, Inc.",7372,Nasdaq,109300000000,2025-07-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,CDNS,CADENCE DESIGN SYSTEMS INC,7372,Nasdaq,83968000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,SNPS,SYNOPSYS INC,7372,Nasdaq,79400000000,2026-04-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,SNOW,Snowflake Inc.,7372,NYSE,73500000000,2025-07-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,RBLX,Roblox Corp,7372,NYSE,65500000000,2025-06-30,yes,place 2,
+software,ADSK,"Autodesk, Inc.",7372,Nasdaq,64500000000,2025-07-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,FTNT,"Fortinet, Inc.",3577,Nasdaq,56846175983,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,WDAY,"Workday, Inc.",7374,Nasdaq,49500000000,2025-07-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,TTWO,TAKE TWO INTERACTIVE SOFTWARE INC,7372,Nasdaq,47087317833,2025-09-30,yes,place 3,
+software,DDOG,"Datadog, Inc.",7372,Nasdaq,43000000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,VEEV,VEEVA SYSTEMS INC,7372,NYSE,42600000000,2025-07-31,yes,place 4,
+software,CRWV,"CoreWeave, Inc.",7372,Nasdaq,39600000000,2025-06-30,yes,place 5,
+software,XYZ,"Block, Inc.",7372,NYSE,39400000000,2025-06-30,yes,place 6,other listed securities: BSQKZ
+software,NET,"Cloudflare, Inc.",7372,NYSE,35700000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,HUBS,HUBSPOT INC,7372,NYSE,28297314702,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,float checked in 0001193125-26-046646: the cover gives the same amount and date
+software,TEAM,Atlassian Corp,7372,Nasdaq,27600000000,2025-12-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,TYL,TYLER TECHNOLOGIES INC,7372,NYSE,25541975159,2025-06-30,yes,place 7,
+software,MDB,"MongoDB, Inc.",7372,Nasdaq,19100000000,2025-07-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,TWLO,TWILIO INC,7372,NYSE,18700000000,2025-06-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,ZS,"Zscaler, Inc.",7371,Nasdaq,18500000000,2026-01-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,SSNC,SS&C Technologies Holdings Inc,7372,Nasdaq,17502751030,2025-06-30,yes,place 8,
+software,PTC,PTC INC.,7372,Nasdaq,16429379700,2026-03-31,yes,place 9,DEFM14A filed 2026-11-13; PREM14A filed 2026-11-03
+software,OKTA,"Okta, Inc.",7372,Nasdaq,16400000000,2025-07-31,yes,place 10,
+software,GEN,Gen Digital Inc.,7372,Nasdaq,15555822937,2025-10-03,yes,place 11,other listed securities: GENVR
+software,DOCU,"DOCUSIGN, INC.",7372,Nasdaq,15100000000,2025-07-31,yes,place 12,
+software,DT,"Dynatrace, Inc.",7372,NYSE,14600000000,2025-09-30,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,DUOL,"Duolingo, Inc.",7372,Nasdaq,13342902822,2025-06-28,yes,place 13,float checked in 0001628280-26-012494: the cover gives the same amount and date
+software,RBRK,"Rubrik, Inc.",7372,NYSE,13260000000,2025-07-31,yes,place 14,float checked in 0001943896-26-000013: the cover gives the same amount and date
+software,PAYC,"Paycom Software, Inc.",7372,NYSE,11900000000,2025-06-30,yes,place 15,
+software,MANH,MANHATTAN ASSOCIATES INC,7372,Nasdaq,11791338195,2025-06-30,yes,place 16,
+software,NTNX,"Nutanix, Inc.",7372,Nasdaq,10400000000,2026-01-31,yes,place 17,
+software,ESTC,Elastic N.V.,7372,NYSE,9400000000,2025-10-31,yes,place 18,
+software,U,Unity Software Inc.,7372,NYSE,9000000000,2025-06-30,yes,place 19,
+software,APPF,APPFOLIO INC,7372,Nasdaq,8256000000,2025-06-30,yes,place 20,
+software,PCOR,"PROCORE TECHNOLOGIES, INC.",7372,NYSE,8209500000,2025-06-30,yes,place 21,
+software,CVLT,COMMVAULT SYSTEMS INC,7372,Nasdaq,8200000000,2025-09-30,yes,place 22,
+software,BSY,BENTLEY SYSTEMS INC,7372,Nasdaq,7600000000,2025-06-30,yes,place 23,
+software,GWRE,"Guidewire Software, Inc.",7372,NYSE,7400000000,2026-01-30,yes,place 24,
+software,PCTY,Paylocity Holding Corp,7372,Nasdaq,6600000000,2025-12-31,yes,place 25,
+software,GTLB,Gitlab Inc.,7372,Nasdaq,6367400000,2025-07-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,TTAN,"ServiceTitan, Inc.",7372,Nasdaq,6046600000,2025-07-31,yes,place 26,recent listing: first annual or quarterly report 2025-01-14
+software,QTWO,"Q2 Holdings, Inc.",7372,NYSE,5827609522,2025-06-30,yes,place 27,
+software,CCC,CCC Intelligent Solutions Holdings Inc.,7372,Nasdaq,5261000000,2025-06-30,yes,place 28,DEFM14A filed 2026-11-30; PREM14A filed 2026-11-20
+software,SPSC,SPS COMMERCE INC,7372,Nasdaq,5200000000,2025-06-30,yes,place 29,
+software,S,"SentinelOne, Inc.",7372,NYSE,5100000000,2025-07-31,yes,in the group since 2026-12-24; stays whatever the rule says,
+software,BILL,"BILL Holdings, Inc.",7372,NYSE,4800000000,2025-12-31,yes,place 30,PREM14A filed 2026-12-18
+software,KVYO,"Klaviyo, Inc.",7372,NYSE,4800000000,2025-06-30,yes,place 31,
+software,PATH,"UiPath, Inc.",7372,NYSE,4800000000,2025-07-31,yes,place 32,
+software,BOX,BOX INC,7372,NYSE,4500000000,2025-07-31,yes,place 33,other listed securities: BXCAP
+software,FROG,JFrog Ltd,7372,Nasdaq,4400000000,2025-06-30,yes,place 34,
+software,TENB,"Tenable Holdings, Inc.",7372,Nasdaq,4100000000,2025-06-30,yes,place 35,
+software,QLYS,"QUALYS, INC.",7372,Nasdaq,3714000000,2025-06-30,yes,place 36,
+software,SOUN,"SOUNDHOUND AI, INC.",7372,Nasdaq,3580200000,2025-06-30,yes,place 37,other listed securities: SOUNW
+software,WK,WORKIVA INC,7372,NYSE,3500000000,2025-06-30,yes,place 38,
+software,ACIW,"ACI WORLDWIDE, INC.",7372,Nasdaq,3310154477,2025-06-30,yes,place 39,
+software,AVPT,"AvePoint, Inc.",7372,Nasdaq,3259757210,2025-06-30,yes,place 40,
+software,BL,"BLACKLINE, INC.",7372,Nasdaq,3239000000,2025-06-30,yes,place 41,
+software,ZETA,Zeta Global Holdings Corp.,7372,NYSE,3200000000,2025-06-30,yes,place 42,
+software,DBX,"DROPBOX, INC.",7372,Nasdaq,3097800000,2025-06-30,yes,place 43,
+software,FRSH,Freshworks Inc.,7372,Nasdaq,3080000000,2025-06-30,yes,place 44,
+software,GTM,ZoomInfo Technologies Inc.,7372,Nasdaq,2900000000,2025-06-30,yes,place 45,
+software,BRZE,"Braze, Inc.",7372,Nasdaq,2700000000,2025-07-31,yes,place 46,DEFM14A filed 2026-11-30; PREM14A filed 2026-11-20
+software,PRGS,PROGRESS SOFTWARE CORP /MA,7372,Nasdaq,2605000000,2025-05-31,yes,place 47,float checked in 0000876167-26-000008: the cover gives the same amount and date
+software,YOU,"Clear Secure, Inc.",7372,NYSE,2576287610,2025-06-30,yes,place 48,
+software,VERX,"Vertex, Inc.",7372,Nasdaq,2551796149,2025-06-30,yes,place 49,
+software,BBAI,"BigBear.ai Holdings, Inc.",7372,NYSE,2500000000,2025-06-30,yes,place 50,float checked in 0001836981-26-000018: the cover gives the same amount and date; 25-NSE filed 2026-12-07
+software,INTA,"Intapp, Inc.",7372,Nasdaq,2500000000,2025-12-31,yes,place 51,
+software,ALKT,"ALKAMI TECHNOLOGY, INC.",7372,Nasdaq,2400000000,2025-06-30,yes,place 52,
+software,BB,BLACKBERRY Ltd,7372,NYSE,2300000000,2025-08-31,yes,place 53,
+software,MQ,"Marqeta, Inc.",7372,Nasdaq,2300000000,2025-06-30,yes,place 54,
+software,NCNO,"nCino, Inc.",7372,Nasdaq,2100000000,2025-07-31,yes,place 55,
+software,TDC,TERADATA CORP /DE/,7372,NYSE,2100000000,2025-06-30,yes,place 56,
+software,ALRM,"Alarm.com Holdings, Inc.",7372,Nasdaq,1858300000,2025-06-30,yes,place 57,
+software,MBLY,Mobileye Global Inc.,7372,Nasdaq,1840000000,2025-06-28,yes,place 58,float checked in 0001104659-26-014300: the cover gives the same amount and date
+software,BLKB,BLACKBAUD INC,7372,Nasdaq,1709331328,2025-06-30,yes,place 59,
+software,SAIL,"SailPoint, Inc.",7372,Nasdaq,1500000000,2025-07-31,yes,place 60,recent listing: first annual or quarterly report 2025-03-27
+software,RPD,"Rapid7, Inc.",7372,Nasdaq,1472401190,2025-06-30,yes,place 61,
+software,CERT,"Certara, Inc.",7372,Nasdaq,1400000000,2025-06-30,yes,place 62,
+software,NAVN,"Navan, Inc.",7372,Nasdaq,1400000000,2026-03-30,yes,place 63,recent listing: first annual or quarterly report 2025-12-15
+software,PD,"PagerDuty, Inc.",7372,NYSE,1400000000,2025-07-31,yes,place 64,
+software,ASAN,"Asana, Inc.",7372,NYSE,1300000000,2025-07-31,yes,place 65,
+software,AMPL,"Amplitude, Inc.",7372,Nasdaq,1214900000,2025-06-30,yes,place 66,
+software,AI,"C3.ai, Inc.",7372,NYSE,1200000000,2025-10-31,yes,place 67,
+software,COUR,"Coursera, Inc.",7372,NYSE,1200000000,2025-06-30,yes,place 68,
+software,CXM,"Sprinklr, Inc.",7372,NYSE,1100000000,2025-07-31,yes,place 69,
+software,VRNS,VARONIS SYSTEMS INC,7372,Nasdaq,5560000000,2025-06-30,no,no longer listed since 2026-12-28: Form 25: Nasdaq struck its common stock from the list (0001354457-26-001222),25-NSE filed 2026-12-28; DEFM14A filed 2026-11-16; PREM14A filed 2026-11-06
+software,QUBT,Quantum Computing Inc.,7372,Nasdaq,2545765591,2025-06-30,no,in the Watch Group,float checked in 0001213900-26-022417: the cover gives the same amount and date
+software,SPT,"Sprout Social, Inc.",7372,Nasdaq,1100000000,2025-06-30,no,no room: place 70,
+software,FSLY,"Fastly, Inc.",7372,Nasdaq,1000000000,2025-06-30,no,no room: place 71,
+software,APPN,APPIAN CORP,7372,Nasdaq,894900000,2025-06-30,no,public float under USD 1 billion,float checked in 0001441683-26-000013: 836.4 million of Class A and 58.5 million of Class B; the SEC has neither
+software,GDYN,"GRID DYNAMICS HOLDINGS, INC.",7372,Nasdaq,646900000,2025-06-30,no,public float under USD 1 billion,
+software,PDFS,PDF SOLUTIONS INC,7372,Nasdaq,641000000,2025-06-30,no,public float under USD 1 billion,
+software,RDVT,"Red Violet, Inc.",7372,Nasdaq,628300000,2025-06-30,no,public float under USD 1 billion,
+software,RCAT,"Red Cat Holdings, Inc.",7372,Nasdaq,620715483,2025-06-30,no,public float under USD 1 billion,float checked in 0001628280-26-019861: the cover gives the same amount and date
+software,NABL,"N-able, Inc.",7372,NYSE,598100000,2025-06-30,no,public float under USD 1 billion,
+software,HUCK,"Huckleberry.ai, Inc.",7372,Nasdaq,579100000,2025-07-31,no,public float under USD 1 billion,DEFM14C filed 2026-08-24; PREM14C filed 2026-08-12
+software,IIIV,"i3 Verticals, Inc.",7372,Nasdaq,435800000,2026-03-31,no,public float under USD 1 billion,
+software,BAND,Bandwidth Inc.,7372,Nasdaq,430700000,2025-06-30,no,public float under USD 1 billion,
+software,CCSI,"Consensus Cloud Solutions, Inc.",7372,Nasdaq,424788237,2025-06-30,no,public float under USD 1 billion,
+software,CMRC,"Commerce.com, Inc.",7372,Nasdaq,394600000,2025-06-30,no,public float under USD 1 billion,
+software,XPER,Xperi Inc.,7372,NYSE,357900000,2025-06-30,no,public float under USD 1 billion,
+software,PDYN,Palladyne AI Corp.,7372,Nasdaq,315500000,2025-06-30,no,public float under USD 1 billion,float checked in 0001193125-26-092443: the cover gives the same amount and date; 25-NSE filed 2026-09-28
+software,CRNC,Cerence Inc.,7372,Nasdaq,282000000,2026-03-31,no,public float under USD 1 billion,
+software,BEAG,Bold Eagle Acquisition Corp.,7372,Nasdaq,270126000,2025-06-30,no,public float under USD 1 billion,other listed securities: BEAGR BEAGU
+software,KLTR,KALTURA INC,7372,Nasdaq,262900000,2025-06-30,no,public float under USD 1 billion,
+software,BLZE,"Backblaze, Inc.",7372,Nasdaq,240300000,2025-06-30,no,public float under USD 1 billion,
+software,EVCM,EverCommerce Inc.,7372,Nasdaq,200100000,2025-06-30,no,public float under USD 1 billion,
+software,DDD,3D SYSTEMS CORP,7372,NYSE,189570915,2025-06-30,no,public float under USD 1 billion,
+software,EGAN,EGAIN Corp,7372,Nasdaq,181700000,2025-12-31,no,public float under USD 1 billion,
+software,INSE,"Inspired Entertainment, Inc.",7372,Nasdaq,181000000,2025-06-30,no,public float under USD 1 billion,
+software,EXFY,"Expensify, Inc.",7372,Nasdaq,173000000,2025-06-30,no,public float under USD 1 billion,
+software,LAW,"CS Disco, Inc.",7372,NYSE,155500000,2025-06-30,no,public float under USD 1 billion,
+software,DH,Definitive Healthcare Corp.,7372,Nasdaq,153800000,2025-06-30,no,public float under USD 1 billion,
+software,MYPS,"PLAYSTUDIOS, Inc.",7372,Nasdaq,116400000,2025-06-30,no,public float under USD 1 billion,25-NSE filed 2026-06-17
+software,AEYE,AUDIOEYE INC,7372,Nasdaq,110485000,2025-06-30,no,public float under USD 1 billion,
+software,XLAB,Exascale Labs Holdings Inc.,7372,Nasdaq,87600000,2026-09-02,no,public float under USD 1 billion,other listed securities: XLABW; recent listing: first annual or quarterly report 2026-09-28
+software,CCLD,"CareCloud, Inc.",7372,Nasdaq,85100000,2025-06-30,no,public float under USD 1 billion,25-NSE filed 2026-05-14; 25-NSE filed 2026-05-14
+software,MCHX,MARCHEX INC,7372,Nasdaq,74349596,2025-06-30,no,public float under USD 1 billion,DEFM14A filed 2026-06-05; PREM14A filed 2026-05-26
+software,AISP,"Airship AI Holdings, Inc.",7372,Nasdaq,68575909,2025-06-30,no,public float under USD 1 billion,other listed securities: AISPW
+software,IDN,"Intellicheck, Inc.",7372,Nasdaq,68005608,2025-06-30,no,public float under USD 1 billion,
+software,SKIL,Skillsoft Corp.,7372,NYSE,66400000,2025-07-31,no,public float under USD 1 billion,
+software,AUID,authID Inc.,7372,Nasdaq,63478476,2025-06-30,no,public float under USD 1 billion,
+software,DUOT,"DUOS TECHNOLOGIES GROUP, INC.",7372,Nasdaq,51114564,2025-06-30,no,public float under USD 1 billion,
+software,UPLD,"Upland Software, Inc.",7372,Nasdaq,47800000,2025-06-30,no,public float under USD 1 billion,25 filed 2026-12-18
+software,MKTW,"MARKETWISE, INC.",7372,Nasdaq,45400000,2025-06-30,no,public float under USD 1 billion,
+software,SVCO,"Silvaco Group, Inc.",7372,Nasdaq,45140230,2025-06-30,no,public float under USD 1 billion,
+software,FATN,Fatpipe Inc/UT,7372,Nasdaq,41800000,2025-09-30,no,public float under USD 1 billion,recent listing: first annual or quarterly report 2025-06-30
+software,MRDN,Meridian Holdings Inc./NV,7372,Nasdaq,36067350,2025-06-30,no,public float under USD 1 billion,float checked in 0001477932-26-001750: the cover gives the same amount and date
+software,INLX,"INTELLINETICS, INC.",7372,NYSE,35543138,2025-06-30,no,public float under USD 1 billion,
+software,ZDGE,"Zedge, Inc.",7372,NYSE,31900000,2026-01-30,no,public float under USD 1 billion,
+software,AIFF,"FIREFLY NEUROSCIENCE, INC.",7372,Nasdaq,31304976,2025-06-30,no,public float under USD 1 billion,
+software,NTWK,NETSOL TECHNOLOGIES INC,7372,Nasdaq,30375074,2025-12-31,no,public float under USD 1 billion,
+software,GEG,"Great Elm Group, Inc.",7372,Nasdaq,30268395,2025-12-31,no,public float under USD 1 billion,float checked in 0001193125-26-368246: the cover gives the same amount and date; other listed securities: GEGGL
+software,WFCF,"Where Food Comes From, Inc.",7372,Nasdaq,27604411,2025-06-30,no,public float under USD 1 billion,
+software,AWRE,AWARE INC /MA/,7372,Nasdaq,27307956,2025-06-30,no,public float under USD 1 billion,
+software,VWAV,"VisionWave Holdings, Inc.",7372,Nasdaq,24145849,2025-03-31,no,public float under USD 1 billion,float checked in 0001731122-25-001750: the cover gives the same amount and date; other listed securities: VWAVW; recent listing: first annual or quarterly report 2025-08-19
+software,CXAI,CXApp Inc.,7372,Nasdaq,22942043,2025-06-30,no,public float under USD 1 billion,float checked in 0001829126-26-002840: the cover gives the same amount and date; other listed securities: CXAIW
+software,QXL,QUANTUM X LABS INC.,7372,Nasdaq,20800000,2025-06-30,no,public float under USD 1 billion,float checked in 0001493152-26-013205: the cover gives the same amount and date
+software,ATHR,"Aether Holdings, Inc.",7372,Nasdaq,18912109,2026-03-31,no,public float under USD 1 billion,recent listing: first annual or quarterly report 2025-05-16
+software,PARA,"Parabolic Technologies, Inc.",7372,Nasdaq,12147061,2025-06-30,no,public float under USD 1 billion,other listed securities: PARAW
+software,SNAL,"Snail, Inc.",7372,Nasdaq,11877245,2025-06-30,no,public float under USD 1 billion,
+software,SMSI,"SMITH MICRO SOFTWARE, INC.",7372,Nasdaq,10935493,2025-06-30,no,public float under USD 1 billion,float checked in 0001437749-26-007087: the cover gives the same amount and date
+software,MSGM,Motorsport Games Inc.,7372,Nasdaq,10362427,2025-06-30,no,public float under USD 1 billion,
+software,BLIN,"Bridgeline Digital, Inc.",7372,Nasdaq,10100000,2026-03-31,no,public float under USD 1 billion,float checked in 0001437749-26-040685: the cover gives the same amount and date
+software,GXAI,GAXOS.AI INC.,7372,Nasdaq,9729823,2025-06-30,no,public float under USD 1 billion,float checked in 0001213900-26-029223: the cover gives the same amount and date
+software,IVDA,"Iveda Solutions, Inc.",7372,Nasdaq,9500000,2025-09-30,no,public float under USD 1 billion,float checked in 0001493152-26-014179: the cover gives the same amount and date; other listed securities: IVDAW
+software,AMST,Amesite Inc.,7372,Nasdaq,8995000,2025-12-31,no,public float under USD 1 billion,
+software,FIEE,"FiEE, Inc.",7372,Nasdaq,6000000,2025-06-30,no,public float under USD 1 billion,float checked in 0001829126-26-002591: the cover gives the same amount and date
+software,SEGG,Sports Entertainment Gaming Global Corp,7372,Nasdaq,5200000,2025-12-31,no,public float under USD 1 billion,float checked in 0001493152-26-032786: the cover gives the same amount and date; 25-NSE filed 2026-10-29
+software,IDAI,T Stamp Inc,7372,Nasdaq,5164124,2025-06-30,no,public float under USD 1 billion,float checked in 0001718939-26-000024: the cover gives the same amount and date
+software,BKYI,BIO KEY INTERNATIONAL INC,7372,Nasdaq,4934779,2025-06-30,no,public float under USD 1 billion,float checked in 0001437749-26-020446: the cover gives the same amount and date
+software,MYSZ,"My Size, Inc.",7372,Nasdaq,4000000,2025-06-30,no,public float under USD 1 billion,float checked in 0001493152-26-016874: the cover gives the same amount and date
+software,ABXXF,Abaxx Technologies Inc.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,ADBT,"Advasa Holdings, Inc.",7372,Nasdaq,,,no,files no 10-K (no annual report found),recent listing: first annual or quarterly report 2026-08-12
+software,AITX,Artificial Intelligence Technology Solutions Inc.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,AIXI,Xiao-I Corp,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,ALAR,Alarum Technologies Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,ALSAF,Alpha Star Acquisition Corp,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",other listed securities: ALSTF ALSUF ALSWF
+software,ALZZ,ALGOBIZZ Ltd,7372,,,,no,"not listed on Nasdaq, NYSE or Cboe (no exchange)",
+software,ANT,"Anthropic, PBC",7372,Nasdaq,,,no,files no 10-K (no annual report found),
+software,APCX,AppTech Payments Corp.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",other listed securities: APCXW
+software,API,"Agora, Inc.",7372,Nasdaq,,,no,files no 10-K (20-F),
+software,ARQQ,Arqit Quantum Inc.,7372,Nasdaq,,,no,files no 10-K (20-F),25-NSE filed 2026-09-02
+software,ASFT,"Appsoft Technologies, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,ATDS,"Data443 Risk Mitigation, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,BDAI,"Biddance AI Systems, Inc.",7372,Nasdaq,,,no,files no 10-K (20-F),
+software,BFLR,"BLUEFLARE, INC.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,BMR,Beamr Imaging Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,CBDW,1606 CORP.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,CGNT,Cognyte Software Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,CHKP,CHECK POINT SOFTWARE TECHNOLOGIES LTD,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,CHOW,ChowChow Cloud International Holdings Ltd,7372,NYSE,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2026-05-15
+software,CLBT,Cellebrite DI Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,CLOQ,"CYBERLOQ TECHNOLOGIES, INC.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,CLPS,CLPS Inc,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,CMCM,Cheetah Mobile Inc.,7372,NYSE,,,no,files no 10-K (20-F),
+software,CYAB,"CYABRA, INC.",7372,Nasdaq,,2025-06-30,no,no public float to rank by: no float on the cover: not traded by then,float checked in 0001213900-26-034218: no float on the cover: not traded by then; recent listing: first annual or quarterly report 2026-03-26
+software,DCBO,Docebo Inc.,7372,Nasdaq,,,no,files no 10-K (40-F),
+software,DFSC,DEFSEC Technologies Inc.,7372,Nasdaq,,,no,files no 10-K (20-F),other listed securities: DFSCW
+software,DKI,DarkIris Inc.,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2026-01-30
+software,DNKC,Dankon Corp,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",recent listing: first annual or quarterly report 2025-10-10
+software,DPLS,"DarkPulse, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,DRTTF,DIRTT ENVIRONMENTAL SOLUTIONS LTD,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,DSGX,DESCARTES SYSTEMS GROUP INC,7372,Nasdaq,,,no,files no 10-K (40-F),
+software,DSNY,DESTINY MEDIA TECHNOLOGIES INC,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,DTSS,Datasea Intelligent Technology Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2026-10-02
+software,EAXR,"Ealixir, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,EBZT,"Everything Blockchain, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,EXYN,"Exyn Technologies, Inc.",7372,Nasdaq,,,no,files no 10-K (no annual report found),other listed securities: EXYNW; recent listing: first annual or quarterly report 2026-07-06
+software,FDCT,"FDCTECH, INC.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,FIG,"Figma, Inc.",7372,NYSE,,2025-06-30,no,no public float to rank by: no float on the cover: began trading on 2025-07-31,float checked in 0001628280-26-009228: no float on the cover: began trading on 2025-07-31; recent listing: first annual or quarterly report 2025-09-03
+software,FMND,Ruanyun Edai Technology Inc.,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-07-31
+software,FMTOF,Femto Technologies Inc.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,FRSX,Foresight Autonomous Holdings Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,GAHC,"Global Arena Holding, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",PREM14C filed 2026-12-16
+software,GCL,GCL Global Holdings Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),other listed securities: GCLWW; recent listing: first annual or quarterly report 2025-02-26
+software,GHST,GHST World Inc.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,GIBO,GIBO HOLDINGS Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),other listed securities: GIBOW; recent listing: first annual or quarterly report 2025-05-14
+software,GIXI,Gix Internet Ltd.,7372,Nasdaq,,,no,files no 10-K (no annual report found),
+software,GLBE,Global-E Online Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,GLOH,"Glow Holdings, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,GMER,"GOOD GAMING, INC.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,GNS,Genius Group Ltd,7372,NYSE,,,no,files no 10-K (20-F),
+software,GRRR,Gorilla Technology Group Inc.,7372,Nasdaq,,,no,files no 10-K (20-F),other listed securities: GRRRW
+software,GYGY,Game Your Game Inc.,7372,Nasdaq,,,no,files no 10-K (no annual report found),recent listing: first annual or quarterly report 2026-08-21
+software,HLSQ,Tessera Defense & Homeland Security Inc.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",25-NSE filed 2026-11-20
+software,HMELF,Hold Me Ltd,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,HPAI,Helport AI Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),other listed securities: HPAIW
+software,IFBD,"Infobird Co., Ltd",7372,Nasdaq,,,no,files no 10-K (20-F),
+software,IQMX,IQM Quantum Computers Oyj,7372,Nasdaq,,,no,files no 10-K (no annual report found),other listed securities: IQMXW
+software,ITOX,"IIOT-OXYS, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,JPOTF,Jackpot Digital Inc.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,KARO,Karooooo Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,KC,Kingsoft Cloud Holdings Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),other listed securities: KCLHF
+software,KOAN,"Resonate Blends, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,LHSW,Lianhe Sowell International Group Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-08-15
+software,LIME,"Neutron Holdings, Inc.",7372,Nasdaq,,,no,files no 10-K (no annual report found),recent listing: first annual or quarterly report 2026-08-11
+software,LIVG,"Livento Group, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,LSPD,Lightspeed Commerce Inc.,7372,NYSE,,,no,files no 10-K (40-F),
+software,LTESF,Leet INC.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",recent listing: first annual or quarterly report 2026-02-13
+software,MAPS,"WM TECHNOLOGY, INC.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",25 filed 2026-04-17
+software,MKLY,McKinley Acquisition Corp,7372,Nasdaq,,2025-06-30,no,no public float to rank by: no float on the cover: not traded by then,float checked in 0001213900-26-021733: no float on the cover: not traded by then; other listed securities: MKLYR MKLYU; recent listing: first annual or quarterly report 2025-09-23
+software,MNDR,Mobile-health Network Solutions,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,MNDY,monday.com Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,MOMO,Hello Group Inc.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,MTLS,MATERIALISE NV,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,NBRG,Newbridge Acquisition Ltd,7372,Nasdaq,,2025-06-30,no,no public float to rank by: no float on the cover: not traded by then,float checked in 0001213900-26-032632: no float on the cover: not traded by then; other listed securities: NBRGR NBRGU; recent listing: first annual or quarterly report 2025-11-14
+software,NICE,NICE Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),other listed securities: NCSYF
+software,NSCL,Nscale plc,7372,,,,no,"not listed on Nasdaq, NYSE or Cboe (no exchange)",
+software,NTCL,NetClass Technology Inc,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-02-18
+software,NTES,"NetEase, Inc.",7372,Nasdaq,,,no,files no 10-K (20-F),other listed securities: NETTF
+software,NTSK,Netskope Inc,7372,Nasdaq,,2025-07-31,no,no public float to rank by: no float on the cover: began trading on 2025-09-18,float checked in 0001193125-26-135011: no float on the cover: began trading on 2025-09-18; recent listing: first annual or quarterly report 2025-12-11
+software,NVNIF,Nvni Group Ltd,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",other listed securities: NVNWF; 25-NSE filed 2026-12-16
+software,NXNT,"Nexscient, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,NYAX,Nayax Ltd.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,OCTV,Octave Intelligence plc,7372,Nasdaq,,,no,files no 10-K (no annual report found),other listed securities: OCTLF; recent listing: first annual or quarterly report 2026-06-04
+software,OPRA,Opera Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,ORKT,ORANGEKLOUD TECHNOLOGY INC.,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-05-02
+software,OWLS,OBOOK HOLDINGS INC.,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2026-04-29
+software,PERFF,Perfect Corp.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",15-12G filed 2026-11-02; 25-NSE filed 2026-10-23; SC 13E3 filed 2026-07-31; 25-NSE filed 2026-05-01
+software,PNXP,PINEAPPLE EXPRESS CANNABIS Co,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",15-12G filed 2026-08-10
+software,QNC,Quantum eMotion Corp,7372,NYSE,,,no,files no 10-K (40-F),recent listing: first annual or quarterly report 2026-03-31
+software,RLNDF,RoyaLand Co Ltd.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,RMTHF,MAGIC SOFTWARE ENTERPRISES LTD,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",15-12G filed 2026-03-13; 25-NSE filed 2026-02-24
+software,ROC,Rank One Computing Corp,7372,Nasdaq,,2025-06-30,no,no public float to rank by: no float on the cover: began trading on 2026-02-20,float checked in 0001213900-26-037484: no float on the cover: began trading on 2026-02-20; recent listing: first annual or quarterly report 2026-03-31
+software,RPGL,Republic Power Group Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-12-15
+software,RPMT,"REGO PAYMENT ARCHITECTURES, INC.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,RTCJF,Baijiayun Group Ltd,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,SAGT,SAGTEC GLOBAL Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-04-30
+software,SAP,SAP SE,7372,NYSE,,,no,files no 10-K (20-F),other listed securities: SAPGF
+software,SCDA,"B-Scada, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,SIAI,Silentium Ltd.,7372,,,,no,"not listed on Nasdaq, NYSE or Cboe (no exchange)",
+software,SITS,"SOUTHERN ITS INTERNATIONAL, INC.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,SKKY,"Skkynet Cloud Systems, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,SPAI,Safe Pro Group Inc.,7372,Nasdaq,,2025-06-28,no,no public float to rank by: no float on the cover: not traded by then,float checked in 0001493152-26-014181: no float on the cover: not traded by then
+software,SSAC,SPACSphere Acquisition Corp.,7372,Nasdaq,,2025-06-30,no,no public float to rank by: no float on the cover: not traded by then,float checked in 0001829126-26-002804: no float on the cover: not traded by then; other listed securities: SSACR SSACU SSACW; recent listing: first annual or quarterly report 2026-03-27
+software,SVAQ,"EigenQ Holdings, Inc",7372,Nasdaq,,2025-06-30,no,no public float to rank by: no float on the cover: not traded by then,float checked in 0001213900-26-037552: no float on the cover: not traded by then; other listed securities: SVAQU SVAQW; recent listing: first annual or quarterly report 2026-02-05; 25-NSE filed 2026-12-28; DEFM14A filed 2026-12-03
+software,SVMB,"Jingbo Technology, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,SWMR,"Swarmer, Inc",7372,Nasdaq,,,no,files no 10-K (no annual report found),recent listing: first annual or quarterly report 2026-05-14; DEFM14A filed 2026-10-06; PREM14A filed 2026-09-25
+software,TAOP,Taoping Inc.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,TPTI,Transit Pro Tech Inc.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,TUYA,Tuya Inc.,7372,NYSE,,,no,files no 10-K (20-F),
+software,UMEW,UMeWorld Inc.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,UPYY,UPAY,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,VIA,"Via Transportation, Inc.",7372,NYSE,,2025-06-30,no,no public float to rank by: no float on the cover: began trading on 2025-09-12,float checked in 0001603015-26-000008: no float on the cover: began trading on 2025-09-12; recent listing: first annual or quarterly report 2025-11-14
+software,VIDA,VIDA Global Inc.,7372,NYSE,,,no,files no 10-K (no annual report found),recent listing: first annual or quarterly report 2026-06-26
+software,VIIQ,VisitIQ Corp.,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,VNYR,Venyra Corp,7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",recent listing: first annual or quarterly report 2025-12-18
+software,VPRB,"VPR Brands, LP.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",
+software,VTEX,VTEX,7372,NYSE,,,no,files no 10-K (20-F),
+software,WCT,Wellchange Holdings Co Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-05-16
+software,WIMI,WiMi Hologram Cloud Inc.,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,XNET,Xunlei Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),
+software,XZO,"Exzeo Group, Inc.",7372,NYSE,,2025-06-30,no,no public float to rank by: no float on the cover: no public offering by then,float checked in 0001193125-26-076686: no float on the cover: no public offering by then; recent listing: first annual or quarterly report 2025-12-11
+software,YAAS,Youxin Technology Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-01-30
+software,YMM,Full Truck Alliance Co. Ltd.,7372,NYSE,,,no,files no 10-K (20-F),
+software,YXT,YXT.COM GROUP HOLDING Ltd,7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-04-24
+software,ZENA,"ZenaTech, Inc.",7372,Nasdaq,,,no,files no 10-K (20-F),recent listing: first annual or quarterly report 2025-04-25
+software,ZENO,Zeno42 Inc.,7372,,,,no,"not listed on Nasdaq, NYSE or Cboe (no exchange)",
+software,ZPTA,"Zapata Quantum, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",other listed securities: ZPTAW
+software,ZSPC,"zSpace, Inc.",7372,OTC,,,no,"not listed on Nasdaq, NYSE or Cboe (OTC)",recent listing: first annual or quarterly report 2025-03-28; 25 filed 2026-09-25

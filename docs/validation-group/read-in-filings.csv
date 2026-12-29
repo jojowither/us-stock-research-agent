@@ -1,0 +1,71 @@
+ticker,accession_number,subject,value,as_of,says
+ADBE,0000796343-26-000003,float,144940000000,2025-05-30,the cover gives the same amount and date
+AMBQ,0001193125-26-094004,float,,2025-06-30,no float on the cover: began trading on 2025-07-31
+AMD,0000002488-26-000018,float,232300000000,2025-06-27,"the same amount, of 2025-06-27; the field has another date"
+APPN,0001441683-26-000013,float,894900000,2025-06-30,836.4 million of Class A and 58.5 million of Class B; the SEC has neither
+ASTI,0001193125-26-117839,float,7075300,2025-06-30,the cover gives the same amount and date
+BBAI,0001836981-26-000018,float,2500000000,2025-06-30,the cover gives the same amount and date
+BKYI,0001437749-26-020446,float,4934779,2025-06-30,the cover gives the same amount and date
+BLIN,0001437749-26-040685,float,10100000,2026-03-31,the cover gives the same amount and date
+CXAI,0001829126-26-002840,float,22942043,2025-06-30,the cover gives the same amount and date
+CYAB,0001213900-26-034218,float,,2025-06-30,no float on the cover: not traded by then
+DUOL,0001628280-26-012494,float,13342902822,2025-06-28,the cover gives the same amount and date
+ENTG,0001101302-26-000012,float,8500000000,2025-06-28,the cover gives the same amount and date
+FIEE,0001829126-26-002591,float,6000000,2025-06-30,the cover gives the same amount and date
+FIG,0001628280-26-009228,float,,2025-06-30,no float on the cover: began trading on 2025-07-31
+FORM,0001039399-26-000009,float,1912300000,2025-06-27,"the same amount, of 2025-06-27; the field has another date"
+GCTS,0001193125-26-124183,float,68200000,2025-06-30,the cover gives the same amount and date
+GEG,0001193125-26-368246,float,30268395,2025-12-31,the cover gives the same amount and date
+GUER,0001437749-26-009848,float,6493564,2025-06-30,the cover gives the same amount and date
+GXAI,0001213900-26-029223,float,9729823,2025-06-30,the cover gives the same amount and date
+HUBS,0001193125-26-046646,float,28297314702,2025-06-30,the cover gives the same amount and date
+ICHR,0001652535-26-000012,float,658256416,2025-06-27,the cover gives the same amount and date
+IDAI,0001718939-26-000024,float,5164124,2025-06-30,the cover gives the same amount and date
+INTC,0000050863-26-000011,float,99300000000,2025-06-27,the cover gives the same amount and date
+IVDA,0001493152-26-014179,float,9500000,2025-09-30,the cover gives the same amount and date
+KLAC,0000319201-26-000027,float,159300000000,2025-12-31,the cover gives the same amount and date
+KOPN,0001493152-26-016338,float,249887595,2025-06-28,the cover gives the same amount and date
+LEDS,0001193125-26-479479,float,5100000,2026-02-27,the cover gives the same amount and date
+LSCC,0001437749-26-004100,float,3426088902,2025-06-27,the cover gives the same amount and date
+MBLY,0001104659-26-014300,float,1840000000,2025-06-28,the cover gives the same amount and date
+MKLY,0001213900-26-021733,float,,2025-06-30,no float on the cover: not traded by then
+MRDN,0001477932-26-001750,float,36067350,2025-06-30,the cover gives the same amount and date
+MYSZ,0001493152-26-016874,float,4000000,2025-06-30,the cover gives the same amount and date
+NBRG,0001213900-26-032632,float,,2025-06-30,no float on the cover: not traded by then
+NLST,0001104659-26-032152,float,189200000,2025-06-27,the cover gives the same amount and date
+NTSK,0001193125-26-135011,float,,2025-07-31,no float on the cover: began trading on 2025-09-18
+NXPI,0001413447-26-000008,float,54700000000,2025-06-27,the cover gives the same amount and date
+ONTO,0001193125-26-066937,float,4817275689,2025-06-27,"the cover gives 4,817,275,689; the field is a thousand times that"
+PDYN,0001193125-26-092443,float,315500000,2025-06-30,the cover gives the same amount and date
+PLTR,0001321655-26-000011,float,299300000000,2025-06-30,the cover gives the same amount and date
+POWI,0000833640-26-000037,float,2300000000,2025-06-28,the cover gives the same amount and date
+PRGS,0000876167-26-000008,float,2605000000,2025-05-31,the cover gives the same amount and date
+PRSO,0001213900-26-036514,float,6342613,2025-06-30,the cover gives the same amount and date
+QUBT,0001213900-26-022417,float,2545765591,2025-06-30,the cover gives the same amount and date
+QXL,0001493152-26-013205,float,20800000,2025-06-30,the cover gives the same amount and date
+RBRK,0001943896-26-000013,float,13260000000,2025-07-31,the cover gives the same amount and date
+RCAT,0001628280-26-019861,float,620715483,2025-06-30,the cover gives the same amount and date
+ROC,0001213900-26-037484,float,,2025-06-30,no float on the cover: began trading on 2026-02-20
+SEDG,0001178913-26-000632,float,1040000000,2025-06-30,"the same amount, of 2025-06-30; the field has another date"
+SEGG,0001493152-26-032786,float,5200000,2025-12-31,the cover gives the same amount and date
+SHOP,0001594805-26-000007,float,140315345495,2025-06-30,"the same amount, of 2025-06-30; the field has another date"
+SMSI,0001437749-26-007087,float,10935493,2025-06-30,the cover gives the same amount and date
+SMTK,0001104659-26-040562,float,3596234,2025-06-30,the cover gives the same amount and date
+SPAI,0001493152-26-014181,float,,2025-06-28,no float on the cover: not traded by then
+SSAC,0001829126-26-002804,float,,2025-06-30,no float on the cover: not traded by then
+SUNE,0000022701-26-000003,float,9666000,2025-06-30,the cover gives the same amount and date
+SVAQ,0001213900-26-037552,float,,2025-06-30,no float on the cover: not traded by then
+TE,0001992243-26-000007,float,141000000,2025-06-30,the cover gives the same amount and date
+TYGO,0001193125-26-115952,float,33600000,2025-06-30,the cover gives the same amount and date
+UCTT,0001628280-26-010744,float,1019600000,2025-06-27,the cover gives the same amount and date
+VECO,0001104659-26-019711,float,1205043869,2025-06-27,the cover gives the same amount and date
+VELO,0001193125-26-134997,float,101300000,2025-06-30,the cover gives the same amount and date
+VIA,0001603015-26-000008,float,,2025-06-30,no float on the cover: began trading on 2025-09-12
+VWAV,0001731122-25-001750,float,24145849,2025-03-31,the cover gives the same amount and date
+XZO,0001193125-26-076686,float,,2025-06-30,no float on the cover: no public offering by then
+ENPH,0001463101-26-000013,solar,,,microinverters that work with virtually every solar panel
+NXT,0001852131-26-000017,solar,,,“solar and energy technology solutions for utility-scale power plants”
+ARRY,0001820721-26-000008,solar,,,“solar tracking technology and fixed-tilt systems”
+SEDG,0001178913-26-000632,solar,,,optimized inverter systems for photovoltaic systems
+SHLS,0001831651-26-000021,solar,,,"“electrical infrastructure solutions … across solar photovoltaic (PV), BESS, and data center power”"
+VRNS,0001354457-26-001222,delisted,,2026-12-28,Form 25: Nasdaq struck its common stock from the list

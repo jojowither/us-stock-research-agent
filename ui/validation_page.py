@@ -741,7 +741,8 @@ def show_card(card: SignalCard | None) -> None:
         "day count, so nobody can choose what to read by the finished result. Not passing means no "
         "evidence, not proof of no effect: 20 calls can only show a difference of about 5.5 points "
         "reliably. With a true effect of 3 points the score would be retired about half of "
-        "the time."
+        "the time. Both are estimates for the first 50 companies. Those added for calls from 2027 "
+        "on are smaller and probably move more, so the same difference is then missed more often."
     )
 
 

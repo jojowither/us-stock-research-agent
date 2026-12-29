@@ -109,6 +109,14 @@ def test_a_call_signals_read_leaves_out_is_not_ready(announce):
     assert state_of("OKLO") == "left_out"
 
 
+def test_an_added_companys_call_before_2027_waits_for_its_transcript_alone(announce):
+    announce("MTSI", 6, {"2026Q3": datetime(2026, 11, 4, 21, tzinfo=UTC)})
+    assert state_of("MTSI") == "not_asked_yet"
+
+    ask_for(6, "2026Q3", found=True)
+    assert state_of("MTSI") == "left_out"
+
+
 def requests_of(ticker: str) -> dict:
     calls = get("/signals/calls?group=validation").json()["calls"]
     return next(c["transcript_requests"] for c in calls if c["ticker"] == ticker)

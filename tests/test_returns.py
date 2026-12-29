@@ -15,6 +15,7 @@ from earnings_signals.returns import (
     close_before,
     day_after_announcement,
     day_before_announcement,
+    group_trading_days,
     peer_relative_return,
     price_change,
     spread,
@@ -370,3 +371,13 @@ def test_a_halted_share_alone_does_not_close_the_market():
     assert trading_days_of(dict.fromkeys(("A", "B", "C", "D"), days)) == DAYS[:2]
     # The first row has none before it to compare with.
     assert trading_days_of(dict.fromkeys(("A", "B", "C", "D", "E"), days)) == DAYS[:1]
+
+
+def test_no_price_of_an_added_company_moves_a_trading_day_before_2027():
+    def traded(*days: date) -> dict[date, DailyPrice]:
+        return {day: DailyPrice(day, Decimal(1), Decimal(1), None, 1) for day in days}
+
+    before, after = date(2026, 12, 30), date(2027, 1, 4)
+    prices = {"NVDA": traded(before), "MTSI": traded(before - timedelta(days=1), before, after)}
+
+    assert group_trading_days(prices) == [before, after]

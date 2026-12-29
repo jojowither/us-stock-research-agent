@@ -8,9 +8,8 @@ from pydantic import BaseModel, Field
 
 from earnings_signals.call_ingestion import QUARTERS, UNREACHED, is_given_up
 from earnings_signals.calls import Announcement, FiscalQuarter, eastern_date, previous_quarter
-from earnings_signals.groups import Group
+from earnings_signals.groups import Group, counts_from
 from earnings_signals.held_transcript import HoldReason
-from earnings_signals.signals import VALIDATED_FROM
 from earnings_signals.store import RequestHistory
 
 
@@ -95,7 +94,7 @@ def unread_state(
         if held:
             return CallState.HELD_FOR_GOOD if over else CallState.HELD_TRANSCRIPT
         return CallState.NO_TRANSCRIPT_EXPECTED if over else CallState.WAITS_FOR_TRANSCRIPT
-    if eastern_date(call.announced_at) < VALIDATED_FROM:
+    if eastern_date(call.announced_at) < counts_from(call.ticker):
         return CallState.LEFT_OUT
     return state_by_previous(call.fiscal_quarter, announced, transcripts, group)
 

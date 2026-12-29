@@ -37,6 +37,7 @@ FILES = {
     "calls.csv",
     "peer_returns.csv",
     "result.csv",
+    "group.csv",
     "reading_log.csv",
     "DESCRIPTION.txt",
     "recompute.py",

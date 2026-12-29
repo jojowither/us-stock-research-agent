@@ -27,11 +27,11 @@ from earnings_signals.calls import (
     eastern_date,
     previous_quarter,
 )
+from earnings_signals.groups import counts_from
 from earnings_signals.reading_log import NONE_STORED, ChosenReading, choose_reading
 from earnings_signals.release_instructions import release_instructions_hash
 from earnings_signals.release_reading import ReleaseReading
 from earnings_signals.signals import (
-    VALIDATED_FROM,
     VALIDATED_MODEL,
     CallReading,
     CallSignal,
@@ -210,7 +210,9 @@ def find_announcements(conn: psycopg.Connection, ticker: str) -> list[Announceme
 
 def can_be_validated(call: StoredCall) -> bool:
     """Whether the validation can count the call, by its announcement's date in New York."""
-    return call.announced_at is not None and eastern_date(call.announced_at) >= VALIDATED_FROM
+    return call.announced_at is not None and eastern_date(call.announced_at) >= counts_from(
+        call.ticker
+    )
 
 
 def chosen_call_readings(

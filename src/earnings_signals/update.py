@@ -75,7 +75,9 @@ def main(
         prog=COMMAND,
         description="Back up the database when the newest backup is more than 20 hours old, store "
         "new earnings announcements, fetch missing transcripts and EPS results, and read the calls "
-        "that are ready, the calls that can still be read in time first, and their releases. The "
+        "that are ready, the one with the first deadline first, and their releases. A call has a "
+        "deadline while it can still be read in time or, in the validation group, while it would "
+        "still count for the stopping rule. The "
         "newest release of a Company expected to announce within "
         f"{EXPECTED_DAYS_AHEAD} days is read even when its call is not: it holds the outlook for "
         "the coming quarter. So is the release one quarter before it, whose outlook its results "
@@ -91,7 +93,7 @@ def main(
         help="read at most N calls, each with its release, which costs money. A release read "
         "alone counts as one too; the output says how many the limit leaves for a later run. "
         "Up to a third of N is kept for the releases of Companies "
-        "expected soon, the first ones first; only calls that can still be read in time go "
+        "expected soon, the first ones first; only calls with a deadline ahead go "
         "before them (default: %(default)s)",
     )
     parser.add_argument(
