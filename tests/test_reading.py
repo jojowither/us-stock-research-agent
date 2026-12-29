@@ -1747,6 +1747,46 @@ def test_a_call_that_can_still_be_read_in_time_leaves_its_place_to_no_release(ea
     assert "AMD 2026Q3" not in releases_asked(releases)
 
 
+def test_calls_with_a_deadline_ahead_are_read_first_the_first_deadline_first(earnings_database):
+    announced_at = {
+        # Until the 28th's close: In Time, and to count for the Stopping Rule.
+        "AMD": datetime(2026, 12, 24, 11),
+        "INTC": datetime(2026, 12, 17, 22),
+        # Until today's, In Time: no rule counts these two.
+        "OKLO": datetime(2026, 12, 23, 22),
+        "SMR": datetime(2026, 12, 23, 21, 30),
+        # Until today's, to count.
+        "TXN": datetime(2026, 12, 16, 22),
+        # Until yesterday's.
+        "MU": datetime(2026, 12, 15, 22),
+        "ADI": datetime(2026, 12, 14, 22),
+    }
+    with psycopg.connect(earnings_database) as conn:
+        for cik, (ticker, day) in enumerate(announced_at.items(), start=2):
+            store.add_company(conn, Company(cik=cik, ticker=ticker, name=f"{ticker} (made up)"))
+            release = announced("2026Q3", day).model_copy(update={"ticker": ticker})
+            store.save_announcement(conn, cik, release)
+            text = f"Call of {ticker}."
+            store.save_transcript(conn, cik, call("2026Q3", text, ticker=ticker), NOW)
+    gemini = FakeGemini(found())
+
+    assert read_with_releases(gemini, FakeGemini(figures()), concurrency=1) == 0
+
+    read_in_order = [prompt.split("Call of ")[1].split(".")[0] for prompt in gemini.requests]
+    assert read_in_order == ["TXN", "OKLO", "SMR", "AMD", "INTC", "MU", "ADI"]
+
+
+def test_an_added_companys_releases_before_the_newest_of_2026_are_not_read(earnings_database):
+    """Its newest gives the outlook the first counted call is compared with; no result needs the
+    one before."""
+    announce_a_year(earnings_database, "MTSI", 2, 1)
+    releases = FakeGemini(figures())
+
+    assert read_with_releases(FakeGemini(found()), releases) == 0
+
+    assert releases_asked(releases) == ["MTSI 2026Q3"]
+
+
 def test_an_expected_companys_own_call_keeps_a_place_only_for_the_release_before(
     earnings_database,
 ):

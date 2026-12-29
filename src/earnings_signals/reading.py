@@ -34,6 +34,7 @@ from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.usage import RunUsage
 
 from earnings_signals import store
+from earnings_signals.call_ingestion import reading_deadline
 from earnings_signals.call_state import CallState, state_by_previous
 from earnings_signals.calls import FiscalQuarter, StoredCall, eastern_date, previous_quarter
 from earnings_signals.estimates import EXPECTED_DAYS_AHEAD, estimate_next
@@ -43,7 +44,7 @@ from earnings_signals.evidence import (
     with_checked_reader_fields,
     without_added_marks,
 )
-from earnings_signals.groups import Group, companies, group_of
+from earnings_signals.groups import Group, companies, counts_from, group_of
 from earnings_signals.reading_log import READ_AGAIN
 from earnings_signals.readings import (
     ReadSignals,
@@ -65,7 +66,6 @@ from earnings_signals.release_reader import ReleaseToRead, read_release
 from earnings_signals.release_reading import FigureName, ReleaseReading
 from earnings_signals.settings import ReadingSettings
 from earnings_signals.signals import VALIDATED_FROM, CallReading, Guidance
-from earnings_signals.trading_calendar import is_new_call
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -570,7 +570,9 @@ def read_stored_calls(
                 unread, outdated = stored, []
             to_read = [*unread, *outdated] if redo else unread
             waiting &= {_key(call) for call in to_read}
-            ready = _newest_first([call for call in to_read if _key(call) not in waiting])
+            ready = _first_deadline_first(
+                [call for call in to_read if _key(call) not in waiting], clock()
+            )
             plan = _Plan(ready[:limit])
             releases_failed = False
             if with_releases:
@@ -820,6 +822,24 @@ def _newest_first(calls: Sequence[StoredCall]) -> list[StoredCall]:
     )
 
 
+def _first_deadline_first(calls: Sequence[StoredCall], now: datetime) -> list[StoredCall]:
+    """Those that must be read before a deadline ahead, the first one first and at the same one the
+    measured Companies before the Watch Group; then the others, newest first."""
+    urgent = [
+        (deadline, group_of(call.ticker) is Group.WATCH, place, call)
+        for place, call in enumerate(_newest_first(calls))
+        if (deadline := _deadline_of(call, now)) is not None
+    ]
+    first = [call for *_, call in sorted(urgent, key=lambda each: each[:3])]
+    return first + [call for call in _newest_first(calls) if call not in first]
+
+
+def _deadline_of(call: StoredCall, now: datetime) -> datetime | None:
+    if call.announced_at is None:
+        return None
+    return reading_deadline(call.ticker, call.announced_at, now)
+
+
 def _texts(conn: psycopg.Connection, call: StoredCall) -> CallTexts:
     company = db.find_company(conn, call.ticker)
     transcript = find_transcript(conn, call.ticker, call.fiscal_quarter)
@@ -865,10 +885,11 @@ def _plan(
 ) -> _Plan:
     """Which of the `ready` calls to read, and which releases: those of these calls, then the newest
     of each Company expected soon, then the one a quarter before each, whose outlook the newest is
-    compared with, then those of calls `read_before`, then the one a quarter before each of the
-    `validated` calls, whose outlook the baseline compares its EPS with; each without a Release
-    Reading that counts for this model. The calls leave up to one in EXPECTED_SHARE of the `limit`
-    to the expected Companies, except calls that can still be read in time. Raises Failure."""
+    compared with (not for an added Company whose newest call does not count itself), then those of
+    calls `read_before`, then the one a quarter before each of the `validated` calls, whose outlook
+    the baseline compares its EPS with; each without a Release Reading that counts for this model.
+    The calls leave up to one in EXPECTED_SHARE of the `limit` to the expected Companies, except
+    calls with a deadline ahead. Raises Failure."""
     counting = {
         key for key, c in chosen_release_readings(conn, model=model_name).items() if c.counts
     }
@@ -888,11 +909,12 @@ def _plan(
         return ReleaseToRead(company.cik, release)
 
     soon = _expected_soon(conn, now)
-    expected = {key: release for key in soon if (release := unread(key))}
+    expected = {key: release for key, _ in soon if (release := unread(key))}
     # Useless without the newest one, so not paid for when that is missing or given up.
     before = {
         key: release
-        for ticker, newest in soon
+        for (ticker, newest), is_compared in soon
+        if is_compared
         if (ticker, newest) in expected or (ticker, newest) in counting
         if (release := unread(key := (ticker, previous_quarter(newest))))
     }
@@ -904,8 +926,7 @@ def _plan(
         calls = [
             call
             for place, call in enumerate(calls)
-            if place < limit - kept
-            or (call.announced_at is not None and is_new_call(call.announced_at, now))
+            if place < limit - kept or _deadline_of(call, now) is not None
         ]
 
     releases = {key: release for call in calls if (release := unread(key := _key(call)))}
@@ -942,18 +963,20 @@ def _is_validated(call: StoredCall) -> bool:
     return in_group and call.has_transcript and can_be_validated(call)
 
 
-def _expected_soon(conn: psycopg.Connection, now: datetime) -> list[_Key]:
+def _expected_soon(conn: psycopg.Connection, now: datetime) -> list[tuple[_Key, bool]]:
     """The newest announced call of each Company of both groups that is expected to announce its
-    next one soon, the first estimated day first. Raises Failure."""
+    next one soon, the first estimated day first, each with whether it is from the time from which
+    the Company's calls count. Raises Failure."""
     today = eastern_date(now)
-    found: list[tuple[date, _Key]] = []
+    found: list[tuple[date, _Key, bool]] = []
     for ticker in (ticker for group in Group for ticker in companies(group)):
         announcements = find_announcements(conn, ticker)
         estimate = estimate_next(announcements)
         if estimate is not None and estimate.is_within(EXPECTED_DAYS_AHEAD, today):
-            newest = max(a.fiscal_quarter for a in announcements)
-            found.append((estimate.expected_on, (ticker, newest)))
-    return [key for _, key in sorted(found, key=lambda each: each[0])]
+            newest = max(announcements, key=lambda a: a.fiscal_quarter)
+            counts = eastern_date(newest.announced_at) >= counts_from(ticker)
+            found.append((estimate.expected_on, (ticker, newest.fiscal_quarter), counts))
+    return [(key, counts) for _, key, counts in sorted(found, key=lambda each: each[0])]
 
 
 def _estimate(calls: Sequence[CallTexts], model_name: str, today: date, verb: str) -> str:
