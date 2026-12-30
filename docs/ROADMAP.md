@@ -59,7 +59,7 @@
 | 16 | 開盤前的準備與可信的紀錄：新頁面列出兩週內預計公布的公司，附上一場的警訊、當時給的展望與過去的股價反應；每次判讀都留下、不再覆蓋；驗證改量「訊號多抓到什麼」，並事先定好何時停用（[#85](https://github.com/jojowither/us-stock-research-agent/issues/85)，排在 15 之前做） | React、回測、實驗設計、Postgres | ✅ |
 | 17 | 別人也能驗算的證據：使用者先作答、鎖定後才看模型答案的核對表；公司上一季的展望對照這一季的結果；驗證結果可匯出重算，報告不能改；公布前寫下自己的看法，之後對照（[#89](https://github.com/jojowither/us-stock-research-agent/issues/89)，排在 15 之前做） | LLM Evaluation、可重現的研究 | 功能已合併；人工核對還沒做 |
 | 18 | 錯的來源資料進不了分數：逐字稿太短、放錯季或放錯公司就扣住並說明原因；來源改過的每個值都留下；股價少了天數就保留舊的，可疑股價不列入驗證；補回漏抓的財報新聞稿；頁面標出資料有多新（[#90](https://github.com/jojowither/us-stock-research-agent/issues/90)，排在 15 之前做） | 資料品質、Postgres trigger | ✅ |
-| 19 | 一月財報季的準備：每日判讀上限在三月中前提高到 40；唯讀報告 `scripts/transcript_delay.py` 量出逐字稿比公布晚多久；寫明目標與成功標準（[#103](https://github.com/jojowither/us-stock-research-agent/issues/103)） | 資料排程與額度管理、實驗設計 | 進行中 |
+| 19 | 一月財報季的準備：每日更新到 2027-03-26，判讀上限提高到 40，1/4 起每天兩次；1/5 起凍結判讀指示與模型；唯讀報告 `scripts/transcript_delay.py` 量出逐字稿比公布晚多久；寫明目標與成功標準（[#103](https://github.com/jojowither/us-stock-research-agent/issues/103)） | 資料排程與額度管理、實驗設計 | 進行中 |
 
 ## 之後再排
 

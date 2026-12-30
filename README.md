@@ -210,7 +210,7 @@ To check the readings by hand, `uv run signals-label export` writes a sheet of 4
 
 ### In an earnings season
 
-The Airflow DAG fetches transcripts and EPS results only. To find the new quarters and read them, run `signals-update` every day, or `signals-catch-up`, which also does prices and validation. Until mid-March 2027, raise the limit:
+The Airflow DAG fetches transcripts and EPS results only. To find the new quarters and read them, run `signals-update` every day, or `signals-catch-up`, which also does prices and validation. Until 26 March 2027, when the last expected call's counting deadline has passed, raise the limit:
 
 ```bash
 uv run signals-update --limit 40
@@ -220,16 +220,18 @@ The largest day expected, 25 February 2027, has 23 calls in both groups, estimat
 
 Two things decide whether a call can be read In Time:
 
-- **When announcements are looked for.** A call is found only by the first run after its release.
+- **When announcements are looked for.** A call is found only by the first run after its release. So from 4 January there are two runs a day, about 14:00 and 22:00 in Taiwan. The first one is given `ALPHA_VANTAGE_DAILY_REQUESTS=18`, which leaves 7 of the day's 25 requests for the second.
 - **How late the source has the transcript.** This is not known yet. The report below shows it for each call as an interval between two looks, never as an exact time. It also gives the figures of the first two criteria below. It only reads what is stored; `--since` changes the first day, 2027-01-01, and `--until` sets a last one.
 
 ```bash
 uv run python scripts/transcript_delay.py --until 2027-03-20
 ```
 
+From 5 January until the daily runs end, the reading instructions and the model stay as they are. New ones make every call be read again, and a reading that was on time would then count as too late, for the stopping rule too.
+
 ### What counts as success
 
-These six criteria, proposed in [#103](https://github.com/jojowither/us-stock-research-agent/issues/103), judge the work, not the signals. They are separate from the stopping rule, never change it, and promise no result.
+These six criteria, confirmed on 2026-12-30 ([#103](https://github.com/jojowither/us-stock-research-agent/issues/103)), judge the work, not the signals. They are separate from the stopping rule, never change it, and promise no result.
 
 1. **Complete:** of the Validation Group's calls announced from 1 January to 20 March 2027 whose transcript the source was seen to have before the counting deadline (the last moment a reading counts for the stopping rule), at least 95% were read before it. Every one that was not is listed with its reason. The source may have had others between two looks, which nobody can tell.
 2. **Delay known:** the transcript's delay is reported as an interval for every call, with how many transcripts the source was seen to have before the In Time deadline. That is a lower bound, for the same reason.
