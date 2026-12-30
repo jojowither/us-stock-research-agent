@@ -14,7 +14,7 @@ Sources:
 
 The same agent behind a local web page:
 
-![The web page answering a question about Apple's revenue, with the 10-K behind the number](docs/images/web-page.png)
+![The web page answering a question about Microsoft's revenue, with the 10-K behind the number](docs/images/web-page.png)
 
 It also reads earnings calls for warnings from management and measures whether they would have helped: see [Earnings signals](#earnings-signals).
 
@@ -24,8 +24,7 @@ It is a learning project built in thin end-to-end slices; see [docs/ROADMAP.md](
 
 ```mermaid
 flowchart LR
-    page["Web pages<br/>(Streamlit)"] -->|HTTP| api["API<br/>(FastAPI)"]
-    signals["Earnings signals page<br/>(React)"] -->|HTTP| api
+    page["Web page<br/>(React)"] -->|HTTP| api["API<br/>(FastAPI)"]
     cli["CLI"] --> agent
     api --> agent["Agent<br/>(Pydantic AI)"]
     agent <--> gemini["Gemini"]
@@ -41,7 +40,7 @@ flowchart LR
 ```
 
 - **CLI** (`stock-agent`) takes one question, prints the answer and its Sources, and exits.
-- **API** (`stock-api`, [FastAPI](https://fastapi.tiangolo.com/)) answers one question per request. It responds once the whole answer has passed the output validators, so it never shows text that is later rejected. The **web page** (`ui/`, [Streamlit](https://streamlit.io/)) calls it over HTTP. It also serves the **earnings signals page** (`web/`, [React](https://react.dev/)) and that page's data.
+- **API** (`stock-api`, [FastAPI](https://fastapi.tiangolo.com/)) answers one question per request. It responds once the whole answer has passed the output validators, so it never shows text that is later rejected. It also serves the **web page** (`web/`, [React](https://react.dev/)), which asks it questions and shows the earnings signals and their validation.
 - **Agent** ([Pydantic AI](https://ai.pydantic.dev/) + Gemini) decides which Financial Facts and prices to look up and writes the answer. Output validators reject any Financial Fact, Share Price or Price Change the tools did not return.
 - **MCP server** ([FastMCP](https://gofastmcp.com/)) runs as a separate process over stdio and reads from Postgres. It exposes four tools. `get_financial_fact(ticker, metric, fiscal_year?)` returns Financial Facts. `search_filings(ticker, query)` returns the five Passages of the Company's latest 10-K that best match the query, by hybrid search: meaning (pgvector embeddings) and words (Postgres full-text search), fused by rank. Only Item 1A Risk Factors is ingested so far, so text questions are about a Company's risks. An output validator rejects any citation of a Passage the search did not return. `get_share_price(ticker, date?)` returns a Trading Day's Share Price (the last Trading Day on or before the date, or the latest stored one), and `get_price_change(ticker, start, end)` the percentage change in Adjusted Close, which counts dividends as reinvested. See [ADR 0001](docs/adr/0001-mcp-server-as-separate-process.md).
 - **Tracing** ([Langfuse](https://langfuse.com/), optional): each run sends one trace with every model request (tokens, latency) and tool call. The agent's instructions live in `src/stock_agent/instructions.txt`; merging a change to `main` makes CI push them to Langfuse as the new production prompt, and each trace links to the version it used. See [ADR 0004](docs/adr/0004-git-owns-the-prompt-langfuse-serves-it.md).
@@ -131,13 +130,15 @@ Airflow reads `.env`. To embed with a service account rather than `GOOGLE_API_KE
 In the browser, with the API and the page in containers:
 
 ```bash
-# Questions at http://localhost:8501, earnings signals at http://localhost:8000,
+# Earnings signals at http://localhost:8000, questions at http://localhost:8000/?page=ask,
 # API docs at http://localhost:8000/docs
 GIT_COMMIT=$(git rev-parse HEAD) docker compose --profile app up -d --build
-docker compose stop api ui   # Postgres keeps running
+docker compose stop api   # Postgres keeps running
 ```
 
-The API reads the data you ingested and the settings in `.env` (for a service account, start it as described for Airflow above); each trace names the commit in `GIT_COMMIT`. Neither service has a login and every question spends model quota, so both are published on this machine only. `POST /ask` takes `{"question": "..."}`, up to 1,000 characters, and returns the answer and its sources; an invalid question is a 422, a model failure a 502, and a database that is stopped or holds no Companies a 503, which `GET /health` reports without calling the model. Merging to `main` pushes the API image to `ghcr.io/jojowither/us-stock-research-agent-api`.
+Everything is on port 8000. The Streamlit pages that used port 8501 are gone; if their container is still there from an earlier version, remove it with `docker rm -f us-stock-research-agent-ui-1`.
+
+The API reads the data you ingested and the settings in `.env` (for a service account, start it as described for Airflow above); each trace names the commit in `GIT_COMMIT`. It has no login and every question spends model quota, so it is published on this machine only. `POST /ask` takes `{"question": "..."}`, up to 1,000 characters, and returns the answer and its sources; an invalid question is a 422, a model failure a 502, and a database that is stopped or holds no Companies a 503, which `GET /health` reports without calling the model. Merging to `main` pushes the API image to `ghcr.io/jojowither/us-stock-research-agent-api`.
 
 From the terminal:
 
@@ -159,7 +160,7 @@ On each card you can write down what you expect before the announcement: the res
 
 Both pages also set the last results against the Company's own outlook of one quarter before: above, within or below its range, and how far from its middle. GAAP EPS is compared with GAAP only. Where nothing can be compared, such as when the release before was not read or has no known revenue, or for EPS after a share split, the page says why. It never changes the Caution Score; its EPS is one of the published numbers the validation compares with.
 
-A second, smaller reading takes the outlook and the EPS figures from the earnings release alone, each with its quote. Code refuses a figure that is not in its quote, or a quote that is not in the release; it is then shown as not known. Which period and basis a figure has, and whether it is the whole Company's, is the model's word unless the text near it says otherwise; so is an answer that the release gives none. The reading never changes a score. It is there because the source's EPS is often not the Company's own, and because a first outlook for a new period would otherwise look like none. The Validation page lists every measured call with its Peers' returns, an estimated trading cost, and whether its signals existed before the entry day's close; a call read later is a backtest and is labelled as one. Five Checks ask the same question with one thing changed: a baseline that looks at the reaction alone, Peers without those that announce in the same days, an adjustment for Beta, a first outlook below the quarter just reported, and the analysts' estimate. Each says how many calls it really tested. Both pages offer their tables as CSV.
+A second, smaller reading takes the outlook and the EPS figures from the earnings release alone, each with its quote. Code refuses a figure that is not in its quote, or a quote that is not in the release; it is then shown as not known. Which period and basis a figure has, and whether it is the whole Company's, is the model's word unless the text near it says otherwise; so is an answer that the release gives none. The reading never changes a score. It is there because the source's EPS is often not the Company's own, and because a first outlook for a new period would otherwise look like none. The Validation page lists every measured call with its Peers' returns, an estimated trading cost, and whether its signals existed before the entry day's close; a call read later is a backtest and is labelled as one. Five Checks ask the same question with one thing changed: a baseline that looks at the reaction alone, Peers without those that announce in the same days, an adjustment for Beta, a first outlook below the quarter just reported, and the analysts' estimate. Each says how many calls it really tested. The list of calls and the measured calls can be downloaded as CSV.
 
 EPS comes on two bases. GAAP is the official US accounting; non-GAAP is the Company's own version, which leaves out some costs, often the shares it pays its employees with, and so is usually higher. Only figures on one basis can be compared.
 
@@ -169,7 +170,7 @@ One more Check, the **Increment**, measures what the signals add: among the call
 
 Only calls announced after the model's knowledge cutoff count, since a model may remember what a share did after an older one. That leaves few calls, so "no difference shown" is a likely and honest result. See [ADR 0008](docs/adr/0008-earnings-signals-count-only-after-the-models-cutoff.md).
 
-The page at <http://localhost:8000> leads with one call, never one whose transcript is in doubt while another read one is not, told like a story: a headline by fixed rules, the score, the quotes word for word and the published numbers. The band below the headline is the call itself, drawn from its transcript: tall is long sentences, dark is a long speech, and red is where a new warning is said. The Streamlit pages at <http://localhost:8501> show the same signals as a plain table, and the validation.
+The page at <http://localhost:8000> leads with one call, never one whose transcript is in doubt while another read one is not, told like a story: a headline by fixed rules, the score, the quotes word for word and the published numbers. The band below the headline is the call itself, drawn from its transcript: tall is long sentences, dark is a long speech, and red is where a new warning is said. Its other pages are Coming calls, Validation and Ask a question; a measured call links to its row in the validation, and the row back to the call.
 
 ![The earnings signals page with made-up Companies, scores and quotes](docs/images/earnings-signals.jpg)
 
@@ -236,7 +237,7 @@ CI runs the checks on invented texts, and fails when an outcome changed and `CHE
 
 ### How old the data is
 
-Both signals pages and `signals-update` say when announcements were last looked for, also when nothing was new, and until when share prices are stored. They warn when a Company's announcements were not looked for in the last 24 hours, or its prices end before the last finished Trading Day or lack one since 2026-01-01. A day's prices are due from the midnight after it in New York (12:00 or 13:00 in Taiwan), since the scheduled run stores them during the evening. Until the first run of this version nobody knows when announcements were looked for, so the pages warn.
+The page and `signals-update` say when announcements were last looked for, also when nothing was new, and until when share prices are stored. They warn when a Company's announcements were not looked for in the last 24 hours, or its prices end before the last finished Trading Day or lack one since 2026-01-01. A day's prices are due from the midnight after it in New York (12:00 or 13:00 in Taiwan), since the scheduled run stores them during the evening. Until the first run of this version nobody knows when announcements were looked for, so the page warns.
 
 `signals-update` also lists each EPS result and announcement time that its source changed since the run before, with the old and the new value. The Validation Report names the measured calls whose source changed after they were read. Nothing is recalculated for it. One line names the reported EPS figures of the last 100 days that are on another basis than their estimates and, apart from them, those whose basis is not shown.
 
@@ -284,7 +285,7 @@ It keeps the newest backup of each of the last 14 days and of each of the last 1
 
 ```bash
 uv run stock-backup restore stock-20261225T031500Z.tar   # into a new database, stock_restored
-# Stop what uses the database first: `docker compose stop api ui` and Airflow's services.
+# Stop what uses the database first: `docker compose stop api` and Airflow's services.
 docker compose exec postgres psql -U stock -d postgres \
   -c 'ALTER DATABASE stock RENAME TO stock_old' -c 'ALTER DATABASE stock_restored RENAME TO stock'
 docker compose --profile app up -d                       # and Airflow's services, as you started them
@@ -335,7 +336,7 @@ uv run ruff format --check .
 uv run pyright
 ```
 
-The earnings signals page needs [Node.js](https://nodejs.org/) 24 only to work on it; the image builds it by itself. In `web/`:
+The web page needs [Node.js](https://nodejs.org/) 24 only to work on it; the image builds it by itself. In `web/`:
 
 ```bash
 npm ci --ignore-scripts
@@ -344,6 +345,6 @@ npm run lint && npm run typecheck && npm test
 npm run types       # after a change to the API's answers
 ```
 
-Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database, run the backup clients in its container with `docker`, and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same commands on every pull request, plus a gitleaks scan of the full history, and builds the API, page and Airflow images, starts the first two and checks the DAGs. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
+Tests need the Postgres from `docker compose up -d`; they use a separate `stock_test` database, run the backup clients in its container with `docker`, and serve trimmed real SEC responses from `tests/samples/`, so they never call the SEC. Tests never call a real LLM or Langfuse and need no keys: the CLI and API tests replace only the model, talk to the real MCP server process, and capture trace spans in memory. CI runs the same commands on every pull request, plus a gitleaks scan of the full history, and builds the API and Airflow images, starts the first and checks the DAGs. On `main` it also pushes the API image and runs `stock-prompt push`, using the `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` repository secrets.
 
 A pull request that changes the instructions, the agent, the data server, the facts model, prompt handling, the evaluation, `evals/` or `uv.lock` also runs `stock-eval` against the real model (the `eval` job in `.github/workflows/ci.yml`), once the `check` job has passed; it can be started by hand from the Actions tab (the CI workflow), and never runs on a push to `main`. That job runs in the GitHub Environment `eval`, which holds its secrets: `GOOGLE_SERVICE_ACCOUNT_KEY` (the service account's JSON key), and `EVAL_LANGFUSE_PUBLIC_KEY` and `EVAL_LANGFUSE_SECRET_KEY` (a Langfuse key with the Developer permission preset).
