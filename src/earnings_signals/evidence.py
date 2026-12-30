@@ -4,8 +4,11 @@ own words, found where the model says they are (ADR 0008)."""
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 
 from earnings_signals.calls import FiscalQuarter, Transcript, Turn
+from earnings_signals.release_instructions import Unit
+from earnings_signals.release_text import find_expressions
 from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
 
 # Shorter quotes ("we expect") are found in almost any call and show nothing.
@@ -145,6 +148,41 @@ def evidence_problems(signals: Sequence[CallSignal], texts: CallTexts) -> list[s
                     "Correct it, or drop the signal."
                 )
     return problems
+
+
+def outlook_already_in_release(signals: Sequence[CallSignal], texts: CallTexts) -> list[str]:
+    """One line for each guidance cut that is marked new although the release gives the same
+    range, and the previous call does not. A question to the model, not proof: the range in the
+    release may be of another measure or period. A single figure is not compared, as a release
+    holds many by chance."""
+    if texts.release is None:
+        return []
+    before = set() if texts.previous_call is None else set(_ranges(texts.previous_call.text))
+    in_release = _ranges(texts.release)
+    problems = []
+    for signal in signals:
+        if signal.kind is not SignalKind.GUIDANCE_CUT or not signal.new_in_call:
+            continue
+        said = _ranges("\n".join(evidence.quote for evidence in signal.evidence))
+        shared = [in_release[found] for found in said if found in in_release.keys() - before]
+        if shared:
+            problems.append(
+                f"{signal.kind}: new_in_call is true, but the release gives the same range: "
+                f"{shared[0]!r}. If that is the lowered outlook, set new_in_call to false and add "
+                "the words of the release, even when it does not call the outlook lowered. If it "
+                "is another measure or period, give the same answer again."
+            )
+    return problems
+
+
+def _ranges(text: str) -> dict[tuple[bool, Decimal, Decimal], str]:
+    """Each range of percentages or amounts in the text, with the first line that has it."""
+    ranges: dict[tuple[bool, Decimal, Decimal], str] = {}
+    for line in text.splitlines():
+        for found in find_expressions(line):
+            if len(found.parts) == 2 and not found.is_plus_minus:
+                ranges.setdefault((found.is_percent, *found.bounds(Unit.DOLLARS)), line.strip())
+    return ranges
 
 
 def _source_problems(signal: CallSignal, texts: CallTexts) -> list[str]:

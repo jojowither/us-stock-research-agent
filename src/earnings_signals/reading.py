@@ -41,6 +41,7 @@ from earnings_signals.estimates import EXPECTED_DAYS_AHEAD, estimate_next
 from earnings_signals.evidence import (
     CallTexts,
     evidence_problems,
+    outlook_already_in_release,
     with_checked_reader_fields,
     without_added_marks,
 )
@@ -143,7 +144,10 @@ def evidence_must_come_from_the_texts(
     ctx: RunContext[CallTexts], output: ReadSignals
 ) -> ReadSignals:
     signals = without_added_marks(output.signals)
-    if problems := evidence_problems(signals, ctx.deps):
+    problems = evidence_problems(signals, ctx.deps)
+    if not ctx.last_attempt:
+        problems += outlook_already_in_release(signals, ctx.deps)
+    if problems:
         raise ModelRetry("\n".join(problems))
     return output.model_copy(update={"signals": signals})
 

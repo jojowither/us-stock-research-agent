@@ -113,6 +113,13 @@ It stands beside the main result with the other Checks and replaces nothing. Onl
 
 The entry day of a New Call is found in a list of NYSE holidays, since its price is not stored yet. The validation still takes its Trading Days from the stored prices, without weekends, listed holidays and days on which no share was traded: on 2026-12-25 the source sent half of the Companies a row for a closed market, which would have ended returns a day early.
 
+**What the release already gives is not new** since 2026-12-30 (#100). A signal counts only when neither the release nor the previous call says it. In 2 of the 6 flagged calls read by then the lowered range was also in the release, which did not call it lowered, and the model had called it new; in other such calls it had answered rightly.
+
+- **The rule was unclear, not the wish.** The instructions already called "a plain consequence" of the release not new. They now name this case. Code compares the ranges a cut quotes with those in the release, without those of the previous call, and sends the answer back when one is in both. On the last attempt the model's answer stands: the same range can be of another measure, and a call must not be lost. A single figure is not compared, since a release holds many by chance.
+- **After results had been seen.** 29 calls had been measured, and both signals were known with their returns; one of them was one of the 2 newly avoided calls. The reason was the definition, not a return. No call the stopping rule counts had been announced, so the rule and its first counted day stay. Only calls announced after 2026-12-30 are an honest test of the label.
+- **All calls are read again**, since new instructions make the readings before outdated. Those stay in the log.
+- **The price.** Fewer calls are newly avoided, so the 40 take longer and may not be reached by the end of 2028. A cut that a release shows only by a lower range, without comparing it with the one before, is now counted by neither side: the baseline's outlook condition uses only what the release itself compares.
+
 **The Hand Check is blind** since 2026-12-26 (#89), before any was made. The sheet used to show the model's signals beside the questions, which pulls a person towards them. Now it asks the same questions of every call and shows no answer; the first score locks each finished call, and the database refuses to change it. The agreement is about the flag, worked out from the person's answers with the same weights and threshold. The first sheet holds every flagged reading, so the agreement is also given for flagged and other calls apart. A later sheet draws only from readings made since the last one, at random and in a number that does not depend on flags: anything else would show which calls are flagged. The lock proves the order of answer and comparison, not that the person had not looked at the page before.
 
 ## Considered Options
@@ -122,6 +129,8 @@ The entry day of a New Call is found in a list of NYSE holidays, since its price
 - **Hiding names and numbers from the model.** Lets old calls be used, but published work finds it loses more information than the bias it removes.
 - **Entry at the announcement day's close.** Closer to what a fast trader gets, but for a release after the close that price came before the news.
 - **Asking for the release's figures in the Call Reading.** One request instead of two, but new instructions would make every stored reading outdated, and the readings made again would be backtests.
+- **Keeping the label and reporting how often it is wrong** (#100). More calls would count, but some of them for a warning that was public before the call.
+- **Letting code set the label.** The same answer every time, but the same range can be of another measure, and nothing would show it.
 - **Letting the latest reading count.** It might be the better reading, but whoever reads a call again after its return is known could then pick the version that fits.
 - **Letting an incomplete reading count for good.** It would stay In Time, but the validation could never use the call, not even as a backtest.
 - **Keeping the log append-only by convention.** Nothing to build, but one careless statement would lose the proof. A trigger refuses it; an owner of the database can still remove the trigger, so it guards against mistakes, not against intent.

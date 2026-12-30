@@ -17,6 +17,11 @@ VALIDATED_MODEL = "gemini-3.8-flash"
 VALIDATED_FROM = date(2026, 4, 1)
 
 
+# Since this day a lowered outlook whose figures the release gives is not new in the call, even
+# when the release does not call it lowered. Decided after 29 calls had been measured (ADR 0008).
+OUTLOOK_IN_RELEASE_SINCE = date(2026, 12, 30)
+
+
 class SignalKind(StrEnum):
     GUIDANCE_CUT = "guidance_cut"
     CAUTIOUS_TONE = "cautious_tone"

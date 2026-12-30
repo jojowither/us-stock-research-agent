@@ -315,6 +315,44 @@ def test_a_new_guidance_cut_keeps_what_was_lowered_and_the_earlier_outlook(store
     assert stored.earlier_outlook.model_dump(mode="json") == EARLIER
 
 
+LOWERED = "For the full year we now expect revenue between $430 million and $435 million."
+LOWERED_LINE = "Full-year revenue outlook $430 - 435 million"
+
+
+@pytest.fixture
+def call_with_a_cut_in_the_release(earnings_database, previous_transcript, announcement) -> str:
+    text = f"{announcement.release_text}\n{LOWERED_LINE}"
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, call("2027Q3", LOWERED), NOW)
+        store.save_transcript(conn, 1, previous_transcript, NOW)
+        store.save_announcement(conn, 1, announcement.model_copy(update={"release_text": text}))
+    return earnings_database
+
+
+def test_a_cut_marked_new_that_the_release_gives_too_is_sent_back(call_with_a_cut_in_the_release):
+    known = signal(LOWERED, kind="guidance_cut")
+    known["new_in_call"] = False
+    known["evidence"].append({"source": "release", "quote": LOWERED_LINE})
+    gemini = FakeGemini(found(signal(LOWERED, kind="guidance_cut")), found(known))
+
+    assert read(gemini) == 0
+
+    assert LOWERED_LINE in gemini.requests[1]
+    reading = readings(call_with_a_cut_in_the_release)["2027Q3"]
+    assert not reading.signals[0].new_in_call
+    assert caution_score(reading) == 0
+
+
+def test_a_model_that_insists_that_a_cut_is_new_keeps_its_answer(call_with_a_cut_in_the_release):
+    # The range may be of another measure, and no call may be lost by this check.
+    gemini = FakeGemini(found(signal(LOWERED, kind="guidance_cut")))
+
+    assert read(gemini) == 0
+
+    assert len(gemini.requests) == 3
+    assert readings(call_with_a_cut_in_the_release)["2027Q3"].signals[0].new_in_call
+
+
 @pytest.mark.parametrize(
     ("extra", "dropped"),
     [

@@ -82,6 +82,7 @@ from earnings_signals.returns import (
     spread_interval,
 )
 from earnings_signals.signals import (
+    OUTLOOK_IN_RELEASE_SINCE,
     VALIDATED_FROM,
     CallReading,
     Guidance,
@@ -953,6 +954,7 @@ def build_report(
         notes=[
             *_notes(calls),
             _selection_note(announced),
+            _label_note(),
             *transcript_notes,
             *_check_notes(checks, results),
             *NOT_CORRECTED_FOR,
@@ -1216,6 +1218,16 @@ def _eps_condition_notes(calls: Sequence[MeasuredCall]) -> list[str]:
             f"under both definitions: {decisions}."
         )
     return notes
+
+
+def _label_note() -> str:
+    return (
+        f"Since {OUTLOOK_IN_RELEASE_SINCE} a lowered outlook whose figures the release gives is "
+        "not new in the call, even when the release does not call it lowered. That was decided "
+        "after 29 calls had been measured, so only calls announced after that day are an honest "
+        "test of it. A cut that a release shows only by a lower range, without comparing it, is "
+        "counted neither by the signals nor by the published numbers."
+    )
 
 
 def _selection_note(announced: Collection[AnnouncedCall]) -> str:

@@ -2914,6 +2914,8 @@ def test_the_notes_say_that_the_calls_read_are_no_random_sample_and_give_both_co
     note = note_starting(latest_report(conn), "The calls read are no random sample")
     assert note.endswith("nothing about the unread ones. Read: 2 of 3 announced calls.")
     assert f"- {note}" in capsys.readouterr().out.splitlines()
+    label = note_starting(latest_report(conn), "Since 2026-12-30 a lowered outlook")
+    assert "only calls announced after that day are an honest test of it" in label
 
 
 @pytest.mark.parametrize(
