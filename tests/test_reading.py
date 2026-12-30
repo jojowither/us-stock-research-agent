@@ -333,7 +333,7 @@ def call_with_a_cut_in_the_release(earnings_database, previous_transcript, annou
     "quoted", [{"source": "release", "quote": "Not in the release at all."}, None]
 )
 def test_only_whether_the_cut_is_new_is_taken_from_the_second_answer(
-    quoted, call_with_a_cut_in_the_release
+    quoted, call_with_a_cut_in_the_release, capfd
 ):
     delay = signal(LOWERED, kind="milestone_delay")
     first = signal(LOWERED, kind="guidance_cut") | {
@@ -360,6 +360,8 @@ def test_only_whether_the_cut_is_new_is_taken_from_the_second_answer(
     assert cut_read.explanation == first["explanation"]
     assert cut_read.lowered is OutlookItem.REVENUE
     assert cut_read.earlier_outlook is None
+    # The model gave it rightly, for a cut it took for new.
+    assert "dropped" not in capfd.readouterr().out
     assert delay_read.kind is SignalKind.MILESTONE_DELAY
     assert delay_read.new_in_call
     assert reading.release_guidance is Guidance.MAINTAINED
