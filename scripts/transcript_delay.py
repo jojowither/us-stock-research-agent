@@ -42,14 +42,18 @@ What limits these figures:
 - A look is stored with the start of its run, so it can really have been some minutes later. An
   upper bound, and a find just before a deadline, can be off by that much.
 - The announcement is the moment the SEC accepted the release, not the end of the call, which
-  comes later. The announcement's time is the one stored now.
+  comes later. The announcement's time is the one stored now. Where it was corrected to a later one,
+  a transcript found before it counts as found before both deadlines.
+- An announcement that was never found is not in this report at all.
 - Found before a deadline means seen by a look before it. The source had at least that many: it may
   have had others between two looks.
 - The median leaves out the calls not found yet, so it can look faster than the source is.
 - Whether a transcript is usable is the verdict stored now. One that was held at first and released
   later counts as found when it was fetched.
-- The reading is the one the page and the validation count, as of now. One from before the log of
-  readings (2026-12-25) is before no deadline, as nothing kept its time from being changed."""
+- The reading is the one the page counts, as of now. One from before the log of readings
+  (2026-12-25) is before no deadline, as nothing kept its time from being changed.
+- Read in time does not mean measured: the validation also leaves out a call that was read without
+  its previous call, for one, so such a call is in the share here but not in the stopping rule."""
 
 
 @dataclass(frozen=True)
