@@ -348,7 +348,7 @@ def _describe(
         if chosen.reading is not None and not chosen.reading.had_previous_call:
             state += ", without the previous call"
     else:
-        state = f"{_waits_for(conn, call)}; {until} {clocks(deadline)}"
+        state = f"{waits_for(conn, call)}; {until} {clocks(deadline)}"
     found = ""
     if check is not None and call.has_transcript:
         found = f"; {_found(announced_at, check[1])}"
@@ -366,7 +366,8 @@ def _found(announced_at: datetime, found_at: datetime) -> str:
     return f"transcript found within {hours} {'hour' if hours == 1 else 'hours'}"
 
 
-def _waits_for(conn: psycopg.Connection, call: StoredCall) -> str:
+def waits_for(conn: psycopg.Connection, call: StoredCall) -> str:
+    """What a call without a reading waits for."""
     if not call.has_transcript:
         held = store.held_transcripts(conn, [call.ticker]).get((call.ticker, call.fiscal_quarter))
         if held is not None:
