@@ -65,7 +65,9 @@ const NOT_COMPARED: Record<NonNullable<ReleaseNumbers["next_quarter_not_compared
 };
 
 /** Why an outlook with known figures has no difference; undefined when that is not the case. */
-export const notCompared = ({ next_quarter_not_compared: reason }: ReleaseNumbers) =>
+export const notCompared = ({
+  next_quarter_not_compared: reason,
+}: Pick<ReleaseNumbers, "next_quarter_not_compared">) =>
   reason ? `not compared: ${NOT_COMPARED[reason]}` : undefined;
 
 /** The same as a line of a page, which names what it would be compared with. */
@@ -191,14 +193,14 @@ export function outlookLines(
   ];
 }
 
-/** Whether the source's two figures are on one basis. As in ui/signals_page.py. */
+/** Whether the source's two figures are on one basis. */
 const PAIR: Record<EpsPairBasis, string> = {
   same: "Both are on the company’s non-GAAP basis.",
   different: "The two are on different bases, so they are not compared.",
   not_shown: "Whether the two are on one basis is not shown, so they are not compared.",
 };
 
-/** To stand after a colon. As in ui/signals_page.py. */
+/** To stand after a colon. */
 const WHY_NOT_SHOWN: Record<EpsPairNotShown, string> = {
   release_not_read: "the release of this quarter has no current reading",
   before_not_read: "the release of the quarter before has no current reading",

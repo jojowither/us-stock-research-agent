@@ -32,8 +32,22 @@ export type HandCheck = Schemas["HandCheck"];
 export type CallState = Schemas["CallState"];
 export type SignalKind = Schemas["SignalKind"];
 export type Group = Schemas["Group"];
+export type ValidationReport = Schemas["ValidationReport"];
+export type MeasuredCall = Schemas["CallResult"];
+export type ValidationRule = Schemas["Rule"];
+export type RuleResult = Schemas["RuleResult"];
+export type Improvement = Schemas["Improvement"];
+export type CheckResult = Schemas["CheckResult"];
+export type Increment = Schemas["Increment"];
+export type SignalCard = Schemas["SignalCard"];
+export type Coverage = Schemas["Coverage"];
+export type AwaitedPrices = Schemas["AwaitedPrices"];
+export type AnswerWithSources = Schemas["AnswerWithSources"];
 
-export type Path = keyof paths;
+/** Those that can be read; `/ask` can only be sent to. */
+export type Path = {
+  [P in keyof paths]: paths[P] extends { get: object } ? P : never;
+}[keyof paths];
 type Params<P extends Path> = Pick<paths[P]["get"]["parameters"], "path" | "query">;
 type Body<P extends Path> = paths[P]["get"]["responses"][200]["content"]["application/json"];
 
@@ -148,6 +162,37 @@ export async function writeExpectation(
     body: JSON.stringify(entry),
   });
   return "data" in reply ? { data: reply.data as ExpectedCall } : reply;
+}
+
+// An Answer takes several model and tool calls, so it can take a minute or more.
+const ANSWER_LIMIT_MS = 180_000;
+
+/** Sends one question to the agent. Every call spends model quota, so nothing here tries again. */
+export async function askQuestion(
+  question: string,
+  limitMs = ANSWER_LIMIT_MS,
+): Promise<{ data: AnswerWithSources } | { problem: Problem }> {
+  const reply = await ask("/ask", new AbortController().signal, limitMs, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question }),
+  });
+  if ("problem" in reply) {
+    return reply.problem.kind === "rejected"
+      ? {
+          problem: {
+            kind: "rejected",
+            text: "The API refused the question: it is empty or too long.",
+          },
+        }
+      : reply;
+  }
+  const { answer, sources } = (reply.data ?? {}) as Partial<AnswerWithSources>;
+  if (typeof answer?.text !== "string" || !Array.isArray(sources)) {
+    const text = "The API answered HTTP 200 with a body this page cannot read.";
+    return { problem: { kind: "unexpected", text } };
+  }
+  return { data: { answer, sources } };
 }
 
 function addressOf(path: string, values: Record<string, unknown> = {}): string {

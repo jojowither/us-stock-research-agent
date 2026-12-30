@@ -338,3 +338,7 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+.numbers-validation {
+  margin: 24px 0 0;
+}

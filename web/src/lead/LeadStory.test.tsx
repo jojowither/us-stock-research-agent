@@ -474,7 +474,11 @@ test("the earlier fiscal quarters are closed at first and hold everything about 
     "2026Q3Announced Tue 27 Oct 2026Caution score 3, flaggedBacktest: read 5 days after the deadline",
     "2026Q2Announced not knownCaution score 0In time",
   ]);
-  expect(within(one).getByRole("link").getAttribute("href")).toBe("/?company=KAT&quarter=2026Q3");
+  const links = within(one).getAllByRole("link");
+  expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+    ["Make 2026Q3 the lead story", "/?company=KAT&quarter=2026Q3"],
+    ["KAT 2026Q3 in the validation", "/?page=validation&company=KAT&quarter=2026Q3"],
+  ]);
   expect(one.textContent).toContain("Read without the previous call,");
   expect(within(one).getByText("Lowered: cash flow")).toBeTruthy();
   expect(number("Outlook in the release", one)).toBe("noneNo outlook was found in the release.");
@@ -818,4 +822,15 @@ test("a quote from a list is shown without its bullet", () => {
   const evidence = [{ source: "release" as const, quote: "•\u00a0 Revenue of $2 billion" }];
   show(listedCall({ signals: [{ ...milestoneDelay, evidence }] }));
   expect(screen.getByText("“Revenue of $2 billion”")).toBeTruthy();
+});
+
+test.each([
+  ["a read call of the validation group", {}, 1],
+  ["a call that is not read, so not measured", unread("ready_to_read"), 0],
+  ["a call of the watch group", { group: "watch" as const }, 0],
+])("%s has its way to the validation: %#", (_, changes, links) => {
+  show(listedCall(changes));
+  expect(screen.queryAllByRole("link", { name: "KAT 2026Q4 in the validation" })).toHaveLength(
+    links,
+  );
 });

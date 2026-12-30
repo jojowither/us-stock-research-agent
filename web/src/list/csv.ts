@@ -1,4 +1,4 @@
-/** The list as a CSV file, with the same columns as the Streamlit page's (ui/listed_calls.py). */
+/** The list as a CSV file. */
 
 import type { ListedCall } from "../api/api";
 import {
