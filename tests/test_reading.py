@@ -344,13 +344,47 @@ def test_a_cut_marked_new_that_the_release_gives_too_is_sent_back(call_with_a_cu
 
 
 def test_a_model_that_insists_that_a_cut_is_new_keeps_its_answer(call_with_a_cut_in_the_release):
-    # The range may be of another measure, and no call may be lost by this check.
+    # The range may be of another measure, so the model is asked once.
     gemini = FakeGemini(found(signal(LOWERED, kind="guidance_cut")))
 
     assert read(gemini) == 0
 
-    assert len(gemini.requests) == 3
+    assert len(gemini.requests) == 2
     assert readings(call_with_a_cut_in_the_release)["2027Q3"].signals[0].new_in_call
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        found(signal("Never said by anyone here.", kind="guidance_cut")),
+        found(),
+        {"signals": "no list"},
+    ],
+    ids=["a wrong quote", "the signal dropped", "another shape"],
+)
+def test_no_call_and_no_cut_is_lost_by_asking_whether_the_cut_is_new(
+    later, call_with_a_cut_in_the_release
+):
+    gemini = FakeGemini(found(signal(LOWERED, kind="guidance_cut")), later)
+
+    assert read(gemini) == 0
+
+    assert len(gemini.requests) == 3
+    [stored] = readings(call_with_a_cut_in_the_release)["2027Q3"].signals
+    assert (stored.kind, stored.new_in_call) == (SignalKind.GUIDANCE_CUT, True)
+    assert stored.evidence[0].quote == LOWERED
+
+
+def test_a_wrong_quote_is_corrected_before_the_cut_is_asked_about(call_with_a_cut_in_the_release):
+    wrong = found(signal("Never said by anyone here.", kind="guidance_cut"))
+    gemini = FakeGemini(wrong, wrong, found(signal(LOWERED, kind="guidance_cut")))
+
+    assert read(gemini) == 0
+
+    assert "the release gives the same range" not in "".join(gemini.requests)
+    assert (
+        readings(call_with_a_cut_in_the_release)["2027Q3"].signals[0].evidence[0].quote == LOWERED
+    )
 
 
 @pytest.mark.parametrize(

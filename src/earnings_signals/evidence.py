@@ -154,7 +154,8 @@ def outlook_already_in_release(signals: Sequence[CallSignal], texts: CallTexts) 
     """One line for each guidance cut that is marked new although the release gives the same
     range, and the previous call does not. A question to the model, not proof: the range in the
     release may be of another measure or period. A single figure is not compared, as a release
-    holds many by chance."""
+    holds many by chance. Not seen: a range whose unit, or whose other end, stands elsewhere in a
+    table."""
     if texts.release is None:
         return []
     before = set() if texts.previous_call is None else set(_ranges(texts.previous_call.text))
@@ -168,9 +169,11 @@ def outlook_already_in_release(signals: Sequence[CallSignal], texts: CallTexts) 
         if shared:
             problems.append(
                 f"{signal.kind}: new_in_call is true, but the release gives the same range: "
-                f"{shared[0]!r}. If that is the lowered outlook, set new_in_call to false and add "
-                "the words of the release, even when it does not call the outlook lowered. If it "
-                "is another measure or period, give the same answer again."
+                f"{' and '.join(map(repr, dict.fromkeys(shared)))}. If that is the lowered "
+                "outlook, keep the signal, set new_in_call to false and add a quote from the "
+                "release that has it, even when it does not call the outlook lowered; take in the "
+                "words before or after when the line is shorter than 4 words or 20 characters. If "
+                "it is another measure or period, give the same answer again."
             )
     return problems
 
@@ -180,7 +183,7 @@ def _ranges(text: str) -> dict[tuple[bool, Decimal, Decimal], str]:
     ranges: dict[tuple[bool, Decimal, Decimal], str] = {}
     for line in text.splitlines():
         for found in find_expressions(line):
-            if len(found.parts) == 2 and not found.is_plus_minus:
+            if len(found.parts) == 2:
                 ranges.setdefault((found.is_percent, *found.bounds(Unit.DOLLARS)), line.strip())
     return ranges
 

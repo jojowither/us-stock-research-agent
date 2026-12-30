@@ -297,6 +297,10 @@ LOWERED = "For the year we now expect revenue between $430 million and $435 mill
         (LOWERED, "Revenue of $0.430 billion to $0.435 billion"),
         ("We expect earnings per share in the range of $0.30 to $0.32.", "EPS $0.30 \u2013 $0.32"),
         ("We now expect a gross margin of 71% to 72% this year.", "Gross margin of 71 to 72%"),
+        (
+            "We now expect revenue of $430 million, plus or minus 2%.",
+            "Revenue is expected to be $430 million, plus or minus 2%.",
+        ),
     ],
 )
 def test_a_cut_whose_range_the_release_gives_is_not_new(quote, line):
@@ -304,7 +308,17 @@ def test_a_cut_whose_range_the_release_gives_is_not_new(quote, line):
 
     assert problem.startswith("guidance_cut: ")
     assert repr(line) in problem
-    assert "set new_in_call to false" in problem
+    assert "keep the signal, set new_in_call to false" in problem
+
+
+def test_every_line_with_a_shared_range_is_named():
+    # Without a previous call, code cannot tell the old range from the new one.
+    [problem] = cut_problems(
+        "We lower our revenue outlook from $440 - 450 million to $430 - 435 million.",
+        "Before: $440 - 450 million\nNow: $430 - 435 million",
+        None,
+    )
+    assert "'Before: $440 - 450 million' and 'Now: $430 - 435 million'" in problem
 
 
 @pytest.mark.parametrize(

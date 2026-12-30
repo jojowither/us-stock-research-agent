@@ -1226,7 +1226,8 @@ def _label_note() -> str:
         "not new in the call, even when the release does not call it lowered. That was decided "
         "after 29 calls had been measured, so only calls announced after that day are an honest "
         "test of it. A cut that a release shows only by a lower range, without comparing it, is "
-        "counted neither by the signals nor by the published numbers."
+        "counted neither by the signals nor by the published numbers. The model decides, and is "
+        "asked again when a range it calls new also stands in the release."
     )
 
 

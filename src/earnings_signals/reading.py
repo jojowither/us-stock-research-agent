@@ -66,7 +66,7 @@ from earnings_signals.release_instructions import release_instructions, release_
 from earnings_signals.release_reader import ReleaseToRead, read_release
 from earnings_signals.release_reading import FigureName, ReleaseReading
 from earnings_signals.settings import ReadingSettings
-from earnings_signals.signals import VALIDATED_FROM, CallReading, Guidance
+from earnings_signals.signals import VALIDATED_FROM, CallReading, Guidance, SignalKind
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -129,11 +129,20 @@ class TracedReadingSettings(ReadingSettings, Settings):
     """What `signals-read` needs, with the Langfuse keys `stock-agent` traces with."""
 
 
+@dataclass
+class CallToRead:
+    """What the model is given, and its answer that was sent back only to ask whether a cut is
+    really new. That answer was valid, so it stands when no better one follows."""
+
+    texts: CallTexts
+    questioned: ReadSignals | None = None
+
+
 # No model or instructions here, as in `stock_agent.agent`: the command passes both.
 reader = Agent(
     None,
     name="call-reader",
-    deps_type=CallTexts,
+    deps_type=CallToRead,
     output_type=ReadSignals,
     retries={"output": OUTPUT_RETRIES},
 )
@@ -141,15 +150,25 @@ reader = Agent(
 
 @reader.output_validator
 def evidence_must_come_from_the_texts(
-    ctx: RunContext[CallTexts], output: ReadSignals
+    ctx: RunContext[CallToRead], output: ReadSignals
 ) -> ReadSignals:
+    call = ctx.deps
     signals = without_added_marks(output.signals)
-    problems = evidence_problems(signals, ctx.deps)
-    if not ctx.last_attempt:
-        problems += outlook_already_in_release(signals, ctx.deps)
+    output = output.model_copy(update={"signals": signals})
+    problems = evidence_problems(signals, call.texts)
+    if call.questioned is not None:
+        if all(signal.kind is not SignalKind.GUIDANCE_CUT for signal in signals):
+            problems.append(
+                f"{SignalKind.GUIDANCE_CUT}: the question was only whether it is new in the call; "
+                "report it again."
+            )
+    elif not problems and not ctx.last_attempt:
+        problems = outlook_already_in_release(signals, call.texts)
+        if problems:
+            call.questioned = output
     if problems:
         raise ModelRetry("\n".join(problems))
-    return output.model_copy(update={"signals": signals})
+    return output
 
 
 async def read_call(
@@ -162,15 +181,21 @@ async def read_call(
     """The model's Call Reading of one call, and how many values of `lowered` and
     `earlier_outlook` were dropped from it. `usage` counts what it cost, also when it fails;
     raises one of `answering.MODEL_FAILURES` when the model gives no reading."""
-    result = await reader.run(
-        texts.prompt(),
-        deps=texts,
-        model=model,
-        instructions=reading_instructions(),
-        usage=usage,
-        capabilities=list(capabilities),
-    )
-    output = result.output
+    call = CallToRead(texts)
+    try:
+        result = await reader.run(
+            texts.prompt(),
+            deps=call,
+            model=model,
+            instructions=reading_instructions(),
+            usage=usage,
+            capabilities=list(capabilities),
+        )
+        output = result.output
+    except UnexpectedModelBehavior:
+        if call.questioned is None:
+            raise
+        output = call.questioned
     signals, refused = with_checked_reader_fields(output.signals, texts)
     if not texts.can_tell_what_is_new:
         # Nothing to compare with, so no signal may count as new; had_* says why.
