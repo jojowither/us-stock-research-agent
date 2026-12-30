@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { type Answer, type SignalCard, useApi } from "../api/api";
 import { checkedInWords } from "../handCheck";
 import { day } from "../time";
-import { decisionInWords } from "./words";
+import { decisionInWords, isInterim } from "./words";
 
 /** How far the test is, before any of its figures. */
 export function Status({ card }: { card: SignalCard | null }) {
@@ -12,7 +12,9 @@ export function Status({ card }: { card: SignalCard | null }) {
     <dl className="band status">
       <Entry
         label="Newly avoided calls"
-        value={card && `${card.increment.flagged} of ${card.needed}`}
+        value={
+          card && `${card.increment.flagged} of ${card.needed}${isInterim(card) ? "" : " needed"}`
+        }
       >
         {card && (
           <>
@@ -21,8 +23,8 @@ export function Status({ card }: { card: SignalCard | null }) {
               <strong>{decisionInWords(card)}</strong>
             </p>
             <p>
-              Only calls announced after {card.counted_after} count. The validation ends on{" "}
-              {card.ends_on} at the latest.
+              Only calls announced after {card.counted_after} count.
+              {isInterim(card) && ` The validation ends on ${card.ends_on} at the latest.`}
             </p>
           </>
         )}

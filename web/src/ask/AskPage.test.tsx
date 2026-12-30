@@ -74,7 +74,10 @@ test("an API that is not running is explained", async () => {
   stubAsk(() => Promise.reject(new TypeError("Failed to fetch")));
   render(<AskPage />);
   ask("What?");
-  expect((await screen.findByRole("alert")).textContent).toContain("The API cannot be reached.");
+  const words = (await screen.findByRole("alert")).textContent;
+  expect(words).toContain("The API cannot be reached.");
+  // It looks the same as a connection lost after the question was sent.
+  expect(words).toContain("The question may have been sent and have cost money all the same");
 });
 
 test("an answer may take three minutes, and no longer", async () => {

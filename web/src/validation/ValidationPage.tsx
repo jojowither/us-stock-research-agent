@@ -36,6 +36,14 @@ export function ValidationPage() {
   );
 }
 
+const NOTES = "keep-in-mind";
+
+/** A link alone would lead to a part that is still folded. */
+function openNotes() {
+  const notes = document.getElementById(NOTES);
+  if (notes instanceof HTMLDetailsElement) notes.open = true;
+}
+
 const inUtc = isoDateIn("UTC");
 
 function Report({ report }: { report: ValidationReport }) {
@@ -51,6 +59,15 @@ function Report({ report }: { report: ValidationReport }) {
         <p className="answer-limits">
           {backtest && <strong>{backtest} </strong>}
           An early indication from few calls in two industries, not investment advice.
+          {notes.length > 0 && (
+            <>
+              {" "}
+              <a href={`#${NOTES}`} onClick={openNotes}>
+                {notes.length} notes on what limits this result
+              </a>{" "}
+              follow below.
+            </>
+          )}
         </p>
       </div>
       {card?.confirmed_on === null && (
@@ -70,7 +87,11 @@ function Report({ report }: { report: ValidationReport }) {
       <MeasuredCalls calls={report.measured} />
       <Costs report={report} />
       {notes.length > 0 && (
-        <Part title="Keep in mind" hint={`${notes.length} notes on what limits this result`}>
+        <Part
+          id={NOTES}
+          title="Keep in mind"
+          hint={`${notes.length} notes on what limits this result`}
+        >
           <ul className="notes-of-report">
             {notes.map((note) => (
               <li key={note}>{note}</li>

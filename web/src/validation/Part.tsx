@@ -6,15 +6,17 @@ export function Part({
   title,
   hint,
   open = false,
+  id,
   children,
 }: {
   title: string;
   hint: string;
   open?: boolean;
+  id?: string;
   children: ReactNode;
 }) {
   return (
-    <details className="band part" open={open}>
+    <details id={id} className="band part" open={open}>
       <summary>
         <h2>{title}</h2>
         <span>{hint}</span>

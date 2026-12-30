@@ -59,7 +59,10 @@ test("the answer comes first, with what limits it, then how far the test is", as
   const [question, answer, limits, first] = [
     "Do the signals improve on the published numbers?",
     "No difference shown: the 95% interval includes zero.",
-    "5 of 6 calls are a backtest: read after the entry, so nobody could have acted on their signals. An early indication from few calls in two industries, not investment advice.",
+    "5 of 6 calls are a backtest: read after the entry, so nobody could have acted on their signals. An early indication from few calls in two industries, not investment advice. NOTES notes on what limits this result follow below.".replace(
+      "NOTES",
+      String(madeUpReport().notes.length),
+    ),
     "Newly avoided calls",
   ];
   expect(main().startsWith([question, answer, limits, first].join(""))).toBe(true);
@@ -265,6 +268,41 @@ test("the costs name their assumptions and the break-even", async () => {
   expect(words).toContain("a position of USD 1,000,000");
   expect(words).toContain("an assumption and not a measurement");
   expect(words).toContain("The fee for borrowing shares is not included.");
+});
+
+test("the answer leads to the notes and opens them", async () => {
+  await open();
+  const link = screen.getByRole("link", { name: /notes on what limits this result/ });
+  expect(link.getAttribute("href")).toBe(`#${part("Keep in mind").id}`);
+  fireEvent.click(link);
+  expect(part("Keep in mind").open).toBe(true);
+});
+
+test("a report without notes points to none", async () => {
+  await open({ notes: [] });
+  expect(main()).not.toContain("follow below");
+});
+
+test("after the decision the status speaks of no later end", async () => {
+  const increment = { ...card().increment, flagged: 45 };
+  await open({ card: card({ decision: "keep", decided_on: "2028-03-01", increment }) });
+  expect(status()["Newly avoided calls"]).toMatch(/^45 of 40 neededDecided on 2028-03-01, once/);
+  expect(status()["Newly avoided calls"]).not.toContain("at the latest");
+});
+
+test("the definitions state the baseline and its limits", async () => {
+  await open();
+  const words = part("Fixed definitions").textContent;
+  for (const said of [
+    "avoids a call when at least two of these three warn: the company’s own earnings per share below the low end of the outlook it gave one quarter before",
+    "Earnings that cannot be compared, for example because the company gave no such outlook, are no warning",
+    "below the revenue just reported, which can be the season alone",
+    "show both to be on its non-GAAP basis; otherwise it is no warning",
+    "The checks were not: they came after a first result",
+    "A later reading never replaces an earlier one that counts",
+  ]) {
+    expect(words).toContain(said);
+  }
 });
 
 test("every note is shown as written", async () => {

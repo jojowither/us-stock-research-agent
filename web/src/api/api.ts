@@ -178,11 +178,16 @@ export async function askQuestion(
     body: JSON.stringify({ question }),
   });
   if ("problem" in reply) {
-    return reply.problem.kind === "rejected"
+    const { kind, text } = reply.problem;
+    if (kind === "rejected") {
+      return { problem: { kind, text: "The API refused the question: it is empty or too long." } };
+    }
+    // The browser does not say whether the connection failed before or after the question left.
+    return kind === "unreachable"
       ? {
           problem: {
-            kind: "rejected",
-            text: "The API refused the question: it is empty or too long.",
+            kind,
+            text: `No answer came back. The question may have been sent and have cost money all the same, so asking again may cost it twice. ${text}`,
           },
         }
       : reply;
