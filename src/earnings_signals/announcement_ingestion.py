@@ -681,6 +681,7 @@ def _announcement(sec: httpx.Client, company: Company, quarter: ReportedQuarter)
 
 _NO_EXHIBIT = "no readable Exhibit 99"
 _NO_STATEMENTS = "Exhibit 99 holds no financial statements"
+_NOT_ITS_REPORT = "Exhibit 99 does not open as a report of its results"
 
 
 def _refusal(filing: ListedFiling, reason: str) -> str:
@@ -694,6 +695,7 @@ def _other_release(
     those before it are not. `dated` is its 10-Q or 10-K: results that came on a later day
     were public already."""
     refused: list[str] = []
+    short_named: list[tuple[_Index, _Release]] = []
     for filing in quarter.others:
         index = _index(sec, company.cik, filing)
         if dated and index.accepted_at.date() > dated.announced_at.date():
@@ -709,7 +711,21 @@ def _other_release(
                 return _Release(filing, index.accepted_at, text), refused
             if reason in (_NO_EXHIBIT, _NO_STATEMENTS):
                 reason = problem
+            if (
+                problem == _NOT_ITS_REPORT
+                and _reports_under_a_short_name(text[:OPENING_LENGTH], company)
+                and _another_quarter(text, quarter.period_end) is None
+            ):
+                short_named.append((index, _Release(filing, index.accepted_at, text)))
         refused.append(_refusal(filing, reason))
+    # Weaker evidence, so only when no Filing names the Company as the SEC does.
+    without_results: set[ListedFiling] = set()
+    for index, release in short_named:
+        if release.filing in without_results:
+            continue
+        if _is_under_results_item(sec, company.cik, release.filing, index):
+            return release, refused
+        without_results.add(release.filing)
     return None, refused
 
 
@@ -723,7 +739,11 @@ def _not_the_results(text: str, company: Company, period_end: date) -> str | Non
     if _PRELIMINARY.search(opening) or _EXPECTED.search(opening):
         return "Exhibit 99 holds only preliminary results"
     if not _reports_results(opening, company):
-        return "Exhibit 99 does not open as a report of its results"
+        return _NOT_ITS_REPORT
+    return _another_quarter(text, period_end)
+
+
+def _another_quarter(text: str, period_end: date) -> str | None:
     named = _stated_near(text, period_end).total()
     quarter = timedelta(days=QUARTER_DAYS)
     # The quarter before may be a column of the same tables, as often as the quarter itself.
@@ -733,6 +753,22 @@ def _not_the_results(text: str, company: Company, period_end: date) -> str | Non
     ):
         return "Exhibit 99 is about another quarter"
     return None
+
+
+_RESULTS_HEADING = re.compile(
+    rf"^Item {re.escape(RESULTS_ITEM)}(?!\d)", re.IGNORECASE | re.MULTILINE
+)
+
+
+def _is_under_results_item(
+    sec: httpx.Client, cik: int, filing: ListedFiling, index: _Index
+) -> bool:
+    """Whether the Filing reports the Company's own results. Its text decides when the SEC's
+    listing has no Item 2.02: the listing left it out for Guidewire's 8-K of September 2026."""
+    return RESULTS_ITEM in filing.items or any(
+        _RESULTS_HEADING.search(release_text(_document(sec, cik, filing, name)))
+        for name in index.main_documents
+    )
 
 
 # Words a Company uses for its own results and their period, and for nothing else.
@@ -760,11 +796,15 @@ _LEGAL_ENDING = (
 )
 
 
+# Up to this many letters a name may be a word in small letters: "ON", but not "on".
+SHORT_WORD = 3
+
+
 def _reports_results(opening: str, company: Company) -> bool:
     """Whether the first who "reports third quarter results" in the opening is the Company
     itself. A Company that was bought names its owner there too, so anything unclear is a no."""
-    first = _ANY_REPORT.search(opening)
-    if first is None:
+    start = _own_report_start(opening)
+    if start is None:
         return False
     # "INTEL CORP", "QUALCOMM INC/DE", "Credo Technology Group Holding Ltd".
     name = re.sub(r"\s*(?:/\w+/?|\(.*\))$", "", company.name)
@@ -778,13 +818,31 @@ def _reports_results(opening: str, company: Company) -> bool:
         r"(?:,\s+(?:an?|the)\b[^\n]*,)?(?:,?\s+today,?)?\s+$",
         re.MULTILINE,
     )
-    own = _OWN_REPORT.match(opening, first.start())
-    return (
-        subject.search(opening[: first.start()]) is not None
-        and own is not None
-        and _PERIOD.search(own["before"] + own["after"]) is not None
-        and _UNFINISHED.search(own["after"]) is None
-    )
+    return subject.search(opening[:start]) is not None
+
+
+def _reports_under_a_short_name(opening: str, company: Company) -> bool:
+    """The same with only the first word of the name, or the ticker as in "(NYSE: GWRE)",
+    somewhere before the verb: "Guidewire Announces" for Guidewire Software, Inc. It takes a
+    Filing under Item 2.02 to count, as a Company that was bought may mention its owner there."""
+    start = _own_report_start(opening)
+    first_word = company.name.split()[0].strip(",.")
+    any_case = "(?i:" if len(first_word) > SHORT_WORD else "(?:"
+    names = rf"\b{any_case}{re.escape(first_word)})\b|:\s*{re.escape(company.ticker)}\b"
+    return start is not None and re.search(names, opening[:start]) is not None
+
+
+def _own_report_start(opening: str) -> int | None:
+    """Where the opening first "reports third quarter results", if those are someone's own."""
+    first = _ANY_REPORT.search(opening)
+    own = _OWN_REPORT.match(opening, first.start()) if first else None
+    if (
+        own is None
+        or _PERIOD.search(own["before"] + own["after"]) is None
+        or _UNFINISHED.search(own["after"])
+    ):
+        return None
+    return own.start()
 
 
 class _NoRelease(IngestionFailure):
@@ -800,6 +858,7 @@ def _document(sec: httpx.Client, cik: int, filing: ListedFiling, name: str) -> s
 class _Index:
     accepted_at: datetime
     press_exhibits: list[str]
+    main_documents: list[str]  # The 8-K itself, without its exhibits.
 
 
 def _index(sec: httpx.Client, cik: int, filing: ListedFiling) -> _Index:
@@ -812,7 +871,8 @@ def _index(sec: httpx.Client, cik: int, filing: ListedFiling) -> _Index:
         raise IngestionFailure(
             f"the SEC's index of {filing.form} {accession} has no acceptance time"
         )
-    return _Index(page.accepted, page.press_exhibits())
+    main = [name for kind, name in page.documents if kind == filing.form]
+    return _Index(page.accepted, page.press_exhibits(), main)
 
 
 def _release(sec: httpx.Client, cik: int, filing: ListedFiling) -> _Release:

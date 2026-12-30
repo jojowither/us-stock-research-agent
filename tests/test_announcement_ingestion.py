@@ -62,6 +62,7 @@ class FakeSec:
     def __init__(self) -> None:
         self.companies: dict[int, tuple[str, list[dict]]] = {}
         self.year_ends: dict[int, str | None] = {}
+        self.names: dict[int, str] = {}  # Where it is not made of the ticker.
         self.pages: dict[str, httpx.Response] = {}
         self.requests: list[str] = []
 
@@ -99,13 +100,16 @@ class FakeSec:
         accepted: str | None = None,
         documents: dict[str, tuple[str, str]] | None = None,
         statements: bool = True,
+        body: str = "<p>Item 7.01 Regulation FD Disclosure.</p>",
     ) -> str:
-        """An 8-K with results; `documents` as name: (type, HTML), one Exhibit 99.1 if None."""
+        """An 8-K with results; `documents` as name: (type, HTML), one Exhibit 99.1 if None.
+        `body` is the 8-K itself, which is read only when the listing gives no Item 2.02."""
         accession = self.add_filing(cik, "8-K", filed, report=filed, items="2.02,9.01")
         if documents is None:
             documents = {"ex991.htm": ("EX-99.1", exhibit(words, statements=statements))}
         folder = self.folder(cik, accession)
         kinds = {"main.htm": "8-K"} | {name: kind for name, (kind, _) in documents.items()}
+        self.serve(f"{folder}main.htm", body)
         self.serve(
             f"{folder}{accession}-index.htm", index_page(accepted or f"{filed} 16:20:15", kinds)
         )
@@ -143,7 +147,11 @@ class FakeSec:
             return self.pages[url]
         if url == COMPANY_TICKERS_URL:
             listed = {
-                str(cik): {"cik_str": cik, "ticker": ticker, "title": f"{ticker} (made up)"}
+                str(cik): {
+                    "cik_str": cik,
+                    "ticker": ticker,
+                    "title": self.names.get(cik, f"{ticker} (made up)"),
+                }
                 for cik, (ticker, _) in self.companies.items()
             }
             return httpx.Response(200, json=listed)
@@ -830,6 +838,171 @@ def test_an_8_k_with_statements_that_are_not_the_quarters_results_is_refused(
     assert chosen(empty_database) == ten_q
     note = f"2026Q3 (no release, dated by its 10-Q; looked at 8-K {other} of 2026-11-04: {reason})"
     assert note in capsys.readouterr().out
+
+
+# The SEC's listing left Item 2.02 out for one 8-K that had it, whose release called the Company
+# by a shorter name than the SEC does. The SEC's name for AMD is "AMD (made up)" here.
+SHORT_NAME = "AMD Chips Announces Third Quarter Results. The quarter ended September 30, 2026."
+COVER = "<p>FORM 8-K</p><p>CURRENT REPORT</p>"
+RESULTS_BODY = (
+    f"{COVER}<table><tr><td>ITEM\u00a02.02.</td><td>Results of Operations and Financial "
+    "Condition.</td></tr></table><p>The Company issued a press release.</p>"
+    "<p>Item 5.02 Departure of Officers.</p>"
+)
+
+
+def test_a_release_whose_8_k_names_item_2_02_only_in_its_text_replaces_the_10_qs_date(
+    ingest, empty_database, sec, amd
+):
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-11-12", report="2026-09-30")
+    assert ingest("AMD") == 0
+    assert chosen(empty_database) == ten_q  # Stored without a release at first.
+    release = add_unlabelled(sec, "2026-11-05", SHORT_NAME, items="5.02,9.01", body=RESULTS_BODY)
+
+    assert ingest("AMD") == 0
+
+    row = stored(empty_database, "AMD")["2026Q3"]
+    assert (row.accession_number, row.announced_at) == (
+        release,
+        datetime(2026, 11, 5, 21, 20, 15, tzinfo=UTC),
+    )
+    assert row.release_text.startswith(SHORT_NAME)
+
+
+@pytest.mark.parametrize(
+    ("name", "ticker", "called", "found"),
+    [
+        ("Guidewire Software, Inc.", "GWRE", "Guidewire", True),
+        ("GUIDEWIRE SOFTWARE, INC.", "GWRE", "Guidewire", True),
+        ("Block, Inc.", "XYZ", "Square (NYSE: XYZ) today", True),
+        ("Block, Inc.", "XYZ", "Blockworks", False),
+        # Tickers and names that are words or letters themselves.
+        ("SentinelOne, Inc.", "S", "Acme's Bolt", False),
+        ("SentinelOne, Inc.", "S", "Bolt (NYSE: SO)", False),
+        ("ON SEMICONDUCTOR CORP", "ON", "Bolt, based on Main Street,", False),
+        ("ON SEMICONDUCTOR CORP", "ON", "ON Semi", True),
+    ],
+)
+def test_the_short_name_is_the_first_word_of_the_name_or_the_ticker_of_an_exchange(
+    ingest, empty_database, sec, name, ticker, called, found
+):
+    sec.names[AMD] = name
+    sec.add_company(AMD, ticker)
+    sec.add_filing(AMD, "10-Q", "2026-08-05", report="2026-06-30")
+    words = SHORT_NAME.replace("AMD Chips", called)
+    release = add_unlabelled(sec, "2026-11-05", words, form="8-K/A", items="2.02,9.01")
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-11-12", report="2026-09-30")
+
+    assert ingest(ticker) == 0
+
+    row = stored(empty_database, ticker)["2026Q3"]
+    assert row.accession_number == (release if found else ten_q)
+    # The listing has the Item, so the text of the 8-K/A is not asked for.
+    assert not [url for url in sec.requests if url.endswith("main.htm")]
+
+
+@pytest.mark.parametrize(
+    ("words", "body", "reason"),
+    [
+        (
+            SHORT_NAME,
+            f"{COVER}<p>Item 7.01 Regulation FD Disclosure.</p><p>See the 8-K whose Item 2.02 "
+            "had the results.</p><p>Item 2.021 is none.</p>",
+            NOT_ITS_RESULTS,
+        ),
+        *(
+            (f"{words} September 30, 2026.", RESULTS_BODY, NOT_ITS_RESULTS)
+            for words in (
+                "Boltworks Announces Third Quarter Results.",
+                # What the 8-K/A after a merger attaches: audited statements, no news.
+                "AMD Chips Financial Statements.",
+                "AMD Chips Announces Date of Third Quarter Results.",
+                "AMD Chips announces results of its exchange offer for the third quarter.",
+                "AMD Chips Announces Results.",
+                "Boltworks Announces Third Quarter Results. AMD Chips",
+            )
+        ),
+        (
+            f"Preliminary third quarter results. {SHORT_NAME}",
+            RESULTS_BODY,
+            "Exhibit 99 holds only preliminary results",
+        ),
+        (SHORT_NAME.replace("September 30", "June 30"), RESULTS_BODY, NOT_ITS_RESULTS),
+    ],
+)
+def test_a_short_name_or_item_2_02_in_the_text_is_not_enough_by_itself(
+    ingest, empty_database, sec, amd, capsys, words, body, reason
+):
+    other = add_unlabelled(sec, "2026-11-05", words, items="5.02,9.01", body=body)
+    ten_q = sec.add_filing(AMD, "10-Q", "2026-11-12", report="2026-09-30")
+
+    assert ingest("AMD") == 0
+
+    assert chosen(empty_database) == ten_q
+    assert f"8-K {other} of 2026-11-05: {reason})" in capsys.readouterr().out
+
+
+def test_a_release_with_the_full_name_wins_over_an_earlier_one_with_a_short_name(
+    ingest, empty_database, sec, amd
+):
+    add_unlabelled(sec, "2026-11-03", SHORT_NAME, body=RESULTS_BODY)
+    documents = {
+        "a.htm": ("EX-99.1", exhibit(SHORT_NAME)),
+        "b.htm": ("EX-99.2", exhibit(THIRD)),
+    }
+    release = add_unlabelled(sec, "2026-11-05", "", documents=documents, body=RESULTS_BODY)
+
+    assert ingest("AMD") == 0
+
+    row = stored(empty_database, "AMD")["2026Q3"]
+    assert (row.accession_number, row.release_text[: len(THIRD)]) == (release, THIRD)
+
+
+def test_the_text_of_an_8_k_is_not_needed_when_a_later_release_has_the_full_name(
+    ingest, empty_database, sec, amd
+):
+    other = add_unlabelled(sec, "2026-11-03", SHORT_NAME)
+    sec.serve(f"{sec.folder(AMD, other)}main.htm", "gone", status=404)
+    release = add_unlabelled(sec, "2026-11-05", THIRD)
+
+    assert ingest("AMD") == 0
+
+    assert chosen(empty_database) == release
+
+
+@pytest.mark.parametrize("under_results_item", [True, False])
+def test_the_first_release_with_a_short_name_counts_and_the_text_is_read_once(
+    ingest, empty_database, sec, amd, under_results_item
+):
+    # Only the 8-K itself says what it reports under, not a heading in its exhibits.
+    documents = {
+        f"{n}.htm": (f"EX-99.{n}", exhibit(f"{SHORT_NAME}</p><p>Item 2.02</p><p>Part {n}."))
+        for n in (1, 2)
+    }
+    body = RESULTS_BODY if under_results_item else COVER
+    first = add_unlabelled(sec, "2026-11-03", "", documents=documents, body=body)
+    later = add_unlabelled(sec, "2026-11-05", SHORT_NAME, body=RESULTS_BODY)
+    sec.requests.clear()
+
+    assert ingest("AMD") == 0
+
+    row = stored(empty_database, "AMD")["2026Q3"]
+    assert row.accession_number == (first if under_results_item else later)
+    assert ("Part 1." in row.release_text) is under_results_item
+    first_text = f"{sec.folder(AMD, first)}main.htm"
+    assert sec.requests.count(first_text) == 1
+
+
+def test_an_8_k_text_the_sec_does_not_serve_is_one_line(ingest, sec, amd, capsys):
+    other = add_unlabelled(sec, "2026-11-05", SHORT_NAME)
+    sec.add_filing(AMD, "10-Q", "2026-11-12", report="2026-09-30")
+    sec.serve(f"{sec.folder(AMD, other)}main.htm", "busy", status=503)
+
+    assert ingest("AMD") == 1
+
+    assert capsys.readouterr().err == (
+        "signals-ingest-announcements: AMD: 2026Q3: the SEC answered 503 Service Unavailable\n"
+    )
 
 
 def test_statements_of_a_bought_company_beside_news_of_results_are_refused(
