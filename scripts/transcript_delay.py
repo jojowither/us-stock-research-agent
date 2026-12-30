@@ -9,20 +9,28 @@ import math
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from statistics import median
 
 import psycopg
 
 from earnings_signals import store
 from earnings_signals.call_ingestion import UNREACHED
-from earnings_signals.calls import EASTERN, FiscalQuarter, eastern_date
+from earnings_signals.calls import EASTERN, FiscalQuarter, StoredCall, eastern_date
 from earnings_signals.groups import Group, group_of
-from earnings_signals.reading_log import NONE_STORED, LoggedReading, was_in_time
-from earnings_signals.readings import can_be_validated, from_database, require_verdicts
+from earnings_signals.reading import Clock
+from earnings_signals.reading_log import ChosenReading
+from earnings_signals.readings import (
+    can_be_validated,
+    chosen_call_readings,
+    from_database,
+    require_verdicts,
+    stored_calls,
+)
 from earnings_signals.signals import CallReading
 from earnings_signals.trading_calendar import counting_deadline, entry_day, in_time_deadline
-from earnings_signals.update import announced_calls
+from earnings_signals.update import announced_calls, waits_for
+from earnings_signals.validation import NOT_COUNTED
 from stock_agent.passing import Failure
 
 COMMAND = "transcript_delay"
@@ -35,15 +43,18 @@ What limits these figures:
   upper bound, and a find just before a deadline, can be off by that much.
 - The announcement is the moment the SEC accepted the release, not the end of the call, which
   comes later. The announcement's time is the one stored now.
+- Found before a deadline means seen by a look before it. The source had at least that many: it may
+  have had others between two looks.
+- The median leaves out the calls not found yet, so it can look faster than the source is.
 - Whether a transcript is usable is the verdict stored now. One that was held at first and released
   later counts as found when it was fetched.
-- A reading from before the log of readings (2026-12-25) is never In Time or before the counting
-  deadline, as nothing kept its time from being changed."""
+- The reading is the one the page and the validation count, as of now. One from before the log of
+  readings (2026-12-25) is before no deadline, as nothing kept its time from being changed."""
 
 
 @dataclass(frozen=True)
 class Delay:
-    """One call: what the looks for its transcript found, and when it was first read."""
+    """One call: what the looks for its transcript found, and the reading of it that counts."""
 
     ticker: str
     fiscal_quarter: FiscalQuarter
@@ -54,38 +65,72 @@ class Delay:
     found_at: datetime | None
     # Requests without an answer. They are no looks.
     has_failures: bool
-    first_read_at: datetime | None
-    read_in_time: bool
-    read_before_counting_deadline: bool
+    # The reading that counts or, when none does, the one that says why.
+    chosen: ChosenReading[CallReading] | None
+    # Whether its counting deadline is still ahead.
+    is_open: bool
+    # What it waits for, when it has no reading at all.
+    waits_for: str | None
 
-    @property
-    def is_measured(self) -> bool:
-        """False also for a find from before the announcement, whose time was then corrected or is
-        wrong: the delay is not known."""
-        return self.found_at is not None and self.found_at >= self.announced_at
+    def __str__(self) -> str:
+        return f"{self.ticker} {self.fiscal_quarter}"
 
     @property
     def upper_bound(self) -> timedelta | None:
-        if self.found_at is None or not self.is_measured:
+        """None also for a find from before the announcement, whose time was then corrected or is
+        wrong: the delay is not known."""
+        if self.found_at is None or self.found_at < self.announced_at:
             return None
         return self.found_at - self.announced_at
 
     @property
-    def could_be_in_time(self) -> bool:
+    def found_in_time(self) -> bool:
+        return self.found_at is not None and self.found_at < in_time_deadline(self.announced_at)
+
+    @property
+    def found_before_counting_deadline(self) -> bool:
+        return self.found_at is not None and self.found_at < counting_deadline(self.announced_at)
+
+    @property
+    def read_in_time(self) -> bool:
+        return self._is_read_by(entry_day(self.announced_at))
+
+    @property
+    def read_before_counting_deadline(self) -> bool:
+        return self._is_read_by(eastern_date(counting_deadline(self.announced_at)))
+
+    def _is_read_by(self, close_of: date) -> bool:
         return (
-            self.found_at is not None
-            and self.is_measured
-            and self.found_at < in_time_deadline(self.announced_at)
+            self.chosen is not None
+            and self.chosen.counts
+            and self.chosen.in_time(self.announced_at, close_of)
         )
 
+    @property
+    def why_not_read(self) -> str:
+        """Why no reading that counts was made before the counting deadline."""
+        if self.chosen is None:
+            return self.waits_for or ""
+        if not self.chosen.counts:
+            standing = self.chosen.standing
+            return NOT_COUNTED.get(standing, f"its reading does not count ({standing})")
+        if self.chosen.logged.migrated:
+            return "read before there was a log that keeps the time"
+        if self.chosen.read_at < self.announced_at:
+            return "read before the announcement as it is stored now"
+        return f"read too late, {_clock(self.chosen.read_at)}"
 
-def main(argv: list[str] | None = None) -> int:
+
+def main(argv: list[str] | None = None, *, clock: Clock = lambda: datetime.now(UTC)) -> int:
     parser = argparse.ArgumentParser(
         prog=COMMAND,
         description="Print the Transcript Delay of each call of the Validation Group and the Watch "
         "Group: how long after its announcement the source had a usable transcript, as an interval "
-        "of hours, and whether the call was read before its deadlines. It only reads the database. "
-        "The Companies added to the Validation Group count from their calls of 2027 on.",
+        "of hours, and whether the call was read before its deadlines. A call counts for the "
+        "Stopping Rule only when it is read before its counting deadline, the close at which its "
+        "five Trading Days end; the share of the Validation Group's calls read by then is shown. "
+        "It only reads the database. The Companies added to the Validation Group count from their "
+        "calls of 2027 on.",
     )
     parser.add_argument(
         "--since",
@@ -94,40 +139,70 @@ def main(argv: list[str] | None = None) -> int:
         metavar="YYYY-MM-DD",
         help="only calls announced on or after this day in New York (default: %(default)s)",
     )
-    since: date = parser.parse_args(argv).since
+    parser.add_argument(
+        "--until",
+        type=date.fromisoformat,
+        default=date.max,
+        metavar="YYYY-MM-DD",
+        help="only calls announced on or before this day in New York (default: no last day)",
+    )
+    args = parser.parse_args(argv)
     try:
-        delays = from_database(
-            lambda conn: find_delays(conn, since), "list the calls", read_only=True
+        delays, without_release = from_database(
+            lambda conn: find_delays(conn, args.since, args.until, clock()),
+            "list the calls",
+            read_only=True,
         )
-        lines = [*_table(delays), "", *_summary(delays), "", LIMITS]
+        lines = [
+            *_table(delays),
+            "",
+            *_summary(delays),
+            "",
+            *_completeness([one for one in delays if one.group is Group.VALIDATION]),
+            "",
+            _left_out(without_release),
+            "",
+            LIMITS,
+        ]
     except Failure as error:
         print(f"{COMMAND}: {error}", file=sys.stderr)
         return 2 if error.setup else 1
-    print(f"Calls announced since {since}: {len(delays)}\n")
+    until = "" if args.until == date.max else f" until {args.until}"
+    print(f"Calls announced from {args.since}{until}: {len(delays)}\n")
     print("\n".join(lines))
     return 0
 
 
-def find_delays(conn: psycopg.Connection, since: date) -> list[Delay]:
-    """Those of the calls announced on or after `since`, the first announced first. Raises
-    Failure."""
+def find_delays(
+    conn: psycopg.Connection, since: date, until: date, now: datetime
+) -> tuple[list[Delay], list[StoredCall]]:
+    """The calls announced on these days, the first announced first, and those left out because
+    they have no release. Raises Failure."""
     require_verdicts(conn)
-    asked = _find_looks(conn)
-    log, versions = store.call_reading_log(conn), store.transcript_versions(conn)
-    delays = []
-    for call, announced_at in announced_calls(conn, datetime.combine(since, time(), EASTERN)):
+    asked, chosen = _find_looks(conn), chosen_call_readings(conn)
+    with_release = {
+        (call.ticker, call.fiscal_quarter)
+        for call, _ in announced_calls(conn, datetime.combine(since, time(), EASTERN))
+    }
+    delays, without_release = [], []
+    for call in stored_calls(conn, None):
         group, key = group_of(call.ticker), (call.ticker, call.fiscal_quarter)
-        if group is None or not can_be_validated(call):
+        announced_at = call.announced_at
+        if (
+            group is None
+            or announced_at is None
+            or not since <= eastern_date(announced_at) <= until
+            or not can_be_validated(call)
+        ):
+            continue
+        if key not in with_release:
+            without_release.append(call)
             continue
         found_at, looks, failures = asked.get(key, (None, [], []))
         looks = [at for at in looks if at > announced_at]
         if found_at is not None:
             # The last of these is the find itself, whose own time can be the earlier one.
             looks = [at for at in looks if at <= found_at][:-1]
-        transcripts = versions.get(key, NONE_STORED)
-        # One made from a Held Transcript is a reading of another text, not of this call.
-        readings = [one for one in log.get(key, []) if not transcripts.held_at(one.read_at)]
-        first = min(readings, key=lambda one: one.read_at, default=None)
         delays.append(
             Delay(
                 call.ticker,
@@ -137,20 +212,12 @@ def find_delays(conn: psycopg.Connection, since: date) -> list[Delay]:
                 max(looks, default=None),
                 found_at,
                 any(at > announced_at for at in failures),
-                None if first is None else first.read_at,
-                _is_read_by(first, announced_at, entry_day(announced_at)),
-                _is_read_by(first, announced_at, eastern_date(counting_deadline(announced_at))),
+                chosen.get(key),
+                now < counting_deadline(announced_at),
+                None if key in chosen else waits_for(conn, call),
             )
         )
-    return sorted(delays, key=lambda one: (one.announced_at, one.ticker))
-
-
-def _is_read_by(
-    first: LoggedReading[CallReading] | None, announced_at: datetime, close_of: date
-) -> bool:
-    return first is not None and was_in_time(
-        first.read_at, announced_at=announced_at, entry=close_of, migrated=first.migrated
-    )
+    return sorted(delays, key=lambda one: (one.announced_at, one.ticker)), without_release
 
 
 def _find_looks(
@@ -209,27 +276,39 @@ def _table(delays: Sequence[Delay]) -> list[str]:
         "Last look without",
         "First look with",
         "Delay in hours",
-        "Found by In Time deadline",
-        "First reading",
-        "In Time",
-        "Before counting deadline",
+        "Found before In Time deadline",
+        "Found before counting deadline",
+        "Reading that counts",
+        "Read In Time",
+        "Read before counting deadline",
     ]
     rows = [
         [
-            f"{one.ticker} {one.fiscal_quarter}",
+            str(one),
             one.group,
             _clock(one.announced_at),
             _clock(one.missing_at),
             _clock(one.found_at),
             _interval(one),
-            _yes(one.could_be_in_time) if one.is_measured else "-",
-            _clock(one.first_read_at),
-            "-" if one.first_read_at is None else _yes(one.read_in_time),
-            "-" if one.first_read_at is None else _yes(one.read_before_counting_deadline),
+            "-" if one.found_at is None else _yes(one.found_in_time),
+            "-" if one.found_at is None else _yes(one.found_before_counting_deadline),
+            *_reading(one),
         ]
         for one in delays
     ]
     return _aligned([head, *rows])
+
+
+def _reading(delay: Delay) -> list[str]:
+    """The reading that counts, or why there is none, and whether it was before each deadline."""
+    if delay.chosen is not None and delay.chosen.counts:
+        return [
+            _clock(delay.chosen.read_at),
+            _yes(delay.read_in_time),
+            _yes(delay.read_before_counting_deadline),
+        ]
+    why = "none" if delay.chosen is None else delay.why_not_read
+    return [why, "-", "still open" if delay.is_open else "-"]
 
 
 def _summary(delays: Sequence[Delay]) -> list[str]:
@@ -240,8 +319,11 @@ def _summary(delays: Sequence[Delay]) -> list[str]:
     ]
     counted: list[tuple[str, Callable[[Delay], bool]]] = [
         ("Calls", lambda one: True),
-        ("Found on the first look", lambda one: one.is_measured and one.missing_at is None),
-        ("Found later", lambda one: one.is_measured and one.missing_at is not None),
+        (
+            "Found on the first look",
+            lambda one: one.upper_bound is not None and one.missing_at is None,
+        ),
+        ("Found later", lambda one: one.upper_bound is not None and one.missing_at is not None),
         ("Not found yet", lambda one: one.found_at is None and one.missing_at is not None),
         (
             "Never asked",
@@ -253,9 +335,9 @@ def _summary(delays: Sequence[Delay]) -> list[str]:
         ),
         (
             "Found before the announcement",
-            lambda one: one.found_at is not None and not one.is_measured,
+            lambda one: one.found_at is not None and one.upper_bound is None,
         ),
-        ("Could have been In Time", lambda one: one.could_be_in_time),
+        ("Found before the In Time deadline", lambda one: one.found_in_time),
         ("Read In Time", lambda one: one.read_in_time),
         ("Read before the counting deadline", lambda one: one.read_before_counting_deadline),
     ]
@@ -267,6 +349,40 @@ def _summary(delays: Sequence[Delay]) -> list[str]:
             ["Median of the upper bounds, in hours", *map(_median, groups)],
         ]
     )
+
+
+def _completeness(delays: Sequence[Delay]) -> list[str]:
+    """How many of the found calls were read before the counting deadline, and why the others were
+    not."""
+    closed = [one for one in delays if not one.is_open]
+    found = [one for one in closed if one.found_before_counting_deadline]
+    missed = [one for one in found if not one.read_before_counting_deadline]
+    read = len(found) - len(missed)
+    # Rounded down, so that a share just below a target never looks like it.
+    share = f"{1000 * read // len(found) / 10}%" if found else "-"
+    return [
+        "Validation Group, by the counting deadline",
+        *_aligned(
+            [
+                ["Still open, so not counted below", str(len(delays) - len(closed))],
+                ["Not found before it", str(len(closed) - len(found))],
+                ["Found before it", str(len(found))],
+                ["Of these, read before it", str(read)],
+                ["Share", share],
+            ]
+        ),
+        *(["Found before it, but not read before it:"] if missed else []),
+        *(f"{one}: {one.why_not_read}" for one in missed),
+    ]
+
+
+def _left_out(calls: Sequence[StoredCall]) -> str:
+    parts = []
+    for group in Group:
+        names = [f"{c.ticker} {c.fiscal_quarter}" for c in calls if group_of(c.ticker) is group]
+        named = f" ({', '.join(names)})" if names else ""
+        parts.append(f"{group.capitalize()} Group {len(names)}{named}")
+    return f"Left out, without a release and dated by a 10-Q or 10-K alone: {'; '.join(parts)}"
 
 
 def _median(delays: Sequence[Delay]) -> str:
