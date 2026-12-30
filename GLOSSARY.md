@@ -104,6 +104,10 @@ _Avoid_: Surprise, change
 A stored transcript that is not the whole Earnings Call it was sent for: another call, or only a part. It is recognised by texts alone and kept with the reason, but counts as not there: it is never read, compared with or measured, and no score rests on it.
 _Avoid_: Wrong, deleted, rejected, invalid transcript
 
+**Transcript Delay**:
+How long after the SEC accepted an Earnings Release the outside source had a usable transcript of its call. It is only known as an interval, between the last look without one and the first look that found it; a call found on the first look has only an upper bound, and one not found yet only a lower one. A look is a request the source answered. A Held Transcript is not usable.
+_Avoid_: Latency, waiting time, exact hours
+
 **Call Reading**:
 Every Call Signal a model found in one Earnings Call. It holds no price and no opinion on the share. A call read again has several, and none is ever changed or removed.
 _Avoid_: Analysis, summary, rating

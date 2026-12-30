@@ -150,7 +150,11 @@ The answer comes back in the question's language. If the data isn't available, t
 
 ## Earnings signals
 
-A second tool, in a package of its own (`src/earnings_signals`). It reads an earnings call, the previous call and the earnings release, and records five Call Signals: guidance cut, cautious tone, customer delay, milestone delay and funding pressure. Code checks that every quote behind a signal is management's own words in that call. A fixed formula, not the model, turns the signals into a Caution Score. The **Validation** page shows whether avoiding the flagged calls would have improved on the published numbers alone, for 150 semiconductor and software Companies (50 for calls announced before 2027); 40 more, in industries from nuclear to quantum, are only watched. It measures the signals and gives no investment advice.
+A second tool, in a package of its own (`src/earnings_signals`), with two goals: find new warnings in the earnings calls of semiconductor, software and watched emerging-industry Companies, each with a word-for-word quote, and test honestly whether they add anything to the published numbers. It is for research, not for trading, and gives no investment advice.
+
+**Today** you can use it to see which calls hold new warnings, check each against its quote, and prepare for the coming calls. **Not shown yet** is whether the warnings help to avoid shares that do worse than their Peers. [What counts as success](#what-counts-as-success) says how the work itself is judged.
+
+It reads an earnings call, the previous call and the earnings release, and records five Call Signals: guidance cut, cautious tone, customer delay, milestone delay and funding pressure. Code checks that every quote behind a signal is management's own words in that call. A fixed formula, not the model, turns the signals into a Caution Score. The **Validation** page shows whether avoiding the flagged calls would have improved on the published numbers alone, for 150 semiconductor and software Companies (50 for calls announced before 2027); 40 more, in industries from nuclear to quantum, are only watched.
 
 The page names the newest flagged calls of any quarter first. Its list holds the newest announced call of every Company, read or not, and can be switched to every read quarter or to flagged calls only, searched and sorted. Every reading says whether it was made in time or is a backtest, and by how many days it was late. Beside each call stands what a reader needs to judge it: the share's reaction and how much of it was over at the open, EPS beside the estimate, and the outlook. EPS is called above or below the estimate only when both are shown to be on the Company's non-GAAP basis; otherwise the page says why.
 
@@ -200,9 +204,41 @@ uv run signals-read                   # reads each complete call with Gemini; co
 uv run signals-validate               # after stock-ingest-prices has stored the shares' prices
 ```
 
-To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes about two weeks of daily runs, by hand or by the Airflow DAG, at the free plan's 25 requests a day; each run goes on where the last one stopped. The DAG fetches transcripts and EPS results only: in each earnings season, run `signals-update`, or `signals-catch-up` with prices and validation too, to find the new quarters and read them. Transcripts and prices never enter git.
+To be in time, a call has to be ingested and read before 16:00 US Eastern on the Trading Day after its announcement. The first fill of the transcripts takes many daily runs, by hand or by the Airflow DAG, at the free plan's 25 requests a day; each run goes on where the last one stopped, and `uv run signals-catch-up --dry-run` says how many days are left. Transcripts and prices never enter git.
 
 To check the readings by hand, `uv run signals-label export` writes a sheet of 40 calls and their texts into `local/`, which git ignores. It asks whether each call has each kind of signal and whether it is new there, and shows nothing of the model's answers. `uv run signals-label score` locks the finished answers in the database, prints how often you and the model agree on whether a call would be flagged, and stores the counts, without any text, for the page. It also writes `local/quotes.yaml`, where you say whether the model's quotes are right. Run `export` again later to add calls, drawn at random from those read since the last export.
+
+### In an earnings season
+
+The Airflow DAG fetches transcripts and EPS results only. To find the new quarters and read them, run `signals-update` every day, or `signals-catch-up`, which also does prices and validation. Until 26 March 2027, when the last expected call's counting deadline has passed, raise the limit:
+
+```bash
+uv run signals-update --limit 40
+```
+
+The largest day expected, 25 February 2027, has 23 calls in both groups, estimated from last year's dates, and releases read alone count towards the limit too. The default stays 15, since readings cost money and most days have fewer calls.
+
+Two things decide whether a call can be read In Time:
+
+- **When announcements are looked for.** A call is found only by the first run after its release. So from 4 January there are two runs a day, about 14:00 and 22:00 in Taiwan. The first one is given `ALPHA_VANTAGE_DAILY_REQUESTS=18`, which leaves 7 of the day's 25 requests for the second.
+- **How late the source has the transcript.** This is not known yet. The report below shows it for each call as an interval between two looks, never as an exact time. It also gives the figures of the first two criteria below. It only reads what is stored; `--since` changes the first day, 2027-01-01, and `--until` sets a last one.
+
+```bash
+uv run python scripts/transcript_delay.py --until 2027-03-20
+```
+
+From 5 January until the daily runs end, the reading instructions and the model stay as they are. New ones make every call be read again, and a reading that was on time would then count as too late, for the stopping rule too.
+
+### What counts as success
+
+These six criteria, confirmed on 2026-12-30 ([#103](https://github.com/jojowither/us-stock-research-agent/issues/103)), judge the work, not the signals. They are separate from the stopping rule, never change it, and promise no result.
+
+1. **Complete:** of the Validation Group's calls announced from 1 January to 20 March 2027 whose transcript the source was seen to have before the counting deadline (the last moment a reading counts for the stopping rule), at least 95% were read before it. Every one that was not is listed with its reason. The source may have had others between two looks, which nobody can tell.
+2. **Delay known:** the transcript's delay is reported as an interval for every call, with how many transcripts the source was seen to have before the In Time deadline. That is a lower bound, for the same reason.
+3. **Correct:** 20 measured calls drawn at random are compared by hand with the SEC release and the transcript: quarter, time and EPS. Every error is fixed or explained.
+4. **Checked by a person:** the blind Hand Check of at least 20 calls is finished, and its agreement is published, whatever it is.
+5. **Repeatable:** `recompute.py` gives the published result from the [export](#let-somebody-else-check-the-validation) alone.
+6. **Honest:** the result is published with its sample size. "No difference shown" and "could not be measured" both count as success.
 
 ### Everything by hand
 
