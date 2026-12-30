@@ -2,8 +2,8 @@
 # survives `docker compose down`; only `docker compose down -v` deletes it.
 #
 # Airflow schedules Ingestion (ADR 0007) and starts only with its profile, so a plain
-# `docker compose up` stays light: `docker compose --profile airflow up -d`. The API and the web
-# page have a profile too: `docker compose --profile app up -d --build`.
+# `docker compose up` stays light: `docker compose --profile airflow up -d`. The API, which
+# serves the web page, has a profile too: `docker compose --profile app up -d --build`.
 
 x-airflow: &airflow
   build:
@@ -137,19 +137,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-
-  ui:
-    build:
-      context: .
-      target: ui
-    image: stock-agent-ui
-    profiles: ["app"]
-    environment:
-      STOCK_API_URL: http://api:8000
-    ports:
-      - "127.0.0.1:8501:8501"
-    depends_on:
-      - api
 
 secrets:
   gcp-key:

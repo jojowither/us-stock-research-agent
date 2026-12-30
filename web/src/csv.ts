@@ -21,11 +21,18 @@ export function inNewYork(moment: string): string {
   const parts = newYork.formatToParts(new Date(moment));
   const of = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
   const offset = of("timeZoneName")?.replace("GMT", "");
-  // A Date has no microseconds. Python writes all six digits, or none for a whole second.
-  const digits = /\.(\d+)/.exec(moment)?.[1]?.padEnd(6, "0") ?? "";
-  const fraction = Number(digits) === 0 ? "" : `.${digits}`;
-  return `${of("year")}-${of("month")}-${of("day")}T${of("hour")}:${of("minute")}:${of("second")}${fraction}${offset}`;
+  return `${of("year")}-${of("month")}-${of("day")}T${of("hour")}:${of("minute")}:${of("second")}${fractionOf(moment)}${offset}`;
 }
+
+/** A Date has no microseconds. Python writes all six digits, or none for a whole second. */
+function fractionOf(moment: string): string {
+  const digits = /\.(\d+)/.exec(moment)?.[1]?.padEnd(6, "0") ?? "";
+  return Number(digits) === 0 ? "" : `.${digits}`;
+}
+
+/** "2027-01-28T01:20:00+00:00" for a moment from the API. */
+export const inUtc = (moment: string) =>
+  `${new Date(moment).toISOString().slice(0, 19)}${fractionOf(moment)}+00:00`;
 
 /** A number that is a float in the API, as Python writes it: 1.0, -0.0, 5e-05. JSON.parse keeps
  * none of that. Beyond 1e16 the two differ, which no percent reaches. */
@@ -60,7 +67,7 @@ export type Column<Row> = [name: string, cell: (row: Row) => Cell];
 const NUMBER = /^[+-]?[0-9]+(\.[0-9]+)?(e[+-]?[0-9]+)?$/i;
 
 /** A spreadsheet runs a text that starts like this as a formula, unless a ' stands before it. A
- * number stays as it is, also one that is kept as text. The same rule as in ui/listed_calls.py. */
+ * number stays as it is, also one that is kept as text. */
 const guarded = (text: string) =>
   /^[=+\-@\t\r]/.test(text) && !NUMBER.test(text) ? `'${text}` : text;
 

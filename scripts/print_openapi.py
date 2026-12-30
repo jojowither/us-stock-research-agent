@@ -1,14 +1,14 @@
-"""Print the OpenAPI description of the earnings signals endpoints, for the types of the page in
-web/ (`npm run types`). It needs no settings, server or database."""
+"""Print the OpenAPI description of the API, for the types of the page in web/ (`npm run types`).
+It needs no settings, server or database."""
 
 import json
 
-from fastapi import FastAPI
+from pydantic_ai.models.test import TestModel
 
-from earnings_signals.api import signals_router
+from stock_agent.api import create_app
+from stock_agent.settings import Settings
 
 if __name__ == "__main__":
-    app = FastAPI()
-    # Never connected to: only the routes and their models are described.
-    app.include_router(signals_router("postgresql://unused"))
-    print(json.dumps(app.openapi()))
+    # Neither is ever used: only the routes and their models are described.
+    settings = Settings.model_construct(database_url="postgresql://unused")
+    print(json.dumps(create_app(settings, TestModel()).openapi()))

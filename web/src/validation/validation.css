@@ -1,0 +1,325 @@
+/* The question stands small above its answer, which is the headline of this page. */
+.validation h1 {
+  padding-block: 32px 0;
+  border-top: var(--heavy-rule);
+  color: var(--quiet);
+  font: 600 17px / 1.4 var(--sans);
+  letter-spacing: 0;
+}
+
+.answer {
+  padding-block: 16px 40px;
+}
+
+.answer-words {
+  max-width: 20ch;
+  margin: 0;
+  font: 600 clamp(42px, 6.4vw, 88px) / 1 var(--display);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+/* A whole sentence would fill the screen of a phone. */
+.answer-words.long {
+  max-width: 28ch;
+  font-size: clamp(32px, 4.6vw, 60px);
+}
+
+.answer-limits {
+  margin: 24px 0 0;
+  color: var(--soft);
+  font-size: 21px;
+  line-height: 1.45;
+}
+
+.proposal {
+  max-width: none;
+  margin: 0;
+  padding-block: 14px;
+  border-top: var(--rule);
+}
+
+.status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 28px 40px;
+  margin: 0;
+  padding-block: 0 48px;
+}
+
+.status > div {
+  padding-top: 12px;
+  border-top: var(--rule);
+}
+
+.status dt {
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.status dd {
+  margin: 0;
+}
+
+.status-value {
+  display: block;
+  margin-block: 6px 12px;
+  font: 500 clamp(32px, 3.2vw, 44px) / 1.05 var(--display);
+}
+
+.status p {
+  margin-bottom: 8px;
+  font-size: var(--small);
+}
+
+.progress {
+  height: 8px;
+  margin-bottom: 12px;
+  border: 1px solid var(--text);
+}
+
+.progress > div {
+  height: 100%;
+  background: var(--light-ground);
+}
+
+.awaited {
+  padding-block: 24px;
+  background: var(--light-ground);
+  color: var(--light-text);
+}
+
+.awaited pre {
+  margin: 0;
+  overflow-x: auto;
+}
+
+.main-result {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 24px 56px;
+  padding-block: 24px 40px;
+  border-top: var(--rule);
+}
+
+.figure p {
+  margin-bottom: 4px;
+}
+
+.figure .figure-value {
+  margin-block: 8px 12px;
+  font: 500 56px / 1 var(--display);
+}
+
+.figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 24px 56px;
+  margin-bottom: 24px;
+}
+
+.explained {
+  max-width: 75ch;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.part > summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  align-items: baseline;
+  padding-block: 16px;
+  border-top: var(--rule);
+  cursor: pointer;
+}
+
+/* The browser's own triangle goes with `display: flex`. */
+.part > summary::before {
+  content: "+" / "";
+  width: 16px;
+  font: 500 25px / 1 var(--display);
+}
+
+.part[open] > summary::before {
+  content: "–" / "";
+}
+
+.part > summary::-webkit-details-marker {
+  display: none;
+}
+
+.part h2 {
+  font-size: clamp(25px, 3.4vw, 32px);
+}
+
+.part > summary > span {
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.part[open] {
+  padding-bottom: 48px;
+}
+
+.part h3 {
+  margin-block: 28px 12px;
+}
+
+.part h4 {
+  margin: 20px 0 8px;
+  font: 600 16px / 1.4 var(--sans);
+}
+
+.part ul {
+  max-width: 75ch;
+  margin: 0 0 20px;
+  padding-left: 20px;
+}
+
+.part li {
+  margin-bottom: 8px;
+}
+
+.table-scroll {
+  margin-block: 16px 20px;
+  overflow-x: auto;
+}
+
+.table-scroll table {
+  border-collapse: collapse;
+  font-size: var(--small);
+  font-variant-numeric: tabular-nums;
+}
+
+.table-scroll :is(th, td) {
+  min-width: 90px;
+  padding: 10px 24px 10px 0;
+  border-bottom: 1px solid var(--quiet);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table-scroll td {
+  white-space: nowrap;
+}
+
+.table-scroll .long {
+  min-width: 320px;
+  white-space: normal;
+}
+
+.table-scroll thead th {
+  border-bottom: var(--rule);
+  color: var(--quiet);
+  font-weight: 400;
+  vertical-align: bottom;
+}
+
+.table-scroll th:first-child {
+  position: sticky;
+  left: 0;
+  max-width: 420px;
+  background: var(--ground);
+}
+
+.one-call {
+  max-width: 900px;
+  margin-bottom: 28px;
+  padding: 4px 24px 12px;
+  border: var(--rule);
+}
+
+.one-call h3 {
+  margin-top: 16px;
+}
+
+.part .download {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.intervals {
+  max-width: 800px;
+  margin: 24px 0 0;
+}
+
+.interval {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  min-height: 48px;
+  font-size: var(--small);
+}
+
+.interval > div {
+  position: relative;
+  /* Half a dot, so that one at the end is whole. */
+  margin-inline: 7px;
+}
+
+.interval i {
+  position: absolute;
+  top: 0;
+}
+
+.interval-line {
+  height: 2px;
+  margin-top: -1px;
+  background: var(--quiet);
+}
+
+.interval-dot {
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.interval-zero {
+  height: 48px;
+  margin-top: -24px;
+  border-left: 1px dashed var(--quiet);
+}
+
+.interval-scale {
+  min-height: 0;
+  color: var(--quiet);
+}
+
+.interval-scale > div {
+  display: flex;
+  justify-content: space-between;
+}
+
+.intervals figcaption {
+  margin-top: 12px;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.colophon {
+  max-width: none;
+  margin: 0;
+  padding-block: 28px 48px;
+  border-top: var(--heavy-rule);
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+@media (max-width: 600px) {
+  .interval {
+    grid-template-columns: 96px minmax(0, 1fr);
+  }
+
+  .table-scroll th:first-child {
+    max-width: 45vw;
+  }
+
+  .one-call {
+    padding-inline: 14px;
+  }
+}

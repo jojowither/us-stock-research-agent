@@ -1,0 +1,691 @@
+{
+  "created_at": "2027-03-01T10:00:00Z",
+  "announced_from": "2026-04-01",
+  "announced_to": "2027-01-20",
+  "calls": 46,
+  "excluded": {
+    "no price": 3,
+    "no estimate": 4
+  },
+  "position_usd": 1000000,
+  "models": ["made-up-model"],
+  "results": [
+    {
+      "rule": "baseline",
+      "weeks": "all",
+      "trading_days": 5,
+      "avoided": 12,
+      "kept": 34,
+      "avoided_mean": -0.9,
+      "kept_mean": 0.25,
+      "spread": 0.9,
+      "spread_low": -0.8,
+      "spread_high": 2.7,
+      "avoided_lagging_share": 0.55,
+      "kept_mean_after_costs": 0.05,
+      "kept_mean_after_hedged_costs": -0.15
+    },
+    {
+      "rule": "baseline_plus_signals",
+      "weeks": "all",
+      "trading_days": 5,
+      "avoided": 12,
+      "kept": 34,
+      "avoided_mean": -1.5,
+      "kept_mean": 0.25,
+      "spread": 1.5,
+      "spread_low": 0.1,
+      "spread_high": 3.0,
+      "avoided_lagging_share": 0.55,
+      "kept_mean_after_costs": 0.05,
+      "kept_mean_after_hedged_costs": -0.15
+    },
+    {
+      "rule": "signals_only",
+      "weeks": "all",
+      "trading_days": 5,
+      "avoided": 12,
+      "kept": 34,
+      "avoided_mean": -7.77,
+      "kept_mean": 0.25,
+      "spread": 7.77,
+      "spread_low": null,
+      "spread_high": null,
+      "avoided_lagging_share": 0.55,
+      "kept_mean_after_costs": 0.05,
+      "kept_mean_after_hedged_costs": -0.15
+    },
+    {
+      "rule": "baseline",
+      "weeks": "macro",
+      "trading_days": 5,
+      "avoided": 12,
+      "kept": 34,
+      "avoided_mean": null,
+      "kept_mean": 0.25,
+      "spread": null,
+      "spread_low": null,
+      "spread_high": null,
+      "avoided_lagging_share": null,
+      "kept_mean_after_costs": 0.05,
+      "kept_mean_after_hedged_costs": -0.15
+    },
+    {
+      "rule": "baseline",
+      "weeks": "all",
+      "trading_days": 20,
+      "avoided": 12,
+      "kept": 34,
+      "avoided_mean": -2.1,
+      "kept_mean": 0.25,
+      "spread": 2.1,
+      "spread_low": -2.8,
+      "spread_high": 5.7,
+      "avoided_lagging_share": 0.55,
+      "kept_mean_after_costs": 0.05,
+      "kept_mean_after_hedged_costs": -0.15
+    }
+  ],
+  "improvements": [
+    {
+      "weeks": "all",
+      "trading_days": 5,
+      "spread_change": 0.6,
+      "low": -0.4,
+      "high": 1.5,
+      "newly_avoided": 14
+    },
+    {
+      "weeks": "macro",
+      "trading_days": 5,
+      "spread_change": 0.7,
+      "low": null,
+      "high": null,
+      "newly_avoided": 2
+    },
+    {
+      "weeks": "quiet",
+      "trading_days": 5,
+      "spread_change": 0.0,
+      "low": null,
+      "high": null,
+      "newly_avoided": 0
+    },
+    {
+      "weeks": "all",
+      "trading_days": 20,
+      "spread_change": 1.1,
+      "low": -2.0,
+      "high": 4.0,
+      "newly_avoided": 13
+    }
+  ],
+  "in_time_results": [
+    {
+      "rule": "baseline",
+      "weeks": "all",
+      "trading_days": 5,
+      "avoided": 12,
+      "kept": 34,
+      "avoided_mean": -3.3,
+      "kept_mean": 0.25,
+      "spread": 3.3,
+      "spread_low": 1.0,
+      "spread_high": 5.0,
+      "avoided_lagging_share": 0.55,
+      "kept_mean_after_costs": 0.05,
+      "kept_mean_after_hedged_costs": -0.15
+    }
+  ],
+  "in_time_improvement": {
+    "weeks": "all",
+    "trading_days": 5,
+    "spread_change": 2.2,
+    "low": 0.2,
+    "high": 4.0,
+    "newly_avoided": 14
+  },
+  "checks": [
+    {
+      "check": "reaction_only",
+      "added_on": "2026-12-25",
+      "calls": 40,
+      "used": 40,
+      "improvement": {
+        "weeks": "all",
+        "trading_days": 5,
+        "spread_change": 0.6,
+        "low": 0.1,
+        "high": 1.5,
+        "newly_avoided": 14
+      }
+    },
+    {
+      "check": "without_announcing_peers",
+      "added_on": "2026-12-25",
+      "calls": 40,
+      "used": 7,
+      "improvement": {
+        "weeks": "all",
+        "trading_days": 5,
+        "spread_change": -0.7,
+        "low": -1.5,
+        "high": 0.2,
+        "newly_avoided": 14
+      }
+    },
+    {
+      "check": "beta_adjusted",
+      "added_on": "2026-12-25",
+      "calls": 40,
+      "used": 40,
+      "improvement": {
+        "weeks": "all",
+        "trading_days": 5,
+        "spread_change": 7.77,
+        "low": null,
+        "high": null,
+        "newly_avoided": 2
+      }
+    },
+    {
+      "check": "new_period_outlook",
+      "added_on": "2026-12-25",
+      "calls": 40,
+      "used": 7,
+      "improvement": {
+        "weeks": "all",
+        "trading_days": 5,
+        "spread_change": 0.0,
+        "low": null,
+        "high": null,
+        "newly_avoided": 0
+      }
+    },
+    {
+      "check": "analysts_estimate",
+      "added_on": "2026-12-28",
+      "calls": 40,
+      "used": 0,
+      "improvement": {
+        "weeks": "all",
+        "trading_days": 5,
+        "spread_change": 0.6,
+        "low": 0.1,
+        "high": 1.5,
+        "newly_avoided": 14
+      }
+    }
+  ],
+  "measured": [
+    {
+      "ticker": "AAA",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-20T21:05:03Z",
+      "entry_day": "2027-01-21",
+      "main": {
+        "trading_days": 5,
+        "exit_day": "2027-01-28",
+        "own": -4.125,
+        "peers_mean": 1.5,
+        "relative": -5.625
+      },
+      "secondary": {
+        "trading_days": 20,
+        "exit_day": "2027-02-18",
+        "own": 1.0,
+        "peers_mean": 3.0,
+        "relative": -2.0
+      },
+      "peers": [
+        {
+          "ticker": "PPP",
+          "percent": -1.0,
+          "announced": false
+        },
+        {
+          "ticker": "QQQ",
+          "percent": 4.0,
+          "announced": true
+        }
+      ],
+      "relative_without_announcing": -3.125,
+      "beta": 1.25,
+      "relative_beta_adjusted": -6.0,
+      "signals": [],
+      "eps_condition": {
+        "basis": "non_gaap",
+        "low": "0.95",
+        "high": "1.05",
+        "reported": "1.08",
+        "against": null,
+        "not_known": null,
+        "waits_for": null
+      },
+      "eps": {
+        "reported": "1.10",
+        "estimated": "1.00"
+      },
+      "eps_pair_basis": "same",
+      "eps_pair_not_shown": null,
+      "release_guidance": "lowered",
+      "outlook": "lowered",
+      "next_quarter_change": null,
+      "reaction": 0.5,
+      "reaction_vs_peers": -0.5,
+      "caution_score": 0,
+      "avoided_by": ["baseline", "baseline_plus_signals"],
+      "avoided_by_old_definition": true,
+      "avoided_with_new_period_outlook": null,
+      "avoided_with_analysts_estimate": false,
+      "read_at": "2027-01-23T09:30:00.120000Z",
+      "in_time": false,
+      "opening_gap": -2.5,
+      "cost_percent": 0.31,
+      "next_quarter_not_compared": null,
+      "migrated": false
+    },
+    {
+      "ticker": "BBB",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-20T21:05:03Z",
+      "entry_day": "2027-01-21",
+      "main": {
+        "trading_days": 5,
+        "exit_day": "2027-01-28",
+        "own": -4.125,
+        "peers_mean": 1.5,
+        "relative": -5.625
+      },
+      "secondary": null,
+      "peers": [
+        {
+          "ticker": "PPP",
+          "percent": -1.0,
+          "announced": false
+        },
+        {
+          "ticker": "QQQ",
+          "percent": 4.0,
+          "announced": true
+        }
+      ],
+      "relative_without_announcing": -3.125,
+      "beta": 1.25,
+      "relative_beta_adjusted": -6.0,
+      "signals": [
+        {
+          "kind": "guidance_cut",
+          "new_in_call": true
+        }
+      ],
+      "eps_condition": {
+        "basis": "non_gaap",
+        "low": "0.95",
+        "high": "1.05",
+        "reported": "0.95",
+        "against": null,
+        "not_known": null,
+        "waits_for": null
+      },
+      "eps": {
+        "reported": "-0.10",
+        "estimated": "-0.20"
+      },
+      "eps_pair_basis": "same",
+      "eps_pair_not_shown": null,
+      "release_guidance": "maintained",
+      "outlook": "maintained",
+      "next_quarter_change": null,
+      "reaction": -2.5,
+      "reaction_vs_peers": 2.5,
+      "caution_score": 3,
+      "avoided_by": ["signals_only", "baseline_plus_signals"],
+      "avoided_by_old_definition": null,
+      "avoided_with_new_period_outlook": null,
+      "avoided_with_analysts_estimate": false,
+      "read_at": "2027-01-23T09:30:00.120000Z",
+      "in_time": false,
+      "opening_gap": 2.0,
+      "cost_percent": 0.31,
+      "next_quarter_not_compared": null,
+      "migrated": false
+    },
+    {
+      "ticker": "CCC",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-20T21:05:03Z",
+      "entry_day": "2027-01-21",
+      "main": {
+        "trading_days": 5,
+        "exit_day": "2027-01-28",
+        "own": -4.125,
+        "peers_mean": 1.5,
+        "relative": -5.625
+      },
+      "secondary": null,
+      "peers": [
+        {
+          "ticker": "PPP",
+          "percent": -1.0,
+          "announced": false
+        },
+        {
+          "ticker": "QQQ",
+          "percent": 4.0,
+          "announced": true
+        }
+      ],
+      "relative_without_announcing": -3.125,
+      "beta": 1.25,
+      "relative_beta_adjusted": -6.0,
+      "signals": [
+        {
+          "kind": "customer_delay",
+          "new_in_call": true
+        },
+        {
+          "kind": "customer_delay",
+          "new_in_call": false
+        }
+      ],
+      "eps_condition": {
+        "basis": "gaap",
+        "low": "0.95",
+        "high": "1.05",
+        "reported": "0.94",
+        "against": null,
+        "not_known": null,
+        "waits_for": null
+      },
+      "eps": {
+        "reported": "1.10",
+        "estimated": "1.00"
+      },
+      "eps_pair_basis": "different",
+      "eps_pair_not_shown": null,
+      "release_guidance": "raised",
+      "outlook": "raised",
+      "next_quarter_change": null,
+      "reaction": 0.004,
+      "reaction_vs_peers": -0.004,
+      "caution_score": 2,
+      "avoided_by": ["baseline", "baseline_plus_signals", "signals_only"],
+      "avoided_by_old_definition": null,
+      "avoided_with_new_period_outlook": null,
+      "avoided_with_analysts_estimate": false,
+      "read_at": "2027-01-23T09:30:00.120000Z",
+      "in_time": true,
+      "opening_gap": -2.5,
+      "cost_percent": 0.31,
+      "next_quarter_not_compared": null,
+      "migrated": false
+    },
+    {
+      "ticker": "DDD",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-20T21:05:03Z",
+      "entry_day": "2027-01-21",
+      "main": {
+        "trading_days": 5,
+        "exit_day": "2027-01-28",
+        "own": -4.125,
+        "peers_mean": 1.5,
+        "relative": -5.625
+      },
+      "secondary": null,
+      "peers": [
+        {
+          "ticker": "PPP",
+          "percent": -1.0,
+          "announced": false
+        },
+        {
+          "ticker": "QQQ",
+          "percent": 4.0,
+          "announced": true
+        }
+      ],
+      "relative_without_announcing": null,
+      "beta": null,
+      "relative_beta_adjusted": null,
+      "signals": [
+        {
+          "kind": "guidance_cut",
+          "new_in_call": false
+        },
+        {
+          "kind": "cautious_tone",
+          "new_in_call": true
+        }
+      ],
+      "eps_condition": {
+        "basis": null,
+        "low": null,
+        "high": null,
+        "reported": null,
+        "against": null,
+        "not_known": "no_outlook",
+        "waits_for": null
+      },
+      "eps": null,
+      "eps_pair_basis": null,
+      "eps_pair_not_shown": null,
+      "release_guidance": "lowered",
+      "outlook": "lowered",
+      "next_quarter_change": null,
+      "reaction": -0.0,
+      "reaction_vs_peers": 0.0,
+      "caution_score": 1,
+      "avoided_by": [],
+      "avoided_by_old_definition": null,
+      "avoided_with_new_period_outlook": null,
+      "avoided_with_analysts_estimate": false,
+      "read_at": "2027-01-23T09:30:00.120000Z",
+      "in_time": false,
+      "opening_gap": -2.5,
+      "cost_percent": null,
+      "next_quarter_not_compared": null,
+      "migrated": false
+    },
+    {
+      "ticker": "EEE",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-20T21:05:03Z",
+      "entry_day": "2027-01-21",
+      "main": {
+        "trading_days": 5,
+        "exit_day": "2027-01-28",
+        "own": -4.125,
+        "peers_mean": 1.5,
+        "relative": -5.625
+      },
+      "secondary": null,
+      "peers": [
+        {
+          "ticker": "PPP",
+          "percent": -1.0,
+          "announced": false
+        },
+        {
+          "ticker": "QQQ",
+          "percent": 4.0,
+          "announced": true
+        }
+      ],
+      "relative_without_announcing": -3.125,
+      "beta": 1.25,
+      "relative_beta_adjusted": -6.0,
+      "signals": [],
+      "eps_condition": {
+        "basis": "non_gaap",
+        "low": "0.95",
+        "high": "1.05",
+        "reported": "0.94",
+        "against": null,
+        "not_known": null,
+        "waits_for": null
+      },
+      "eps": {
+        "reported": "1.10",
+        "estimated": "1.00"
+      },
+      "eps_pair_basis": "same",
+      "eps_pair_not_shown": null,
+      "release_guidance": "none",
+      "outlook": "new_period",
+      "next_quarter_change": null,
+      "reaction": -0.0,
+      "reaction_vs_peers": 0.0,
+      "caution_score": 0,
+      "avoided_by": [],
+      "avoided_by_old_definition": null,
+      "avoided_with_new_period_outlook": true,
+      "avoided_with_analysts_estimate": false,
+      "read_at": "2027-01-23T09:30:00.120000Z",
+      "in_time": false,
+      "opening_gap": null,
+      "cost_percent": 0.31,
+      "next_quarter_not_compared": "scope_changed",
+      "migrated": false
+    },
+    {
+      "ticker": "FFF",
+      "fiscal_quarter": "2026Q4",
+      "announced_at": "2027-01-20T21:05:03Z",
+      "entry_day": "2027-01-21",
+      "main": {
+        "trading_days": 5,
+        "exit_day": "2027-01-28",
+        "own": -4.125,
+        "peers_mean": 1.5,
+        "relative": -5.625
+      },
+      "secondary": null,
+      "peers": [
+        {
+          "ticker": "PPP",
+          "percent": -1.0,
+          "announced": false
+        },
+        {
+          "ticker": "QQQ",
+          "percent": 4.0,
+          "announced": true
+        }
+      ],
+      "relative_without_announcing": -3.125,
+      "beta": 1.25,
+      "relative_beta_adjusted": -6.0,
+      "signals": [
+        {
+          "kind": "milestone_delay",
+          "new_in_call": true
+        },
+        {
+          "kind": "funding_pressure",
+          "new_in_call": true
+        }
+      ],
+      "eps_condition": {
+        "basis": "non_gaap",
+        "low": "-0.20",
+        "high": "-0.10",
+        "reported": "-0.25",
+        "against": null,
+        "not_known": null,
+        "waits_for": null
+      },
+      "eps": {
+        "reported": "1.10",
+        "estimated": "1.00"
+      },
+      "eps_pair_basis": "same",
+      "eps_pair_not_shown": null,
+      "release_guidance": "none",
+      "outlook": "none",
+      "next_quarter_change": -3.25,
+      "reaction": 12.0,
+      "reaction_vs_peers": -12.0,
+      "caution_score": 4,
+      "avoided_by": ["baseline", "baseline_plus_signals", "signals_only"],
+      "avoided_by_old_definition": null,
+      "avoided_with_new_period_outlook": null,
+      "avoided_with_analysts_estimate": true,
+      "read_at": "2027-01-23T09:30:00.120000Z",
+      "in_time": false,
+      "opening_gap": -2.5,
+      "cost_percent": 5e-5,
+      "next_quarter_not_compared": null,
+      "migrated": false
+    }
+  ],
+  "notes": ["Costs of $5 to $6 are *made up*.", "Made up: 3 calls share a day."],
+  "increment": {
+    "flagged": 12,
+    "flagged_weeks": 5,
+    "flagged_not_in_time": 3,
+    "unflagged": 30,
+    "overlap": 2,
+    "flagged_mean": -3.0,
+    "unflagged_mean": -4.0,
+    "value": -1.0,
+    "low": -2.0,
+    "high": 0.5
+  },
+  "card": {
+    "fixed_on": "2026-12-25",
+    "eps_condition_fixed_on": "2026-12-28",
+    "confirmed_on": "2026-12-29",
+    "known_at_confirmation": 0,
+    "counted_after": "2026-12-25",
+    "comparisons": 27,
+    "announced": 40,
+    "in_time": 9,
+    "waiting_for_release": [],
+    "read_too_late": 3,
+    "increment": {
+      "flagged": 12,
+      "flagged_weeks": 5,
+      "flagged_not_in_time": 3,
+      "unflagged": 30,
+      "overlap": 2,
+      "flagged_mean": -3.0,
+      "unflagged_mean": 1.0,
+      "value": 4.0,
+      "low": 0.5,
+      "high": 7.0
+    },
+    "needed": 40,
+    "ends_on": "2028-12-31",
+    "next_review_on": "2027-03-31",
+    "decision": "not_yet",
+    "due_since": null,
+    "decided_on": null,
+    "decided_by": null
+  },
+  "prices_awaited": [],
+  "coverage": [
+    {
+      "week": "2027-01-25",
+      "announced": 8,
+      "read": 5,
+      "in_time": 2,
+      "industry": "semiconductors"
+    },
+    {
+      "week": "2027-01-25",
+      "announced": 8,
+      "read": 1,
+      "in_time": 0,
+      "industry": "software"
+    },
+    {
+      "week": "2027-02-01",
+      "announced": 8,
+      "read": 5,
+      "in_time": 2,
+      "industry": "software"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import type { Group, ListedCall, PublishedNumbers } from "../api/api";
 import { day, isoDateIn, newYorkDate, timeLeft, useNow } from "../time";
+import { validationAddress } from "../validation/address";
 import { change, peersInWords } from "../words";
 import { resultLines, resultQuotes } from "./outlookResult";
 import { epsLines, type Line, NOT_KNOWN, outlookLines, releaseQuotes } from "./releaseWords";
@@ -8,6 +9,7 @@ import { shorten } from "./Signals";
 export interface NumbersProps {
   call: Pick<
     ListedCall,
+    | "ticker"
     | "announced_at"
     | "group"
     | "published"
@@ -53,6 +55,13 @@ export function Numbers({ call, isCallRead, positionUsd, previousScore }: Number
         )}
         <Entry label="Trading cost" lines={cost(published, positionUsd)} />
       </dl>
+      {isCallRead && group === "validation" && (
+        <p className="numbers-validation">
+          <a href={validationAddress({ company: call.ticker, quarter: call.fiscal_quarter })}>
+            {call.ticker} {call.fiscal_quarter} in the validation
+          </a>
+        </p>
+      )}
       {quotes.length > 0 && (
         <details className="release-words">
           <summary>The release’s own words for these figures</summary>

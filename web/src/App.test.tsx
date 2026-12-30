@@ -18,7 +18,7 @@ function enterPosition(value: number) {
   fireEvent.keyDown(position(), { key: "Enter" });
 }
 
-test("the masthead has the time in Taiwan and the pages that are still in Streamlit", () => {
+test("the masthead has the time in Taiwan and every page", () => {
   vi.useFakeTimers({ now: new Date("2027-01-28T13:00:00Z") });
   try {
     stubApi(() => new Promise(() => {}));
@@ -30,8 +30,8 @@ test("the masthead has the time in Taiwan and the pages that are still in Stream
     expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
       ["Latest calls", "/"],
       ["Coming calls", "/?page=coming"],
-      ["Ask a question", "http://localhost:8501/"],
-      ["Validation", "http://localhost:8501/validation"],
+      ["Validation", "/?page=validation"],
+      ["Ask a question", "/?page=ask"],
     ]);
   } finally {
     vi.useRealTimers();

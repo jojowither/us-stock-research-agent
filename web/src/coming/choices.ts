@@ -12,10 +12,6 @@ export interface ComingChoices {
   company: string | null;
 }
 
-const PAGE = "coming";
-
-export const isComing = (search: string) => new URLSearchParams(search).get("page") === PAGE;
-
 function choicesIn(search: string): ComingChoices {
   const query = new URLSearchParams(search);
   const group = query.get("group");
@@ -28,7 +24,7 @@ function choicesIn(search: string): ComingChoices {
 
 /** The address of the page, with what is chosen on it. */
 export function comingAddress({ group, industry, company }: Partial<ComingChoices> = {}): string {
-  const query = new URLSearchParams({ page: PAGE });
+  const query = new URLSearchParams({ page: "coming" });
   if (group) query.set("group", group);
   if (industry) query.set("industry", industry);
   if (company) query.set("company", company);

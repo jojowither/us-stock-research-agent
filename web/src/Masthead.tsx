@@ -1,25 +1,27 @@
 import { comingAddress } from "./coming/choices";
 import { taiwanTime, useNow } from "./time";
+import { validationAddress } from "./validation/address";
 import "./masthead.css";
 
-// The pages that are still in Streamlit, on the same machine under their own port.
-const streamlit = (page: string) => `http://${window.location.hostname}:8501/${page}`;
+const PAGES = {
+  calls: { name: "Latest calls", address: "/" },
+  coming: { name: "Coming calls", address: comingAddress() },
+  validation: { name: "Validation", address: validationAddress() },
+  ask: { name: "Ask a question", address: "/?page=ask" },
+};
 
-export function Masthead({ page }: { page: "calls" | "coming" }) {
+export function Masthead({ page }: { page: keyof typeof PAGES }) {
   const now = useNow();
   return (
     <header className="band masthead">
       <div className="masthead-name">Earnings Signals</div>
       <time dateTime={now.toISOString()}>{taiwanTime(now)} in Taiwan</time>
       <nav aria-label="Pages">
-        <a href="/" aria-current={page === "calls" ? "page" : undefined}>
-          Latest calls
-        </a>
-        <a href={comingAddress()} aria-current={page === "coming" ? "page" : undefined}>
-          Coming calls
-        </a>
-        <a href={streamlit("")}>Ask a question</a>
-        <a href={streamlit("validation")}>Validation</a>
+        {Object.entries(PAGES).map(([key, { name, address }]) => (
+          <a key={key} href={address} aria-current={page === key ? "page" : undefined}>
+            {name}
+          </a>
+        ))}
       </nav>
     </header>
   );

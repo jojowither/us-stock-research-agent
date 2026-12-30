@@ -46,20 +46,13 @@ module-name = ["stock_agent", "earnings_signals"]
 [dependency-groups]
 dev = [
     "cryptography>=50.0.2",
+    "numpy>=2.5.5",
     "pre-commit>=4.7.0",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
     "types-pyyaml>=6.0.12.20261206",
 ]
-# The local web page (ui/): it calls the API over HTTP and does not import the package.
-ui = [
-    "httpx>=0.28.1",
-    "streamlit>=1.69.0",
-]
-
-[tool.uv]
-default-groups = ["dev", "ui"]
 
 [tool.ruff]
 line-length = 100
@@ -68,7 +61,7 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.pyright]
-include = ["src", "tests", "scripts", "ui"]
+include = ["src", "tests", "scripts"]
 # A new Auth variant without a branch in build_model fails the check.
 reportMatchNotExhaustive = "error"
 
