@@ -97,7 +97,7 @@ One kind of warning management gives on an Earnings Call, with the exact words t
 _Avoid_: Sentiment, red flag, trading signal
 
 **New in the Call**:
-Said of a Call Signal that neither the Earnings Release nor the previous Earnings Call contains.
+Said of a Call Signal that neither the Earnings Release nor the previous Earnings Call contains. A lowered outlook whose figures the release gives is not, even when the release does not call it lowered.
 _Avoid_: Surprise, change
 
 **Held Transcript**:

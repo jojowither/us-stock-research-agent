@@ -31,7 +31,7 @@ Never evidence, for any kind
 - What a company says about its competitors or the wider economy without saying it affects its own business.
 
 new_in_call
-True only when neither the release nor the previous call says it, in any words. The same warning repeated, or a plain consequence of what one of them already says, is false. A warning that has become clearly worse since then, such as a further cut, is true if the worsening itself is in neither text. When only one of them was given, judge on that one; when neither was given, answer false.
+True only when neither the release nor the previous call says it, in any words. The same warning repeated, or a plain consequence of what one of them already says, is false. A lowered outlook is already said when the release gives the same new figures, in a sentence or in a table, even when the release does not call it lowered, or raises another measure at the same time: that is false, with the words of the release as evidence. A warning that has become clearly worse since then, such as a further cut, is true if the worsening itself is in neither text. When only one of them was given, judge on that one; when neither was given, answer false.
 
 evidence
 - Every signal needs at least one quote from the call itself (source "call").

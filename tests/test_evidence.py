@@ -7,6 +7,7 @@ from earnings_signals.evidence import (
     CallTexts,
     evidence_problems,
     find_quote,
+    outlook_in_release,
     with_checked_reader_fields,
     without_added_marks,
 )
@@ -264,3 +265,92 @@ def test_a_quote_is_placed_where_management_says_it_not_an_analyst():
     assert place is not None
     assert (place.turn, place.words) == (1, range(1, 7))
     assert find_quote(STATEMENT, turns[:1]) is None
+
+
+# A lowered outlook that the release gives too ------------------------------------------------
+
+EARLIER_RANGE = "We expect revenue between $430 million and $441 million for the year."
+
+
+def said_in_release(
+    quote: str, release: str | None, previous: str | None = EARLIER_RANGE, **changes: object
+) -> list[str]:
+    def said(quarter: str, text: str) -> Transcript:
+        return Transcript(ticker="NVDA", fiscal_quarter=quarter, turns=[turn("Sam", "CFO", text)])
+
+    texts = CallTexts(
+        1, said("2027Q3", quote), previous and said("2027Q2", previous) or None, release
+    )
+    cut = signal(("call", quote)).model_copy(update={"kind": SignalKind.GUIDANCE_CUT, **changes})
+    assert evidence_problems([cut], texts) == []
+    return outlook_in_release([cut], texts)
+
+
+LOWERED = "For the year we now expect revenue between $430 million and $435 million."
+
+
+@pytest.mark.parametrize(
+    ("quote", "line"),
+    [
+        (LOWERED, "Chipco expects revenue of approximately $430 million to $435 million."),
+        (LOWERED, "Revenue $430 - 435 million $1.2 - 1.3 billion"),
+        (LOWERED, "Revenue of $0.430 billion to $0.435 billion"),
+        ("We expect earnings per share in the range of $0.30 to $0.32.", "EPS $0.30 \u2013 $0.32"),
+        ("We now expect a gross margin of 71% to 72% this year.", "Gross margin of 71 to 72%"),
+        (
+            "We now expect revenue of $430 million, plus or minus 2%.",
+            "Revenue is expected to be $430 million, plus or minus 2%.",
+        ),
+    ],
+)
+def test_a_cut_whose_range_the_release_gives_is_not_new(quote, line):
+    assert said_in_release(quote, f"Chipco Reports Results.\n{line}\nThe end.") == [line]
+
+
+def test_only_the_sentence_with_the_range_is_given():
+    release = "Orders grew. Revenue will be $430 million to $435 million. Margins hold."
+    assert said_in_release(LOWERED, release) == ["Revenue will be $430 million to $435 million."]
+
+
+def test_every_line_with_a_shared_range_is_named():
+    # Without a previous call, code cannot tell the old range from the new one.
+    assert said_in_release(
+        "We lower our revenue outlook from $440 - 450 million to $430 - 435 million.",
+        "Before: $440 - 450 million\nNow: $430 - 435 million",
+        None,
+    ) == ["Before: $440 - 450 million", "Now: $430 - 435 million"]
+
+
+@pytest.mark.parametrize(
+    ("quote", "release", "previous"),
+    [
+        (LOWERED, "Revenue of $430 million to $441 million", EARLIER_RANGE),
+        # One figure is found in a release by chance too often.
+        ("We now expect revenue of about $430 million this year.", "Revenue $430 million", None),
+        # The range before the cut, which the release still gives.
+        (
+            "We lower our outlook of $430 million to $441 million, but give no new one.",
+            "Revenue of $430 million to $441 million",
+            EARLIER_RANGE,
+        ),
+        ("We now expect a gross margin of 71% to 72% this year.", "Between $71 and $72", None),
+        (LOWERED, None, EARLIER_RANGE),
+    ],
+    ids=["another range", "one figure", "the earlier range", "other unit", "no release"],
+)
+def test_a_cut_whose_new_range_the_release_does_not_give_stays_new(quote, release, previous):
+    assert said_in_release(quote, release, previous) == []
+
+
+def test_the_range_of_a_cut_is_compared_without_a_previous_call_too():
+    assert len(said_in_release(LOWERED, "Revenue $430 - 435 million", None)) == 1
+
+
+def test_only_a_guidance_cut_that_is_marked_new_is_compared():
+    release = "Revenue $430 - 435 million"
+    assert said_in_release(LOWERED, release, kind=SignalKind.CAUTIOUS_TONE) == []
+    known = signal(("call", LOWERED), new=False).model_copy(
+        update={"kind": SignalKind.GUIDANCE_CUT}
+    )
+    texts = CallTexts(1, CALL, None, release)
+    assert outlook_in_release([known], texts) == []

@@ -41,6 +41,7 @@ from earnings_signals.estimates import EXPECTED_DAYS_AHEAD, estimate_next
 from earnings_signals.evidence import (
     CallTexts,
     evidence_problems,
+    outlook_in_release,
     with_checked_reader_fields,
     without_added_marks,
 )
@@ -65,7 +66,14 @@ from earnings_signals.release_instructions import release_instructions, release_
 from earnings_signals.release_reader import ReleaseToRead, read_release
 from earnings_signals.release_reading import FigureName, ReleaseReading
 from earnings_signals.settings import ReadingSettings
-from earnings_signals.signals import VALIDATED_FROM, CallReading, Guidance
+from earnings_signals.signals import (
+    VALIDATED_FROM,
+    CallReading,
+    Evidence,
+    Guidance,
+    SignalKind,
+    Source,
+)
 from stock_agent import answering, db
 from stock_agent.error_text import first_line
 from stock_agent.facts import Ticker
@@ -128,11 +136,46 @@ class TracedReadingSettings(ReadingSettings, Settings):
     """What `signals-read` needs, with the Langfuse keys `stock-agent` traces with."""
 
 
+@dataclass
+class CallToRead:
+    """What the model is given, and its valid answer that was sent back only to ask whether the
+    cut in it is really new, with what the release says of it."""
+
+    texts: CallTexts
+    questioned: ReadSignals | None = None
+    in_release: Sequence[str] = ()
+
+    def settled(self, questioned: ReadSignals, later: ReadSignals) -> ReadSignals:
+        """The answer that was asked about, changed only in whether its cut is new."""
+        for signal in later.signals:
+            if signal.kind is SignalKind.GUIDANCE_CUT:
+                return questioned if signal.new_in_call else self._with_known_cut(questioned)
+        raise ModelRetry(
+            f"{SignalKind.GUIDANCE_CUT}: the question was only whether it is new in the call; "
+            "report it again."
+        )
+
+    def _with_known_cut(self, questioned: ReadSignals) -> ReadSignals:
+        said_already = [Evidence(source=Source.RELEASE, quote=quote) for quote in self.in_release]
+        signals = [
+            signal.model_copy(
+                update={
+                    "new_in_call": False,
+                    "evidence": [*signal.evidence, *said_already],
+                }
+            )
+            if signal.kind is SignalKind.GUIDANCE_CUT
+            else signal
+            for signal in questioned.signals
+        ]
+        return questioned.model_copy(update={"signals": signals})
+
+
 # No model or instructions here, as in `stock_agent.agent`: the command passes both.
 reader = Agent(
     None,
     name="call-reader",
-    deps_type=CallTexts,
+    deps_type=CallToRead,
     output_type=ReadSignals,
     retries={"output": OUTPUT_RETRIES},
 )
@@ -140,12 +183,24 @@ reader = Agent(
 
 @reader.output_validator
 def evidence_must_come_from_the_texts(
-    ctx: RunContext[CallTexts], output: ReadSignals
+    ctx: RunContext[CallToRead], output: ReadSignals
 ) -> ReadSignals:
+    call = ctx.deps
+    if call.questioned is not None:
+        return call.settled(call.questioned, output)
     signals = without_added_marks(output.signals)
-    if problems := evidence_problems(signals, ctx.deps):
+    if problems := evidence_problems(signals, call.texts):
         raise ModelRetry("\n".join(problems))
-    return output.model_copy(update={"signals": signals})
+    output = output.model_copy(update={"signals": signals})
+    if in_release := outlook_in_release(signals, call.texts):
+        call.questioned, call.in_release = output, in_release
+        raise ModelRetry(
+            f"{SignalKind.GUIDANCE_CUT}: new_in_call is true, but the release gives the same "
+            f"range: {' and '.join(map(repr, in_release))}. If that is the lowered outlook, "
+            "answer the same with new_in_call false, even when the release does not call it "
+            "lowered. If it is another measure or period, give the same answer again."
+        )
+    return output
 
 
 async def read_call(
@@ -158,15 +213,22 @@ async def read_call(
     """The model's Call Reading of one call, and how many values of `lowered` and
     `earlier_outlook` were dropped from it. `usage` counts what it cost, also when it fails;
     raises one of `answering.MODEL_FAILURES` when the model gives no reading."""
-    result = await reader.run(
-        texts.prompt(),
-        deps=texts,
-        model=model,
-        instructions=reading_instructions(),
-        usage=usage,
-        capabilities=list(capabilities),
-    )
-    output = result.output
+    call = CallToRead(texts)
+    try:
+        result = await reader.run(
+            texts.prompt(),
+            deps=call,
+            model=model,
+            instructions=reading_instructions(),
+            usage=usage,
+            capabilities=list(capabilities),
+        )
+        output = result.output
+    except UnexpectedModelBehavior:
+        if call.questioned is None:
+            raise
+        # Nothing usable followed the question.
+        output = call.questioned
     signals, refused = with_checked_reader_fields(output.signals, texts)
     if not texts.can_tell_what_is_new:
         # Nothing to compare with, so no signal may count as new; had_* says why.

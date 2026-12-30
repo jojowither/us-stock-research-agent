@@ -4,8 +4,11 @@ own words, found where the model says they are (ADR 0008)."""
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 
 from earnings_signals.calls import FiscalQuarter, Transcript, Turn
+from earnings_signals.release_instructions import Unit
+from earnings_signals.release_text import find_expressions
 from earnings_signals.signals import CallSignal, Evidence, SignalKind, Source
 
 # Shorter quotes ("we expect") are found in almost any call and show nothing.
@@ -24,6 +27,7 @@ PLAIN_CHARACTERS = str.maketrans(
     }
 )
 QUOTATION_MARKS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019"}
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 WORD = re.compile(r"\w+(?:['.,]\w+)*")
 # Not in the middle of a word ("don't") or of a number ("1.5", "10,000"). A word may follow a
 # number's full stop ("in 2026.We"), where a transcript lost the space between sentences.
@@ -145,6 +149,38 @@ def evidence_problems(signals: Sequence[CallSignal], texts: CallTexts) -> list[s
                     "Correct it, or drop the signal."
                 )
     return problems
+
+
+def outlook_in_release(signals: Sequence[CallSignal], texts: CallTexts) -> list[str]:
+    """What the release says with the same range as a guidance cut that is marked new, when the
+    previous call does not give that range. A reason to ask, not proof: it may be of another
+    measure or period. A single figure is not compared, as a release holds many by chance. Not
+    seen: a range whose unit, or whose other end, stands elsewhere in a table."""
+    if texts.release is None:
+        return []
+    before = set() if texts.previous_call is None else set(_ranges(texts.previous_call.text))
+    in_release = _ranges(texts.release)
+    said = [
+        found
+        for signal in signals
+        if signal.kind is SignalKind.GUIDANCE_CUT and signal.new_in_call
+        for evidence in signal.evidence
+        for found in _ranges(evidence.quote)
+    ]
+    shared = [in_release[found] for found in said if found in in_release.keys() - before]
+    return list(dict.fromkeys(shared))
+
+
+def _ranges(text: str) -> dict[tuple[bool, Decimal, Decimal], str]:
+    """Each range of percentages or amounts, with the first sentence or table row that has it."""
+    ranges: dict[tuple[bool, Decimal, Decimal], str] = {}
+    for line in text.splitlines():
+        for sentence in SENTENCE_END.split(line):
+            for found in find_expressions(sentence):
+                if len(found.parts) == 2:
+                    key = (found.is_percent, *found.bounds(Unit.DOLLARS))
+                    ranges.setdefault(key, sentence.strip())
+    return ranges
 
 
 def _source_problems(signal: CallSignal, texts: CallTexts) -> list[str]:

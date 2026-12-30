@@ -315,6 +315,100 @@ def test_a_new_guidance_cut_keeps_what_was_lowered_and_the_earlier_outlook(store
     assert stored.earlier_outlook.model_dump(mode="json") == EARLIER
 
 
+LOWERED = "For the full year we now expect revenue between $430 million and $435 million."
+LOWERED_LINE = "Full-year revenue outlook $430 - 435 million"
+
+
+@pytest.fixture
+def call_with_a_cut_in_the_release(earnings_database, previous_transcript, announcement) -> str:
+    text = f"{announcement.release_text}\n{LOWERED_LINE}"
+    with psycopg.connect(earnings_database) as conn:
+        store.save_transcript(conn, 1, call("2027Q3", LOWERED), NOW)
+        store.save_transcript(conn, 1, previous_transcript, NOW)
+        store.save_announcement(conn, 1, announcement.model_copy(update={"release_text": text}))
+    return earnings_database
+
+
+@pytest.mark.parametrize(
+    "quoted", [{"source": "release", "quote": "Not in the release at all."}, None]
+)
+def test_only_whether_the_cut_is_new_is_taken_from_the_second_answer(
+    quoted, call_with_a_cut_in_the_release, capfd
+):
+    delay = signal(LOWERED, kind="milestone_delay")
+    first = signal(LOWERED, kind="guidance_cut") | {
+        "lowered": "revenue",
+        "earlier_outlook": {"source": "previous_call", "quote": "Orders are on schedule."},
+    }
+    known = signal(LOWERED, kind="guidance_cut", explanation="Said otherwise.")
+    known["new_in_call"] = False
+    if quoted:
+        known["evidence"].append(quoted)
+    gemini = FakeGemini(found(first, delay), found(known, guidance="lowered"))
+
+    assert read(gemini) == 0
+
+    assert len(gemini.requests) == 2
+    assert LOWERED_LINE in gemini.requests[1]
+    reading = readings(call_with_a_cut_in_the_release)["2027Q3"]
+    cut_read, delay_read = reading.signals
+    assert not cut_read.new_in_call
+    assert [(e.source, e.quote) for e in cut_read.evidence] == [
+        (Source.CALL, LOWERED),
+        (Source.RELEASE, LOWERED_LINE),
+    ]
+    assert cut_read.explanation == first["explanation"]
+    assert cut_read.lowered is OutlookItem.REVENUE
+    assert cut_read.earlier_outlook is None
+    assert "dropped" not in capfd.readouterr().out
+    assert delay_read.kind is SignalKind.MILESTONE_DELAY
+    assert delay_read.new_in_call
+    assert reading.release_guidance is Guidance.MAINTAINED
+
+
+def test_a_model_that_insists_that_a_cut_is_new_keeps_its_answer(call_with_a_cut_in_the_release):
+    # The range may be of another measure, so the model is asked once.
+    gemini = FakeGemini(found(signal(LOWERED, kind="guidance_cut")))
+
+    assert read(gemini) == 0
+
+    assert len(gemini.requests) == 2
+    assert readings(call_with_a_cut_in_the_release)["2027Q3"].signals[0].new_in_call
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        found(),
+        {"signals": "no list"},
+    ],
+    ids=["the signal dropped", "another shape"],
+)
+def test_no_call_and_no_cut_is_lost_by_asking_whether_the_cut_is_new(
+    later, call_with_a_cut_in_the_release
+):
+    gemini = FakeGemini(found(signal(LOWERED, kind="guidance_cut")), later)
+
+    assert read(gemini) == 0
+
+    assert len(gemini.requests) == 3
+    [stored] = readings(call_with_a_cut_in_the_release)["2027Q3"].signals
+    assert (stored.kind, stored.new_in_call) == (SignalKind.GUIDANCE_CUT, True)
+    assert stored.evidence[0].quote == LOWERED
+
+
+def test_a_wrong_quote_is_corrected_before_the_cut_is_asked_about(call_with_a_cut_in_the_release):
+    wrong = found(signal("Never said by anyone here.", kind="guidance_cut"))
+    gemini = FakeGemini(wrong, wrong, found(signal(LOWERED, kind="guidance_cut")))
+
+    assert read(gemini) == 0
+
+    assert "the release gives the same range" not in "".join(gemini.requests)
+    assert (
+        readings(call_with_a_cut_in_the_release)["2027Q3"].signals[0].evidence[0].quote == LOWERED
+    )
+
+
 @pytest.mark.parametrize(
     ("extra", "dropped"),
     [
