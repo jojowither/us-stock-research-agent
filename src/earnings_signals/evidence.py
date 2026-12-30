@@ -27,6 +27,7 @@ PLAIN_CHARACTERS = str.maketrans(
     }
 )
 QUOTATION_MARKS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019"}
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 WORD = re.compile(r"\w+(?:['.,]\w+)*")
 # Not in the middle of a word ("don't") or of a number ("1.5", "10,000"). A word may follow a
 # number's full stop ("in 2026.We"), where a transcript lost the space between sentences.
@@ -150,41 +151,35 @@ def evidence_problems(signals: Sequence[CallSignal], texts: CallTexts) -> list[s
     return problems
 
 
-def outlook_already_in_release(signals: Sequence[CallSignal], texts: CallTexts) -> list[str]:
-    """One line for each guidance cut that is marked new although the release gives the same
-    range, and the previous call does not. A question to the model, not proof: the range in the
-    release may be of another measure or period. A single figure is not compared, as a release
-    holds many by chance. Not seen: a range whose unit, or whose other end, stands elsewhere in a
-    table."""
+def outlook_in_release(signals: Sequence[CallSignal], texts: CallTexts) -> list[str]:
+    """What the release says with the same range as a guidance cut that is marked new, when the
+    previous call does not give that range. A reason to ask, not proof: it may be of another
+    measure or period. A single figure is not compared, as a release holds many by chance. Not
+    seen: a range whose unit, or whose other end, stands elsewhere in a table."""
     if texts.release is None:
         return []
     before = set() if texts.previous_call is None else set(_ranges(texts.previous_call.text))
     in_release = _ranges(texts.release)
-    problems = []
-    for signal in signals:
-        if signal.kind is not SignalKind.GUIDANCE_CUT or not signal.new_in_call:
-            continue
-        said = _ranges("\n".join(evidence.quote for evidence in signal.evidence))
-        shared = [in_release[found] for found in said if found in in_release.keys() - before]
-        if shared:
-            problems.append(
-                f"{signal.kind}: new_in_call is true, but the release gives the same range: "
-                f"{' and '.join(map(repr, dict.fromkeys(shared)))}. If that is the lowered "
-                "outlook, keep the signal, set new_in_call to false and add a quote from the "
-                "release that has it, even when it does not call the outlook lowered; take in the "
-                "words before or after when the line is shorter than 4 words or 20 characters. If "
-                "it is another measure or period, give the same answer again."
-            )
-    return problems
+    said = [
+        found
+        for signal in signals
+        if signal.kind is SignalKind.GUIDANCE_CUT and signal.new_in_call
+        for evidence in signal.evidence
+        for found in _ranges(evidence.quote)
+    ]
+    shared = [in_release[found] for found in said if found in in_release.keys() - before]
+    return list(dict.fromkeys(shared))
 
 
 def _ranges(text: str) -> dict[tuple[bool, Decimal, Decimal], str]:
-    """Each range of percentages or amounts in the text, with the first line that has it."""
+    """Each range of percentages or amounts, with the first sentence or table row that has it."""
     ranges: dict[tuple[bool, Decimal, Decimal], str] = {}
     for line in text.splitlines():
-        for found in find_expressions(line):
-            if len(found.parts) == 2:
-                ranges.setdefault((found.is_percent, *found.bounds(Unit.DOLLARS)), line.strip())
+        for sentence in SENTENCE_END.split(line):
+            for found in find_expressions(sentence):
+                if len(found.parts) == 2:
+                    key = (found.is_percent, *found.bounds(Unit.DOLLARS))
+                    ranges.setdefault(key, sentence.strip())
     return ranges
 
 

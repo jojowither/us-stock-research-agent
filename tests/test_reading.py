@@ -329,18 +329,40 @@ def call_with_a_cut_in_the_release(earnings_database, previous_transcript, annou
     return earnings_database
 
 
-def test_a_cut_marked_new_that_the_release_gives_too_is_sent_back(call_with_a_cut_in_the_release):
-    known = signal(LOWERED, kind="guidance_cut")
+@pytest.mark.parametrize(
+    "quoted", [{"source": "release", "quote": "Not in the release at all."}, None]
+)
+def test_only_whether_the_cut_is_new_is_taken_from_the_second_answer(
+    quoted, call_with_a_cut_in_the_release
+):
+    delay = signal(LOWERED, kind="milestone_delay")
+    first = signal(LOWERED, kind="guidance_cut") | {
+        "lowered": "revenue",
+        "earlier_outlook": {"source": "previous_call", "quote": "Orders are on schedule."},
+    }
+    known = signal(LOWERED, kind="guidance_cut", explanation="Said otherwise.")
     known["new_in_call"] = False
-    known["evidence"].append({"source": "release", "quote": LOWERED_LINE})
-    gemini = FakeGemini(found(signal(LOWERED, kind="guidance_cut")), found(known))
+    if quoted:
+        known["evidence"].append(quoted)
+    gemini = FakeGemini(found(first, delay), found(known, guidance="lowered"))
 
     assert read(gemini) == 0
 
+    assert len(gemini.requests) == 2
     assert LOWERED_LINE in gemini.requests[1]
     reading = readings(call_with_a_cut_in_the_release)["2027Q3"]
-    assert not reading.signals[0].new_in_call
-    assert caution_score(reading) == 0
+    cut_read, delay_read = reading.signals
+    assert not cut_read.new_in_call
+    assert [(e.source, e.quote) for e in cut_read.evidence] == [
+        (Source.CALL, LOWERED),
+        (Source.RELEASE, LOWERED_LINE),
+    ]
+    assert cut_read.explanation == first["explanation"]
+    assert cut_read.lowered is OutlookItem.REVENUE
+    assert cut_read.earlier_outlook is None
+    assert delay_read.kind is SignalKind.MILESTONE_DELAY
+    assert delay_read.new_in_call
+    assert reading.release_guidance is Guidance.MAINTAINED
 
 
 def test_a_model_that_insists_that_a_cut_is_new_keeps_its_answer(call_with_a_cut_in_the_release):
@@ -356,11 +378,10 @@ def test_a_model_that_insists_that_a_cut_is_new_keeps_its_answer(call_with_a_cut
 @pytest.mark.parametrize(
     "later",
     [
-        found(signal("Never said by anyone here.", kind="guidance_cut")),
         found(),
         {"signals": "no list"},
     ],
-    ids=["a wrong quote", "the signal dropped", "another shape"],
+    ids=["the signal dropped", "another shape"],
 )
 def test_no_call_and_no_cut_is_lost_by_asking_whether_the_cut_is_new(
     later, call_with_a_cut_in_the_release

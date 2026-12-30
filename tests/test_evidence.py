@@ -7,7 +7,7 @@ from earnings_signals.evidence import (
     CallTexts,
     evidence_problems,
     find_quote,
-    outlook_already_in_release,
+    outlook_in_release,
     with_checked_reader_fields,
     without_added_marks,
 )
@@ -272,7 +272,7 @@ def test_a_quote_is_placed_where_management_says_it_not_an_analyst():
 EARLIER_RANGE = "We expect revenue between $430 million and $441 million for the year."
 
 
-def cut_problems(
+def said_in_release(
     quote: str, release: str | None, previous: str | None = EARLIER_RANGE, **changes: object
 ) -> list[str]:
     def said(quarter: str, text: str) -> Transcript:
@@ -283,7 +283,7 @@ def cut_problems(
     )
     cut = signal(("call", quote)).model_copy(update={"kind": SignalKind.GUIDANCE_CUT, **changes})
     assert evidence_problems([cut], texts) == []
-    return outlook_already_in_release([cut], texts)
+    return outlook_in_release([cut], texts)
 
 
 LOWERED = "For the year we now expect revenue between $430 million and $435 million."
@@ -304,21 +304,21 @@ LOWERED = "For the year we now expect revenue between $430 million and $435 mill
     ],
 )
 def test_a_cut_whose_range_the_release_gives_is_not_new(quote, line):
-    [problem] = cut_problems(quote, f"Chipco Reports Results.\n{line}\nThe end.")
+    assert said_in_release(quote, f"Chipco Reports Results.\n{line}\nThe end.") == [line]
 
-    assert problem.startswith("guidance_cut: ")
-    assert repr(line) in problem
-    assert "keep the signal, set new_in_call to false" in problem
+
+def test_only_the_sentence_with_the_range_is_given():
+    release = "Orders grew. Revenue will be $430 million to $435 million. Margins hold."
+    assert said_in_release(LOWERED, release) == ["Revenue will be $430 million to $435 million."]
 
 
 def test_every_line_with_a_shared_range_is_named():
     # Without a previous call, code cannot tell the old range from the new one.
-    [problem] = cut_problems(
+    assert said_in_release(
         "We lower our revenue outlook from $440 - 450 million to $430 - 435 million.",
         "Before: $440 - 450 million\nNow: $430 - 435 million",
         None,
-    )
-    assert "'Before: $440 - 450 million' and 'Now: $430 - 435 million'" in problem
+    ) == ["Before: $440 - 450 million", "Now: $430 - 435 million"]
 
 
 @pytest.mark.parametrize(
@@ -339,18 +339,18 @@ def test_every_line_with_a_shared_range_is_named():
     ids=["another range", "one figure", "the earlier range", "other unit", "no release"],
 )
 def test_a_cut_whose_new_range_the_release_does_not_give_stays_new(quote, release, previous):
-    assert cut_problems(quote, release, previous) == []
+    assert said_in_release(quote, release, previous) == []
 
 
 def test_the_range_of_a_cut_is_compared_without_a_previous_call_too():
-    assert len(cut_problems(LOWERED, "Revenue $430 - 435 million", None)) == 1
+    assert len(said_in_release(LOWERED, "Revenue $430 - 435 million", None)) == 1
 
 
 def test_only_a_guidance_cut_that_is_marked_new_is_compared():
     release = "Revenue $430 - 435 million"
-    assert cut_problems(LOWERED, release, kind=SignalKind.CAUTIOUS_TONE) == []
+    assert said_in_release(LOWERED, release, kind=SignalKind.CAUTIOUS_TONE) == []
     known = signal(("call", LOWERED), new=False).model_copy(
         update={"kind": SignalKind.GUIDANCE_CUT}
     )
     texts = CallTexts(1, CALL, None, release)
-    assert outlook_already_in_release([known], texts) == []
+    assert outlook_in_release([known], texts) == []
