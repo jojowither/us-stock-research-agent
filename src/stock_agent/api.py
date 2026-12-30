@@ -26,7 +26,7 @@ from stock_agent.settings import ApiSettings, Settings, explain
 from stock_agent.tracing import Tracing
 
 # Far longer than any real question; a longer one only spends model tokens. The page
-# (ui/app.py) has the same limit.
+# (web/src/ask/AskPage.tsx) has the same limit.
 MAX_QUESTION_LENGTH = 1000
 
 # uvicorn's own logger, the only one it configures: warnings appear next to its request log.

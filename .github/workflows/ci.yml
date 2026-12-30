@@ -125,36 +125,32 @@ jobs:
           docker run --rm -e AIRFLOW__CORE__LOAD_EXAMPLES=false --entrypoint python
           stock-agent-airflow /opt/airflow/check_dags.py
 
-  # Both images build and start. Without a database the API still serves, and says so (503).
-  images:
+  # The API image builds and starts. Without a database the API still serves, and says so (503).
+  image:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build the images
-        run: |
-          docker build --target api -t stock-agent-api .
-          docker build --target ui -t stock-agent-ui .
+      - name: Build the image
+        run: docker build --target api -t stock-agent-api .
 
-      - name: Check that both start
+      - name: Check that it starts
         run: |
           docker run -d --name api -p 8000:8000 -e GOOGLE_API_KEY=unused \
             -e DATABASE_URL=postgresql://stock:stock@localhost:1/stock stock-agent-api
-          docker run -d --name ui -p 8501:8501 stock-agent-ui
           retry=(--silent --show-error --retry 30 --retry-delay 1 --retry-all-errors)
           curl "${retry[@]}" --fail http://localhost:8000/openapi.json > /dev/null
           curl --silent --show-error --fail http://localhost:8000/ | grep --quiet '<div id="root">'
-          curl "${retry[@]}" --fail http://localhost:8501/_stcore/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/health)" = 503
 
       - name: Show the logs
         if: failure()
-        run: docker logs api; docker logs ui
+        run: docker logs api
 
   # Only main publishes, and only the API: the image holds code, no key and no data.
   push-image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, web, secrets, images]
+    needs: [check, web, secrets, image]
     runs-on: ubuntu-latest
     permissions:
       contents: read
