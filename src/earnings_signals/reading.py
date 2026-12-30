@@ -162,7 +162,7 @@ def evidence_must_come_from_the_texts(
                 f"{SignalKind.GUIDANCE_CUT}: the question was only whether it is new in the call; "
                 "report it again."
             )
-    elif not problems and not ctx.last_attempt:
+    elif not problems:
         problems = outlook_already_in_release(signals, call.texts)
         if problems:
             call.questioned = output
