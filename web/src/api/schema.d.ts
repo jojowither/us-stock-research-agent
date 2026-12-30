@@ -156,6 +156,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Health
+         * @description Whether the database can serve answers. Does not call the model.
+         */
+        get: operations["health_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask
+         * @description Answer one question, with every source the answer relied on.
+         */
+        post: operations["ask_ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -172,6 +212,47 @@ export interface components {
              * @description The release's own words that give it, exactly.
              */
             quote: string;
+        };
+        /**
+         * Answer
+         * @description The final answer to the question, with the Financial Facts, Passages and prices it
+         *     relied on.
+         */
+        Answer: {
+            /**
+             * Text
+             * @description The answer to the question. State the Fiscal Year and period end of every Financial Fact and the Trading Days of every price, and take every value from `facts`, `share_prices` and `price_changes`.
+             */
+            text: string;
+            /**
+             * Facts
+             * @description Every Financial Fact the answer relied on, copied exactly from get_financial_fact results.
+             */
+            facts: components["schemas"]["FinancialFact"][];
+            /**
+             * Citations
+             * @description Every Passage the answer relied on, copied exactly from search_filings results.
+             */
+            citations?: components["schemas"]["Citation"][];
+            /**
+             * Share Prices
+             * @description Every Share Price the answer relied on, copied exactly from get_share_price results.
+             */
+            share_prices?: components["schemas"]["SharePrice"][];
+            /**
+             * Price Changes
+             * @description Every Price Change the answer relied on, copied exactly from get_price_change results.
+             */
+            price_changes?: components["schemas"]["PriceChange"][];
+        };
+        /** AnswerWithSources */
+        AnswerWithSources: {
+            answer: components["schemas"]["Answer"];
+            /**
+             * Sources
+             * @description One readable line per source the answer relied on.
+             */
+            sources: string[];
         };
         /**
          * AwaitedPrices
@@ -386,6 +467,29 @@ export interface components {
              */
             used: number;
             improvement: components["schemas"]["Improvement"];
+        };
+        /**
+         * Citation
+         * @description A Passage the answer relies on, named by its id with where it comes from.
+         */
+        Citation: {
+            /**
+             * Passage Id
+             * @description The id of a Passage search_filings returned.
+             */
+            passage_id: string;
+            /**
+             * Ticker
+             * @description The Passage's Company, as search_filings returned it.
+             */
+            ticker: string;
+            /** @description The Passage's Filing, as search_filings returned it. */
+            filing: components["schemas"]["Filing"];
+            /**
+             * Section
+             * @description The Passage's Filing Section, e.g. "1A".
+             */
+            section: string;
         };
         /**
          * ComingCall
@@ -747,6 +851,64 @@ export interface components {
             not_compared: components["schemas"]["NoResult"] | null;
         };
         /**
+         * Filing
+         * @description The SEC Filing a Financial Fact was reported in.
+         */
+        Filing: {
+            /**
+             * Form
+             * @description SEC form type, e.g. 10-K.
+             */
+            form: string;
+            /**
+             * Filed On
+             * Format: date
+             * @description Date the Filing was submitted to the SEC.
+             */
+            filed_on: string;
+        };
+        /**
+         * FinancialFact
+         * @description One reported value of a Financial Metric for a Company and Fiscal Year.
+         */
+        FinancialFact: {
+            /**
+             * Ticker
+             * @description Company ticker in upper case, e.g. AAPL.
+             */
+            ticker: string;
+            /** @description The Financial Metric this value measures. */
+            metric: components["schemas"]["FinancialMetric"];
+            /**
+             * Fiscal Year
+             * @description The Company's own Fiscal Year, e.g. 2026.
+             */
+            fiscal_year: number;
+            /**
+             * Period End
+             * Format: date
+             * @description Last day of the period the value covers.
+             */
+            period_end: string;
+            /**
+             * Value
+             * @description Raw value in `unit`, not scaled (no thousands or millions).
+             */
+            value: number;
+            /**
+             * Unit
+             * @description Unit of `value`, e.g. USD.
+             */
+            unit: string;
+            /** @description The Filing the value was reported in. */
+            filing: components["schemas"]["Filing"];
+        };
+        /**
+         * FinancialMetric
+         * @enum {string}
+         */
+        FinancialMetric: "revenue" | "net_income";
+        /**
          * Freshness
          * @description Until when the announcements and prices of both groups are stored.
          */
@@ -871,6 +1033,11 @@ export interface components {
              * @description Upper end of the same interval.
              */
             readonly agreed_high: number;
+        };
+        /** Health */
+        Health: {
+            /** Status */
+            status: string;
         };
         /**
          * HeldCall
@@ -1353,6 +1520,50 @@ export interface components {
             announced: boolean;
         };
         /**
+         * PriceChange
+         * @description The change in a Company's Adjusted Close from one Trading Day to a later one, so it
+         *     counts dividends as reinvested as well as the change in Share Price.
+         */
+        PriceChange: {
+            /**
+             * Ticker
+             * @description Company ticker in upper case, e.g. AAPL.
+             */
+            ticker: string;
+            /**
+             * Start Trading Day
+             * Format: date
+             * @description The Trading Day the change starts from.
+             */
+            start_trading_day: string;
+            /**
+             * End Trading Day
+             * Format: date
+             * @description The Trading Day the change ends on.
+             */
+            end_trading_day: string;
+            /**
+             * Start Adjusted Close
+             * @description The Adjusted Close on the start day.
+             */
+            start_adjusted_close: string;
+            /**
+             * End Adjusted Close
+             * @description The Adjusted Close on the end day.
+             */
+            end_adjusted_close: string;
+            /**
+             * Price Change Percent
+             * @description The Price Change in percent, rounded to two decimals, e.g. 3.25 or -0.55.
+             */
+            price_change_percent: string;
+        };
+        /** Problem */
+        Problem: {
+            /** Detail */
+            detail: string;
+        };
+        /**
          * PublishedNumbers
          * @description What was public about one quarter by the entry day's close; null where it is not stored.
          */
@@ -1428,6 +1639,11 @@ export interface components {
          * @enum {string}
          */
         Quarters: "newest" | "read" | "flagged";
+        /** Question */
+        Question: {
+            /** Question */
+            question: string;
+        };
         /**
          * Range
          * @description What a Company expects, in the units of an Amount; `low` equals `high` for a single figure.
@@ -1608,6 +1824,33 @@ export interface components {
              * @description After buying the shares and hedging them with their peers.
              */
             kept_mean_after_hedged_costs?: number | null;
+        };
+        /**
+         * SharePrice
+         * @description A Company's closing price on one Trading Day, as the share actually traded that day.
+         */
+        SharePrice: {
+            /**
+             * Ticker
+             * @description Company ticker in upper case, e.g. AAPL.
+             */
+            ticker: string;
+            /**
+             * Trading Day
+             * Format: date
+             * @description The Trading Day this closing price is from.
+             */
+            trading_day: string;
+            /**
+             * Share Price
+             * @description The closing price that day, as traded.
+             */
+            share_price: string;
+            /**
+             * Currency
+             * @description Currency of `share_price`, e.g. USD.
+             */
+            currency: string;
         };
         /**
          * SignalCard
@@ -2189,6 +2432,86 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    health_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ask_ask_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Question"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerWithSources"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
             };
         };
     };
