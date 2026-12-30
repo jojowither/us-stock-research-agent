@@ -162,7 +162,6 @@ class CallToRead:
                 update={
                     "new_in_call": False,
                     "evidence": [*signal.evidence, *said_already],
-                    "earlier_outlook": None,
                 }
             )
             if signal.kind is SignalKind.GUIDANCE_CUT

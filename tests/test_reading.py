@@ -360,7 +360,6 @@ def test_only_whether_the_cut_is_new_is_taken_from_the_second_answer(
     assert cut_read.explanation == first["explanation"]
     assert cut_read.lowered is OutlookItem.REVENUE
     assert cut_read.earlier_outlook is None
-    # The model gave it rightly, for a cut it took for new.
     assert "dropped" not in capfd.readouterr().out
     assert delay_read.kind is SignalKind.MILESTONE_DELAY
     assert delay_read.new_in_call
