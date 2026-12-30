@@ -221,18 +221,18 @@ The largest day expected, 25 February 2027, has 23 calls in both groups, estimat
 Two things decide whether a call can be read In Time:
 
 - **When announcements are looked for.** A call is found only by the first run after its release.
-- **How late the source has the transcript.** This is not known yet. The report below shows it for each call as an interval between two looks, never as an exact time. It only reads what is stored; `--since` changes the first day, 2027-01-01.
+- **How late the source has the transcript.** This is not known yet. The report below shows it for each call as an interval between two looks, never as an exact time. It also gives the figures of the first two criteria below. It only reads what is stored; `--since` changes the first day, 2027-01-01, and `--until` sets a last one.
 
 ```bash
-uv run python scripts/transcript_delay.py
+uv run python scripts/transcript_delay.py --until 2027-03-20
 ```
 
 ### What counts as success
 
 These six criteria, proposed in [#103](https://github.com/jojowither/us-stock-research-agent/issues/103), judge the work, not the signals. They are separate from the stopping rule, never change it, and promise no result.
 
-1. **Complete:** of the Validation Group's calls announced from 1 January to 20 March 2027 whose transcript the source had before the counting deadline (the last moment a reading counts for the stopping rule), at least 95% were read before it. Every other call is listed with its reason.
-2. **Delay known:** the transcript's delay is reported as an interval for every call, with how many calls could have been In Time.
+1. **Complete:** of the Validation Group's calls announced from 1 January to 20 March 2027 whose transcript the source was seen to have before the counting deadline (the last moment a reading counts for the stopping rule), at least 95% were read before it. Every one that was not is listed with its reason. The source may have had others between two looks, which nobody can tell.
+2. **Delay known:** the transcript's delay is reported as an interval for every call, with how many transcripts the source was seen to have before the In Time deadline. That is a lower bound, for the same reason.
 3. **Correct:** 20 measured calls drawn at random are compared by hand with the SEC release and the transcript: quarter, time and EPS. Every error is fixed or explained.
 4. **Checked by a person:** the blind Hand Check of at least 20 calls is finished, and its agreement is published, whatever it is.
 5. **Repeatable:** `recompute.py` gives the published result from the [export](#let-somebody-else-check-the-validation) alone.
