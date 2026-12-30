@@ -879,6 +879,7 @@ def test_a_release_whose_8_k_names_item_2_02_only_in_its_text_replaces_the_10_qs
         # Tickers and names that are words or letters themselves.
         ("SentinelOne, Inc.", "S", "Acme's Bolt", False),
         ("SentinelOne, Inc.", "S", "Bolt (NYSE: SO)", False),
+        ("SentinelOne, Inc.", "S", "U.S. Bolt", False),
         ("ON SEMICONDUCTOR CORP", "ON", "Bolt, based on Main Street,", False),
         ("ON SEMICONDUCTOR CORP", "ON", "ON Semi", True),
     ],
